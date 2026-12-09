@@ -5,6 +5,7 @@ namespace App\Modules\Customer\Presentation\Livewire;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
 use App\Modules\Customer\Application\Services\CustomerFollowupManager;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Application\Services\CustomerStatusApprovalManager;
 use App\Modules\Customer\Application\Services\CustomerStatusManager;
 use App\Modules\Customer\Application\Services\CustomerTransferManager;
@@ -236,17 +237,62 @@ class CustomerDetail extends Component
         // The event intentionally exists as a refresh boundary for the aggregated detail view.
     }
 
-    public function render(CustomerDirectory $directory, CustomerTransferManager $transfers, CustomerStatusApprovalManager $approvals): View
-    {
+    public function render(
+        CustomerDirectory $directory,
+        CustomerTransferManager $transfers,
+        CustomerStatusApprovalManager $approvals,
+        CustomerPermissionAccess $access,
+    ): View {
         $customer = $directory->profile($this->customerId);
+        $sourceType = (string) $customer['source_type'];
+        $prefix = $sourceType === 'direct' ? 'direct' : 'offline';
+        $ownerId = $customer['owner_id'] === null ? null : (int) $customer['owner_id'];
+        $agentId = $customer['source_agent_id'] === null ? null : (int) $customer['source_agent_id'];
+        $canAccess = fn (string $permission): bool => $access->canAccess($permission, $ownerId, $agentId);
+        $canReadTransferRequest = $canAccess($prefix.'.transfers.request')
+            || $canAccess($prefix.'.transfers.withdraw')
+            || $canAccess($prefix.'.transfers.review')
+            || $canAccess($prefix.'.transfers.execute');
+        $canReadRollbackRequest = $canAccess($prefix.'.customer_status.rollback.request')
+            || $canAccess($prefix.'.customer_status.rollback.withdraw')
+            || $canAccess($prefix.'.customer_status.rollback.review');
+        $transferRequest = $canReadTransferRequest ? $transfers->pendingForCustomer($this->customerId) : null;
+        $rollbackRequest = $canReadRollbackRequest ? $approvals->pendingForCustomer($this->customerId) : null;
+        $canRequestTransfer = $canAccess($prefix.'.transfers.request') && $ownerId === $access->userId();
+        $canWithdrawTransfer = $transferRequest !== null
+            && (int) $transferRequest['requested_by'] === $access->userId()
+            && $canAccess($prefix.'.transfers.withdraw');
+        $canReviewTransfer = $transferRequest !== null && $canAccess($prefix.'.transfers.review');
+        $canExecuteTransfer = $canAccess($prefix.'.transfers.execute');
+        $canRequestRollback = $canAccess($prefix.'.customer_status.rollback.request') && $ownerId === $access->userId();
+        $canWithdrawRollback = $rollbackRequest !== null
+            && (int) $rollbackRequest['requested_by'] === $access->userId()
+            && $canAccess($prefix.'.customer_status.rollback.withdraw');
+        $canReviewRollback = $rollbackRequest !== null && $canAccess($prefix.'.customer_status.rollback.review');
+        $ownerCandidates = ($canRequestTransfer || $canReviewTransfer || $canExecuteTransfer)
+            ? $transfers->ownerCandidates($sourceType)
+            : [];
 
         return view('livewire.customers.customer-detail', [
             'customer' => $customer,
             'statusFlow' => $directory->statusFlow($this->customerId),
             'timeline' => $directory->timeline($this->customerId, $this->timelineType),
-            'ownerCandidates' => $transfers->ownerCandidates((string) ($customer['source_type'] ?? 'agent')),
-            'transferRequest' => $transfers->pendingForCustomer($this->customerId),
-            'rollbackRequest' => $approvals->pendingForCustomer($this->customerId),
+            'ownerCandidates' => $ownerCandidates,
+            'transferRequest' => $transferRequest,
+            'rollbackRequest' => $rollbackRequest,
+            'canEditProfile' => $canAccess($prefix.'.customers.update'),
+            'canViewAppointment' => $canAccess($prefix.'.appointments.view'),
+            'canChangeStatus' => $canAccess($prefix.'.customer_status.change'),
+            'canCreateFollowup' => $canAccess($prefix.'.followups.create'),
+            'canCreateReminder' => $canAccess('reminders.create'),
+            'canCreateOrder' => $canAccess($prefix.'.orders.create'),
+            'canRequestTransfer' => $canRequestTransfer,
+            'canWithdrawTransfer' => $canWithdrawTransfer,
+            'canReviewTransfer' => $canReviewTransfer,
+            'canExecuteTransfer' => $canExecuteTransfer,
+            'canRequestRollback' => $canRequestRollback,
+            'canWithdrawRollback' => $canWithdrawRollback,
+            'canReviewRollback' => $canReviewRollback,
         ])->title(__('customers.title.detail'));
     }
 }

@@ -205,7 +205,7 @@ class CustomerTransferAndApprovalTest extends TestCase
             ->where('event_type', 'customer_transfer_request')
             ->where('event_key', 'customer-transfer-request:'.$requestId)
             ->firstOrFail();
-        $this->assertSame([['type' => 'user_id', 'value' => 'pr3-bd']], $delivery->recipients);
+        $this->assertSame([['user_id' => $this->bd->id, 'type' => 'user_id', 'value' => 'pr3-bd']], $delivery->recipients);
         Queue::assertPushed(SendDingTalkNotification::class, fn (SendDingTalkNotification $job): bool => $job->deliveryId === $delivery->id);
         $this->expectException(DomainException::class);
         $transfers->request($customerId, $this->targetOwner->id, '重复申请', $this->owner, null);
@@ -415,6 +415,7 @@ class CustomerTransferAndApprovalTest extends TestCase
 
     private function createCustomer(string $name = 'PR3 Customer'): int
     {
+        $this->actingAs($this->owner);
         $manager = app(CustomerProfileManager::class);
 
         return $manager->create(

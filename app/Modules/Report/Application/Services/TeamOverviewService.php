@@ -39,7 +39,7 @@ final readonly class TeamOverviewService
         ?int $requestedBdManagerId = null,
     ): array {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isBdManager(), 403);
+        $context->authorize('offline.team.view');
 
         $now = $this->clock->now();
         $date = $now->toDateString();
@@ -51,14 +51,16 @@ final readonly class TeamOverviewService
         $groups = array_values(array_filter(
             $this->groups->businessGroups(),
             fn (array $group): bool => (bool) $group['is_active']
-                && ($context->hasOrganizationWideReadAccess() || in_array((int) $group['id'], $context->businessGroupIds, true)),
+                && ($context->isSuperAdmin()
+                    || $context->hasScope('offline.team.view', 'organization_read')
+                    || in_array((int) $group['id'], $context->businessGroupIds, true)),
         ));
         $bdManagersByGroup = [];
         $bdManagerOptions = [];
         foreach ($currentMemberships as $membership) {
             $userId = (int) ($membership['user_id'] ?? 0);
             if (! (bool) ($membership['is_current'] ?? false)
-                || ($membership['member_role'] ?? null) !== 'bd_manager'
+                || ! in_array('bd_manager', $membership['roles'] ?? [], true)
                 || ! in_array($userId, $eligibleUserIds, true)) {
                 continue;
             }
@@ -117,7 +119,7 @@ final readonly class TeamOverviewService
             $groups,
         );
         $selectedGroupId = $requestedGroupId;
-        if ($selectedGroupId === null && $context->isBdManager() && count($groupSummaries) === 1) {
+        if ($selectedGroupId === null && count($groupSummaries) === 1) {
             $selectedGroupId = (int) $groupSummaries[0]['id'];
         }
         $selectedGroup = $selectedGroupId === null
@@ -125,7 +127,7 @@ final readonly class TeamOverviewService
             : collect($groupSummaries)->firstWhere('id', $selectedGroupId);
 
         return [
-            'is_global' => $context->hasOrganizationWideReadAccess(),
+            'is_global' => $context->isSuperAdmin() || $context->hasScope('offline.team.view', 'organization_read'),
             'groups' => $groupSummaries,
             'selected_group_id' => $selectedGroupId,
             'selected_group' => $selectedGroup,
@@ -213,7 +215,9 @@ final readonly class TeamOverviewService
                 'id' => $agentId,
                 'code' => $row['code'] !== '' ? $row['code'] : ($agentLabels[$agentId]['code'] ?? ''),
                 'name' => $row['name'] !== '' ? $row['name'] : ($agentLabels[$agentId]['name'] ?? __('customers.fallback.unknown_agent')),
-                'can_view_agent' => $viewer->hasOrganizationWideReadAccess() || in_array($agentId, $viewer->agentIds, true),
+                'can_view_agent' => $viewer->isSuperAdmin()
+                    || $viewer->hasScope('offline.agents.view', 'organization_read')
+                    || in_array($agentId, $viewer->agentIds, true),
                 'customer_pool' => (int) ($stats['agent_customers'][$agentId] ?? 0),
                 'orders' => (int) $row['orders'],
                 'customers' => (int) $row['customers'],
@@ -333,13 +337,17 @@ final readonly class TeamOverviewService
      */
     private function teamContext(AccessContext $viewer, int $groupId, array $memberIds, array $agentIds): AccessContext
     {
-        return new AccessContext(
-            userId: $viewer->isSuperAdmin() ? null : $viewer->userId,
-            role: 'bd_manager',
-            businessGroupIds: [$groupId],
-            agentIds: $agentIds,
-            groupUserIds: $memberIds,
-            unrestricted: false,
-        );
+        $permissions = [];
+        foreach (array_unique([...array_keys($viewer->permissions), 'offline.team.view', 'offline.customers.view', 'offline.orders.view', 'offline.agents.view', 'reminders.view', 'reminders.history.view']) as $key) {
+            if (! $viewer->allows($key)) {
+                continue;
+            }
+            if ($viewer->isSuperAdmin() || $viewer->hasScope($key, 'group') || $viewer->hasScope($key, 'organization_read')) {
+                $permissions[$key] = [['scopes' => ['group'], 'source' => 'team:'.$groupId]];
+            }
+        }
+
+        return new AccessContext($viewer->userId, 'employee', [$groupId], $agentIds, $memberIds,
+            false, $viewer->fingerprint, $permissions, $viewer->businessRoles);
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\DataImport\Presentation\Livewire;
 
+use App\Modules\DataImport\Application\Services\ImportAuthorization;
 use App\Modules\DataImport\Application\Services\ImportIssueReportGenerator;
 use App\Modules\DataImport\Application\Services\ReferenceConfigurationImportCommitter;
 use App\Modules\DataImport\Application\Services\ReferenceConfigurationTemplateGenerator;
@@ -39,11 +40,15 @@ class ReferenceConfigurationImportManager extends Component
 
     public function render(): View
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.view'), 403);
+
         return view('livewire.data-imports.reference-configuration-import-manager')->title(__('imports.reference.title'));
     }
 
     public function stageWorkbook(EncryptedImportStorage $storage): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.upload'), 403);
+        abort_unless(auth()->user()->hasPermission('imports.reference.preflight'), 403);
         $this->validate([
             'workbook' => [
                 'required',
@@ -58,7 +63,7 @@ class ReferenceConfigurationImportManager extends Component
         $userId = Auth::id();
         abort_unless(is_int($userId) && $this->workbook instanceof TemporaryUploadedFile, 403);
         if ($this->operationMode === ImportOperationMode::HistoricalCorrection->value) {
-            abort_unless((bool) Auth::user()?->is_super_admin, 403);
+            abort_unless(Auth::user()?->isSuperAdmin() === true, 403);
         }
         $batch = ImportBatch::query()->create([
             'created_by' => $userId,
@@ -78,7 +83,8 @@ class ReferenceConfigurationImportManager extends Component
             'encrypted_path' => $stored['path'],
             'status' => 'uploaded',
         ]);
-        ParseReferenceConfigurationImport::dispatch($batch->id, app()->getLocale());
+        $snapshot = app(ImportAuthorization::class)->capture($batch, 'upload');
+        ParseReferenceConfigurationImport::dispatch($batch->id, app()->getLocale(), $snapshot);
         $this->selectedBatchId = $batch->id;
         $this->reset('workbook', 'confirmImport', 'operationReason');
         $this->operationMode = ImportOperationMode::Normal->value;
@@ -88,6 +94,8 @@ class ReferenceConfigurationImportManager extends Component
 
     public function downloadExample(ReferenceConfigurationTemplateGenerator $templates): BinaryFileResponse
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.templates.download'), 403);
+
         return response()
             ->download($templates->example(), __('imports.reference.files.example'))
             ->deleteFileAfterSend();
@@ -95,6 +103,8 @@ class ReferenceConfigurationImportManager extends Component
 
     public function downloadErrors(?ImportIssueReportGenerator $reports = null): BinaryFileResponse
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.issues.download'), 403);
+
         return ($reports ?? app(ImportIssueReportGenerator::class))->download($this->ownedBatch());
     }
 
@@ -107,8 +117,10 @@ class ReferenceConfigurationImportManager extends Component
 
     public function reparse(): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.reparse'), 403);
         $batch = $this->ownedBatch();
-        ParseReferenceConfigurationImport::dispatch($batch->id, app()->getLocale());
+        $snapshot = app(ImportAuthorization::class)->capture($batch, 'reparse');
+        ParseReferenceConfigurationImport::dispatch($batch->id, app()->getLocale(), $snapshot);
         $this->confirmImport = false;
         unset($this->batches, $this->selectedBatch);
         Flux::toast(variant: 'success', text: __('imports.toast.reference_reparse'));
@@ -116,6 +128,7 @@ class ReferenceConfigurationImportManager extends Component
 
     public function commitBatch(ReferenceConfigurationImportCommitter $committer): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.commit'), 403);
         $this->validate([
             'confirmImport' => ['accepted'],
         ], [
@@ -131,8 +144,10 @@ class ReferenceConfigurationImportManager extends Component
     #[Computed]
     public function batches(): Collection
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.view'), 403);
+
         return ImportBatch::query()
-            ->where('kind', 'reference_configuration')
+            ->where('kind', 'reference_configuration')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->withCount('files')
             ->latest()
             ->limit(20)
@@ -142,12 +157,13 @@ class ReferenceConfigurationImportManager extends Component
     #[Computed]
     public function selectedBatch(): ?ImportBatch
     {
+        abort_unless(auth()->user()->hasPermission('imports.reference.view'), 403);
         if ($this->selectedBatchId === null) {
             return null;
         }
 
         return ImportBatch::query()
-            ->where('kind', 'reference_configuration')
+            ->where('kind', 'reference_configuration')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->with(['files', 'issues' => fn ($query) => $query->latest('id')->limit(100), 'rows' => fn ($query) => $query->orderBy('id')->limit(100)])
             ->find($this->selectedBatchId);
     }
@@ -157,7 +173,7 @@ class ReferenceConfigurationImportManager extends Component
         abort_if($this->selectedBatchId === null, 404);
 
         return ImportBatch::query()
-            ->where('kind', 'reference_configuration')
+            ->where('kind', 'reference_configuration')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->findOrFail($this->selectedBatchId);
     }
 }

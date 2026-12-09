@@ -6,6 +6,8 @@ use App\Infrastructure\Localization\SupportedLocale;
 use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Auth\Application\Contracts\UserManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Auth\Infrastructure\Notifications\InternalUserInvitationNotification;
@@ -27,7 +29,9 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     public function users(): array
     {
-        return User::query()->orderByDesc('is_super_admin')->orderBy('name')->get()
+        app(AccessContextResolver::class)->current()->authorize('config.users.view');
+
+        return User::query()->when(app(PermissionChecker::class)->managedUserIds() !== null, fn ($q) => $q->whereIn('id', app(PermissionChecker::class)->managedUserIds()))->orderByDesc('is_super_admin')->orderBy('name')->get()
             ->map(fn (User $user): array => [
                 'id' => (int) $user->id,
                 'name' => (string) $user->name,
@@ -35,6 +39,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
                 'dingtalk_mention_type' => $user->dingtalk_mention_type,
                 'dingtalk_mention_value' => $user->dingtalk_mention_value,
                 'role' => $user->roleValue()->value,
+                'system_role' => $user->system_role, 'business_roles' => $user->businessRoleKeys(),
                 'is_super_admin' => $user->isSuperAdmin(),
                 'is_active' => (bool) $user->is_active,
                 'invitation_status' => (string) $user->invitation_status,
@@ -55,13 +60,17 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     public function inviteWithRole(string $name, string $email, string $role, int $actorId, ?string $ipAddress): array
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.users.invite');
         $userRole = UserRole::tryFrom($role);
-        if ($userRole === null) {
+        if ($userRole === null && $role !== 'employee') {
             throw new DomainException(__('auth.errors.user_role_invalid'));
         }
         $inviter = User::query()->find($actorId);
         if ($inviter?->isOperationsDirector() && $userRole === UserRole::SuperAdmin) {
             throw new DomainException(__('auth.errors.super_admin_management_restricted'));
+        }
+        if ($userRole !== null) {
+            $this->assertMayAssignIdentity($actorId, $userRole);
         }
         $preferredLocale = $inviter?->preferredLocale() ?? SupportedLocale::default()->value;
 
@@ -71,14 +80,17 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             'password' => Str::password(48),
             'preferred_locale' => $preferredLocale,
             'is_super_admin' => $userRole === UserRole::SuperAdmin,
-            'role' => $userRole,
+            'role' => $userRole ?? UserRole::CustomerService,
             'is_active' => true,
             'invitation_status' => 'pending',
         ]);
+        if ($role === 'employee') {
+            DB::table('user_business_roles')->where('user_id', $user->id)->delete();
+        }
         $status = $this->sendInvitation($user);
         $this->audit->record(
             description: '内部用户已创建并发送邀请',
-            properties: ['user_id' => $user->id, 'role' => $userRole->value, 'invitation_status' => $status],
+            properties: ['user_id' => $user->id, 'role' => $role === 'employee' ? 'employee' : $userRole->value, 'invitation_status' => $status],
             causerId: $actorId,
             subject: $user,
             logName: 'auth-user-management',
@@ -91,6 +103,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     public function resendInvitation(int $userId, int $actorId, ?string $ipAddress): string
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.users.invitation.resend');
         $user = User::query()->findOrFail($userId);
         $this->assertOperationsDirectorMayManageTarget($actorId, $user);
         if ($user->invitation_status === 'accepted') {
@@ -112,6 +125,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     public function sendPasswordResetLink(int $userId, int $actorId, ?string $ipAddress): string
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.users.password.reset');
         $user = User::query()->findOrFail($userId);
         $this->assertOperationsDirectorMayManageTarget($actorId, $user);
         if ($user->invitation_status !== 'accepted') {
@@ -155,6 +169,8 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             throw new DomainException(__('auth.errors.user_role_invalid'));
         }
 
+        $this->assertMayAssignIdentity($actorId, $newRole);
+        abort_if($userId === $actorId && ! User::query()->findOrFail($actorId)->isSuperAdmin(), 403);
         DB::transaction(function () use ($userId, $newRole, $actorId, $ipAddress): void {
             $user = User::query()->lockForUpdate()->findOrFail($userId);
             $this->assertOperationsDirectorMayManageTarget($actorId, $user);
@@ -179,10 +195,15 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
                 throw new DomainException(__('auth.errors.user_role_has_direct_customers', ['count' => $directCustomerCount]));
             }
             $before = $currentRole->value;
-            $user->update([
-                'role' => $newRole,
-                'is_super_admin' => $newRole === UserRole::SuperAdmin,
-            ]);
+            DB::table('user_business_roles')->where('user_id', $userId)->delete();
+            $user->system_role = in_array($newRole->value, ['super_admin', 'operations_director'], true) ? $newRole->value : null;
+            $user->save();
+            if ($user->system_role === null) {
+                $roleId = DB::table('business_roles')->where('key', $newRole->value)->where('is_active', true)->whereNull('deleted_at')->value('id');
+                abort_if($roleId === null, 422);
+                DB::table('user_business_roles')->insert(['user_id' => $userId, 'role_id' => $roleId, 'assigned_by' => $actorId]);
+            }
+            DB::table('users')->where('id', $userId)->increment('permission_version');
             $this->audit->record(
                 description: '内部用户角色已调整',
                 properties: ['before' => $before, 'after' => $newRole->value],
@@ -195,8 +216,62 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
         });
     }
 
+    public function setSystemIdentity(int $userId, ?string $systemRole, int $actorId, ?string $ipAddress): void
+    {
+        if ($systemRole !== null && ! in_array($systemRole, ['super_admin', 'operations_director'], true)) {
+            throw new DomainException(__('auth.errors.user_role_invalid'));
+        }
+
+        DB::transaction(function () use ($userId, $systemRole, $actorId, $ipAddress): void {
+            $actor = app(AccessContextResolver::class)->forUserId($actorId);
+            $user = User::query()->lockForUpdate()->findOrFail($userId);
+            abort_if($userId === $actorId && ! $actor->isSuperAdmin(), 403);
+
+            $directorManagingDirector = $actor->role === UserRole::OperationsDirector->value
+                && $user->isOperationsDirector()
+                && $systemRole !== 'super_admin';
+            abort_unless($actor->isSuperAdmin() || $directorManagingDirector, 403);
+
+            if ($user->system_role !== $systemRole && DB::table('business_group_memberships')
+                ->where('user_id', $user->id)
+                ->where(function ($query): void {
+                    $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString());
+                })
+                ->exists()) {
+                throw new DomainException(__('auth.errors.user_role_has_active_membership'));
+            }
+            if ($systemRole !== null && in_array('direct_customer_manager', $user->businessRoleKeys(), true)) {
+                $directCustomerCount = $this->directCustomers->countOwnedByUser((int) $user->id);
+                if ($directCustomerCount > 0) {
+                    throw new DomainException(__('auth.errors.user_role_has_direct_customers', ['count' => $directCustomerCount]));
+                }
+            }
+            if ($user->isSuperAdmin() && $systemRole !== 'super_admin' && $user->is_active
+                && $this->activeSuperAdminCountForUpdate() <= 1) {
+                throw new DomainException(__('auth.errors.last_super_admin_role'));
+            }
+
+            $before = $user->system_role ?? 'employee';
+            if ($systemRole !== null) {
+                DB::table('user_business_roles')->where('user_id', $userId)->delete();
+            }
+            $user->system_role = $systemRole;
+            $user->save();
+            $this->audit->record(
+                description: '内部用户系统身份已调整',
+                properties: ['before' => $before, 'after' => $systemRole ?? 'employee'],
+                causerId: $actorId,
+                subject: $user,
+                logName: 'auth-user-management',
+                event: 'system_identity_changed',
+                ipAddress: $ipAddress,
+            );
+        });
+    }
+
     public function setActive(int $userId, bool $active, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize($active ? 'config.users.activate' : 'config.users.deactivate');
         DB::transaction(function () use ($userId, $active, $actorId, $ipAddress): void {
             if ($userId === $actorId && ! $active) {
                 throw new DomainException(__('auth.errors.current_account_disable'));
@@ -232,6 +307,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     public function setDingTalkMention(int $userId, ?string $dingtalkMentionType, ?string $dingtalkMentionValue, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.users.notifications.update');
         $dingtalkMentionType = trim((string) $dingtalkMentionType);
         $dingtalkMentionValue = trim((string) $dingtalkMentionValue);
         if ($dingtalkMentionType !== '' && ! in_array($dingtalkMentionType, ['user_id', 'mobile'], true)) {
@@ -271,6 +347,29 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
         );
     }
 
+    private function assertMayAssignIdentity(int $actorId, UserRole $role): void
+    {
+        $actor = app(AccessContextResolver::class)->forUserId($actorId);
+        if ($actor->isSuperAdmin()) {
+            return;
+        }
+        if ($role === UserRole::SuperAdmin) {
+            abort(403);
+        }
+        if ($role === UserRole::OperationsDirector) {
+            abort_unless($actor->role === 'operations_director', 403);
+
+            return;
+        }
+        $actor->authorize('auth.roles.assign');
+        $id = DB::table('business_roles')->where('key', $role->value)->value('id');
+        foreach (DB::table('role_permissions')->where('role_id', $id)->pluck('permission_key') as $key) {
+            abort_unless(PermissionCatalog::definition($key)['risk'] === 'normal', 403);
+        }
+        // Assignment of normal roles goes through the scoped management endpoint.
+        abort(403);
+    }
+
     private function sendInvitation(User $user): string
     {
         try {
@@ -289,6 +388,19 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
 
     private function assertOperationsDirectorMayManageTarget(int $actorId, User $target): void
     {
+        $actor = app(AccessContextResolver::class)->forUserId($actorId);
+        if (! $actor->isSuperAdmin() && $actor->role !== 'operations_director') {
+            abort_if($target->system_role !== null, 403);
+            $boundary = DB::table('permission_delegations')->where('user_id', $actorId)->first();
+            abort_if($boundary === null, 403);
+            $userIds = json_decode($boundary->user_ids, true, 512, JSON_THROW_ON_ERROR);
+            $groupIds = json_decode($boundary->business_group_ids, true, 512, JSON_THROW_ON_ERROR);
+            $groups = DB::table('business_group_memberships')->where('user_id', $target->id)
+                ->whereDate('effective_from', '<=', $this->clock->now()->toDateString())
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString()))->pluck('business_group_id')->all();
+            abort_unless(in_array((int) $target->id, $userIds, true) || ($groups !== [] && array_diff($groups, $groupIds) === []), 403);
+        }
+
         if ($this->actorIsOperationsDirector($actorId) && $target->isSuperAdmin()) {
             throw new DomainException(__('auth.errors.super_admin_management_restricted'));
         }
@@ -305,7 +417,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             User::query()
                 ->where('is_active', true)
                 ->where(function ($query): void {
-                    $query->where('role', UserRole::SuperAdmin->value)->orWhere('is_super_admin', true);
+                    $query->where('system_role', UserRole::SuperAdmin->value);
                 })
                 ->lockForUpdate()
                 ->get(['id'])

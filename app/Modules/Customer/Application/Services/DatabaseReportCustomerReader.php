@@ -2,7 +2,6 @@
 
 namespace App\Modules\Customer\Application\Services;
 
-use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Customer\Application\Contracts\ReportCustomerReader;
 use App\Modules\Customer\Domain\BlindIndex;
 use App\Modules\Customer\Domain\CustomerLabelLocalizer;
@@ -17,10 +16,21 @@ use Illuminate\Support\Facades\DB;
 
 final readonly class DatabaseReportCustomerReader implements ReportCustomerReader
 {
+    /**
+     * @param  list<int>|null  $ids
+     * @return list<int>
+     */
+    public function visibleCustomerIds(?array $ids = null): array
+    {
+        $query = Customer::query()->when($ids !== null, fn ($q) => $q->whereKey($ids));
+        app(CustomerAccessScope::class)->apply($query);
+
+        return $query->orderBy('id')->pluck('id')->map(fn ($id): int => (int) $id)->all();
+    }
+
     public function __construct(
         private BlindIndex $blindIndex,
         private CustomerLabelLocalizer $labels,
-        private AccessContextResolver $access,
     ) {}
 
     public function globalSearch(string $query, int $limit): array
@@ -31,9 +41,11 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
         }
 
         $hash = $this->blindIndex->for($query);
+        $sensitive = Customer::query()->select('customers.id');
+        app(CustomerAccessScope::class)->apply($sensitive, 'sensitive.view');
         $contactCustomerIds = $hash === null
             ? []
-            : CustomerContact::query()->where('lookup_hash', $hash)->pluck('customer_id')->all();
+            : CustomerContact::query()->where('lookup_hash', $hash)->whereIn('customer_id', $sensitive)->pluck('customer_id')->all();
         $customers = Customer::query()
             ->leftJoin('customer_statuses as status', 'status.id', '=', 'customers.current_status_id')
             ->where(function ($builder) use ($query, $contactCustomerIds): void {
@@ -73,10 +85,19 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
         $id = CustomerIdentityDocument::query()
             ->where('type', 'passport_or_residence_card')
             ->where('lookup_hash', $hash)
-            ->whereIn('customer_id', $this->scopedCustomerIds())
+            ->whereIn('customer_id', $this->sensitiveCustomerQuery())
             ->value('customer_id');
 
         return $id === null ? null : (int) $id;
+    }
+
+    /** @return Builder<Customer> */
+    private function sensitiveCustomerQuery(): Builder
+    {
+        $query = Customer::query()->select('customers.id');
+        app(CustomerAccessScope::class)->apply($query, 'sensitive.view');
+
+        return $query;
     }
 
     public function hasScopedCustomers(): bool
@@ -335,37 +356,6 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
     /** @param Builder<Customer>|\Illuminate\Database\Query\Builder $query */
     private function applyScope($query): void
     {
-        $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return;
-        }
-
-        if ($context->isDirectCustomerManager()) {
-            $query->where('customers.source_type', 'direct')->where('customers.owner_id', $context->userId);
-
-            return;
-        }
-
-        if ($context->isCustomerService()) {
-            $query->where('customers.source_type', 'agent')->where('customers.owner_id', $context->userId);
-
-            return;
-        }
-
-        if (! $context->isBdManager() || $context->agentIds === []) {
-            $query->whereRaw('1 = 0');
-
-            return;
-        }
-
-        $query->where('customers.source_type', 'agent')->whereIn('customers.source_agent_id', $context->agentIds);
-    }
-
-    /** @return list<int> */
-    private function scopedCustomerIds(): array
-    {
-        $query = $this->scoped(Customer::query());
-
-        return $query->pluck('customers.id')->map(fn ($id): int => (int) $id)->all();
+        app(CustomerAccessScope::class)->apply($query);
     }
 }

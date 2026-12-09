@@ -2,10 +2,12 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Settlement\Application\Exceptions\StructuredSettlementFailure;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -19,12 +21,16 @@ final readonly class SettlementFailureRecorder
 {
     public function __construct(private SettlementRunSummaryUpdater $summary) {}
 
-    public function record(string $memberIdOrRunId, Throwable $exception, ?int $legacyAgentId = null): void
+    /** @param array<string, mixed>|null $authorization */
+    public function record(string $memberIdOrRunId, Throwable $exception, ?int $legacyAgentId = null, ?array $authorization = null, bool $authorizationRequired = false): void
     {
         $member = $legacyAgentId === null
             ? SettlementRunMember::query()->findOrFail((int) $memberIdOrRunId)
             : $this->resolveLegacyMember($memberIdOrRunId, $legacyAgentId);
         $run = $member->run()->firstOrFail();
+        if ($authorizationRequired && ($authorization === null ? $run->execution_source !== 'legacy' : ($run->permission_snapshot === null || ! AccessContext::snapshotsMatch($run->permission_snapshot, $authorization)))) {
+            return; // The queue failure belongs to an older delivery, not the current recovery attempt.
+        }
 
         DB::transaction(function () use ($member, $run, $exception): void {
             $member->refresh();
@@ -32,7 +38,9 @@ final readonly class SettlementFailureRecorder
                 return;
             }
 
-            if ($exception instanceof DomainException) {
+            if ($exception instanceof AuthorizationException) {
+                $failure = ['message_key' => 'permissions.task_revoked', 'parameters' => []];
+            } elseif ($exception instanceof DomainException) {
                 Log::warning('Settlement generation rejected by business rule.', [
                     'run_id' => $run->id,
                     'agent_id' => $member->agent_id,

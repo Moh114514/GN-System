@@ -3,6 +3,7 @@
 namespace App\Modules\Reminder\Presentation\Livewire;
 
 use App\Modules\Reminder\Application\Services\ReminderContentPresenter;
+use App\Modules\Reminder\Application\Services\ReminderPermissionAccess;
 use App\Modules\Reminder\Application\Services\ReminderRuleManager;
 use App\Modules\Reminder\Infrastructure\Models\ReminderRule;
 use App\Modules\Reminder\Infrastructure\Models\ReminderTemplate;
@@ -49,11 +50,6 @@ class ReminderConfiguration extends Component
     public string $templateSuggestion = '';
 
     public ?int $editingTemplateId = null;
-
-    public function mount(ReminderRuleManager $manager): void
-    {
-        $manager->ensureSystemTemplates();
-    }
 
     public function saveRule(ReminderRuleManager $manager): void
     {
@@ -146,10 +142,12 @@ class ReminderConfiguration extends Component
         $manager->toggleTemplate($id);
     }
 
-    public function render(): View
+    public function render(ReminderPermissionAccess $access): View
     {
+        $canManageRules = $access->allows('config.reminder_rules.manage');
+        $canManageTemplates = $access->allows('config.reminder_templates.manage');
         $content = app(ReminderContentPresenter::class);
-        $templates = ReminderTemplate::query()->whereNull('owner_id')->orderByDesc('is_system')->get()
+        $templates = ! $canManageTemplates ? collect() : ReminderTemplate::query()->whereNull('owner_id')->orderByDesc('is_system')->get()
             ->map(function (ReminderTemplate $template) use ($content): ReminderTemplate {
                 $values = $content->template($template);
                 $template->setAttribute('name', $values['name']);
@@ -160,8 +158,10 @@ class ReminderConfiguration extends Component
             });
 
         return view('livewire.reminders.reminder-configuration', [
-            'rules' => ReminderRule::query()->latest()->get(),
+            'rules' => $canManageRules ? ReminderRule::query()->latest()->get() : collect(),
             'templates' => $templates,
+            'canManageRules' => $canManageRules,
+            'canManageTemplates' => $canManageTemplates,
             'dingtalkEnabled' => (bool) config('dingtalk.enabled') && config('dingtalk.webhook_url'),
         ])->title(__('reminders.titles.configuration'));
     }

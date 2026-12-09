@@ -5,7 +5,11 @@
         $deleted = $order['deleted_at'] !== null;
         $statusLabels = ['pending' => __('orders.statuses.pending'), 'completed' => __('orders.statuses.completed'), 'cancelled' => __('orders.statuses.cancelled')];
         $statusTone = ['pending' => 'tone-amber', 'completed' => 'tone-green', 'cancelled' => 'tone-red'];
-        $isAdmin = (bool) auth()->user()?->is_super_admin;
+        $canCancel = (bool) ($order['can_cancel'] ?? false);
+        $canReopen = (bool) ($order['can_reopen'] ?? false);
+        $canRollbackCompleted = (bool) ($order['can_rollback_completed'] ?? false);
+        $canDelete = (bool) ($order['can_delete'] ?? false);
+        $canRestore = (bool) ($order['can_restore'] ?? false);
     @endphp
 
     <section class="crm-section-header">
@@ -26,18 +30,18 @@
             </div>
             @if ($deleted)
                 <span class="text-sm text-zinc-500">{{ __('orders.detail.deleted_hint') }}</span>
-            @elseif ($order['status'] === 'completed' && ! $isAdmin)
+            @elseif ($order['status'] === 'completed' && ! $canRollbackCompleted)
                 <span class="text-sm text-zinc-500">{{ __('orders.detail.completed_hint') }}</span>
-            @elseif ($order['status'] === 'pending' || $isAdmin)
+            @elseif ($canCancel || $canRollbackCompleted || $canReopen)
                 <div class="flex flex-wrap items-end gap-2">
                     <flux:select wire:model.live="statusSelection" :label="__('orders.fields.status')" class="min-w-48">
                         @if ($order['status'] === 'pending')
                             <flux:select.option value="pending">{{ __('orders.statuses.pending') }}</flux:select.option>
-                            @if ($isAdmin)<flux:select.option value="cancelled">{{ __('orders.statuses.cancelled') }}</flux:select.option>@endif
-                        @elseif ($order['status'] === 'completed' && $isAdmin)
+                            @if ($canCancel)<flux:select.option value="cancelled">{{ __('orders.statuses.cancelled') }}</flux:select.option>@endif
+                        @elseif ($order['status'] === 'completed' && $canRollbackCompleted)
                             <flux:select.option value="completed">{{ __('orders.statuses.completed') }}</flux:select.option>
                             <flux:select.option value="pending">{{ __('orders.statuses.pending') }}</flux:select.option>
-                        @elseif ($order['status'] === 'cancelled' && $isAdmin)
+                        @elseif ($order['status'] === 'cancelled' && $canReopen)
                             <flux:select.option value="cancelled">{{ __('orders.statuses.cancelled') }}</flux:select.option>
                             <flux:select.option value="pending">{{ __('orders.statuses.pending') }}</flux:select.option>
                         @endif
@@ -46,7 +50,7 @@
                 </div>
             @endif
         </div>
-        @if (! $deleted && $isAdmin && in_array($statusSelection, ['cancelled', 'pending'], true) && $statusSelection !== $order['status'])
+        @if (! $deleted && (($order['status'] === 'pending' && $canCancel && $statusSelection === 'cancelled') || ($order['status'] === 'completed' && $canRollbackCompleted && $statusSelection === 'pending') || ($order['status'] === 'cancelled' && $canReopen && $statusSelection === 'pending')))
             <div class="mt-4 max-w-xl">
                 <flux:textarea wire:model="reason" :label="__('orders.detail.status_reason')" rows="2" />
             </div>
@@ -141,17 +145,17 @@
         </div>
 
         <aside class="space-y-6">
-            @if ($isAdmin && ! $deleted && $order['status'] === 'cancelled')
+            @if (! $deleted && $order['status'] === 'cancelled' && ($canReopen || $canDelete))
                 <section class="rounded-2xl border border-amber-300 bg-amber-50 p-5 dark:bg-amber-950/30">
                     <h3 class="font-semibold text-amber-900 dark:text-amber-200">{{ __('orders.detail.operations') }}</h3>
                     <p class="mt-1 text-sm text-amber-800 dark:text-amber-300">{{ __('orders.detail.operation_description') }}</p>
                     <flux:textarea wire:model="reason" :label="__('orders.detail.operation_reason')" rows="3" class="mt-4" />
                     <div class="mt-4 flex flex-wrap gap-2">
-                        <flux:button wire:click="reopen" variant="primary" wire:confirm="{{ __('orders.detail.reopen_confirm') }}">{{ __('orders.detail.reopen') }}</flux:button>
-                        <flux:button wire:click="softDelete" variant="danger" wire:confirm="{{ __('orders.detail.soft_delete_confirm') }}">{{ __('orders.detail.soft_delete') }}</flux:button>
+                        @if ($canReopen)<flux:button wire:click="reopen" variant="primary" wire:confirm="{{ __('orders.detail.reopen_confirm') }}">{{ __('orders.detail.reopen') }}</flux:button>@endif
+                        @if ($canDelete)<flux:button wire:click="softDelete" variant="danger" wire:confirm="{{ __('orders.detail.soft_delete_confirm') }}">{{ __('orders.detail.soft_delete') }}</flux:button>@endif
                     </div>
                 </section>
-            @elseif ($isAdmin && $deleted)
+            @elseif ($canRestore && $deleted)
                 <section class="rounded-2xl border border-amber-300 bg-amber-50 p-5 dark:bg-amber-950/30">
                     <h3 class="font-semibold text-amber-900 dark:text-amber-200">{{ __('orders.detail.recycle_order') }}</h3>
                     <p class="mt-1 text-sm text-amber-800 dark:text-amber-300">{{ __('orders.detail.recycle_description') }}</p>

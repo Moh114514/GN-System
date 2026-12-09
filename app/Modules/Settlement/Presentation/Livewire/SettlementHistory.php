@@ -3,6 +3,7 @@
 namespace App\Modules\Settlement\Presentation\Livewire;
 
 use App\Modules\Settlement\Application\Services\SettlementDisplayReader;
+use App\Modules\Settlement\Application\Services\SettlementReadScope;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -100,7 +101,10 @@ class SettlementHistory extends Component
     /** @return Builder<Settlement> */
     private function historicalQuery(SettlementDisplayReader $display): Builder
     {
-        return Settlement::query()
+        $context = app(SettlementReadScope::class);
+        $context->authorizeHistoryAccess();
+
+        return $context->visibleQuery()
             ->whereNull('settlement_run_id')
             ->whereNotExists(fn ($query) => $query
                 ->selectRaw('1')

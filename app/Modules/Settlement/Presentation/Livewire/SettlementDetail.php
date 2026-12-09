@@ -7,6 +7,7 @@ use App\Modules\Settlement\Application\Services\SettlementDisplayReader;
 use App\Modules\Settlement\Application\Services\SettlementFreshnessChecker;
 use App\Modules\Settlement\Application\Services\SettlementGenerator;
 use App\Modules\Settlement\Application\Services\SettlementOrderLinkReader;
+use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use App\Modules\Settlement\Application\Services\SettlementReadScope;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -15,12 +16,14 @@ use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use DomainException;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 #[Layout('layouts.app')]
@@ -42,14 +45,12 @@ class SettlementDetail extends Component
 
     public string $refreshReason = '';
 
-    public function mount(int $settlement, ExchangeRateQuoteService $quotes, SettlementReadScope $scope): void
+    public function mount(int $settlement, SettlementReadScope $scope): void
     {
+        $scope->authorizeOperation($settlement, 'settlements.detail.view');
         $record = $scope->visibleQuery()->findOrFail($settlement);
         $this->settlementId = $settlement;
         $this->settlementCurrency = (string) ($record->settlement_currency ?: 'KRW');
-        if ($scope->isAdmin() && $this->settlementCurrency === 'CNY' && $record->exchange_rate_krw_per_cny === null) {
-            $record = $quotes->refreshFor($record);
-        }
         $this->exchangeRate = (string) ($record->exchange_rate_krw_per_cny ?? '');
         $this->correctionTarget = $record->status === 'approved' ? 'settled' : 'pending_review';
         if ($this->hasBlockingGenerationState($record)) {
@@ -72,33 +73,17 @@ class SettlementDetail extends Component
         $this->run(fn () => $workflow->approve($this->settlementId, $this->exchangeRate, (int) Auth::id(), request()->ip(), $this->settlementCurrency), __('settlements.toasts.approved'));
     }
 
-    public function updatedSettlementCurrency(ExchangeRateQuoteService $quotes): void
+    public function updatedSettlementCurrency(SettlementReadScope $scope): void
     {
-        $this->assertAdmin();
+        $scope->authorizeOperation($this->settlementId, 'settlements.detail.view');
         $this->resetValidation('exchangeRate');
-        if ($this->settlementCurrency === 'KRW') {
-            $this->exchangeRate = '';
-
-            return;
-        }
-
-        try {
-            $record = Settlement::query()->findOrFail($this->settlementId);
-            if ($record->exchange_rate_krw_per_cny === null || $record->exchange_rate_quote_status !== 'available') {
-                $record = $quotes->refreshFor($record);
-            }
-            $this->exchangeRate = (string) ($record->exchange_rate_krw_per_cny ?? '');
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
-        } catch (Throwable $exception) {
-            report($exception);
-            Flux::toast(variant: 'danger', text: __('settlements.toasts.quote_error'));
-        }
+        $this->refreshExchangeRate(syncCurrency: false);
     }
 
-    public function refreshExchangeRateQuote(ExchangeRateQuoteService $quotes): void
+    public function refreshExchangeRateQuote(ExchangeRateQuoteService $quotes, SettlementReadScope $scope): void
     {
-        $this->assertAdmin();
+        $scope->authorizeOperation($this->settlementId, 'settlements.detail.view');
+        app(SettlementPermissionAccess::class)->authorize('config.settlement_exchange_rates.manage');
         try {
             $record = $quotes->refreshFor(Settlement::query()->findOrFail($this->settlementId), true);
             $this->refreshExchangeRate();
@@ -153,7 +138,7 @@ class SettlementDetail extends Component
 
     public function regenerateSettlement(SettlementGenerator $generator): void
     {
-        $this->assertAdmin();
+        app(SettlementReadScope::class)->authorizeOperation($this->settlementId, 'settlements.generation.regenerate');
         $record = Settlement::query()->findOrFail($this->settlementId);
         if (! in_array($record->status, ['pending_review', 'rejected'], true)
             || ! in_array($record->generation_status, ['pending', 'unverified'], true)
@@ -163,7 +148,7 @@ class SettlementDetail extends Component
             return;
         }
         $this->run(
-            fn () => $generator->generate((string) $record->settlement_run_id, (int) $record->agent_id),
+            fn () => $generator->regenerate($this->settlementId),
             __('settlements.toasts.settlement_regenerated'),
         );
     }
@@ -188,7 +173,18 @@ class SettlementDetail extends Component
 
     public function render(SettlementDisplayReader $display, SettlementFreshnessChecker $freshnessChecker, SettlementOrderLinkReader $orders, SettlementReadScope $scope): View
     {
+        $scope->authorizeOperation($this->settlementId, 'settlements.detail.view');
         $settlement = $scope->visibleQuery()->findOrFail($this->settlementId);
+        $access = app(SettlementPermissionAccess::class);
+        $agentId = (int) $settlement->agent_id;
+        $can = [];
+        foreach ([
+            'approve', 'reject', 'payment.record', 'status.correct', 'documents.regenerate', 'refresh',
+            'generation.regenerate', 'recovery.historical', 'recovery.batch',
+        ] as $operation) {
+            $can[$operation] = $access->canAccess('settlements.'.$operation, agentId: $agentId);
+        }
+        $can['exchange_rate.manage'] = $access->allows('config.settlement_exchange_rates.manage');
         $items = DB::table('settlement_items')->where('settlement_id', $settlement->id)->orderBy('id')->get();
         $adjustments = SettlementAdjustment::query()
             ->where('target_settlement_id', $settlement->id)
@@ -249,6 +245,7 @@ class SettlementDetail extends Component
                 ? $freshnessChecker->check($settlement)
                 : null,
             'existingOrderIds' => $orders->existingOrderIds(array_values(array_unique([...$snapshotOrderIds, ...$adjustmentOrderIds]))),
+            'can' => $can,
             'isHistoricalArchive' => $settlement->settlement_run_id === null
                 && ! SettlementRunMember::query()->where('settlement_id', $settlement->id)->exists(),
         ])->title(__('settlements.titles.detail'));
@@ -256,11 +253,12 @@ class SettlementDetail extends Component
 
     private function run(\Closure $operation, string $message): void
     {
-        $this->assertAdmin();
         try {
             $operation();
             $this->refreshExchangeRate();
             Flux::toast(variant: 'success', text: $message);
+        } catch (AuthorizationException|HttpExceptionInterface $exception) {
+            throw $exception;
         } catch (DomainException $exception) {
             Flux::toast(variant: 'danger', text: $exception->getMessage());
         } catch (Throwable $exception) {
@@ -272,7 +270,7 @@ class SettlementDetail extends Component
     private function refreshExchangeRate(bool $syncCurrency = true): void
     {
         $record = Settlement::query()->find($this->settlementId);
-        $this->exchangeRate = $record === null
+        $this->exchangeRate = $record === null || $this->settlementCurrency !== 'CNY'
             ? ''
             : (string) ($record->exchange_rate_krw_per_cny ?? '');
         if ($record !== null && $syncCurrency) {
@@ -293,10 +291,5 @@ class SettlementDetail extends Component
             || (in_array($settlement->status, ['pending_review', 'rejected'], true)
                 && in_array($settlement->generation_status, ['pending', 'unverified'], true)
                 && $settlement->settlement_run_id !== null);
-    }
-
-    private function assertAdmin(): void
-    {
-        abort_unless(Auth::user()?->isSuperAdmin(), 403);
     }
 }

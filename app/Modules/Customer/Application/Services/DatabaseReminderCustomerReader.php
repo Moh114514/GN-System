@@ -3,7 +3,6 @@
 namespace App\Modules\Customer\Application\Services;
 
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
-use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Customer\Application\Contracts\ReminderCustomerReader;
 use App\Modules\Customer\Application\Data\ReminderCustomerData;
 use App\Modules\Customer\Infrastructure\Models\Customer;
@@ -14,7 +13,6 @@ use Illuminate\Database\Eloquent\Builder;
 final readonly class DatabaseReminderCustomerReader implements ReminderCustomerReader
 {
     public function __construct(
-        private AccessContextResolver $access,
         private AgentReferenceReader $agents,
     ) {}
 
@@ -38,7 +36,7 @@ final readonly class DatabaseReminderCustomerReader implements ReminderCustomerR
         $status = CustomerStatusHistory::query()->where('customer_id', $customer->id)->latest('changed_at')->first();
         $agentStatus = null;
         if ($customer->source_agent_id !== null) {
-            $agentStatus = (string) $this->agents->agentById((int) $customer->source_agent_id)['cooperation_status'];
+            $agentStatus = $this->agents->cooperationStatusForCustomer((int) $customer->id);
         }
 
         return new ReminderCustomerData(
@@ -60,23 +58,9 @@ final readonly class DatabaseReminderCustomerReader implements ReminderCustomerR
     /** @return Builder<Customer> */
     private function scoped(): Builder
     {
-        $context = $this->access->current();
-        if ($context->isSuperAdmin()) {
-            return Customer::query();
-        }
+        $query = Customer::query();
+        app(CustomerAccessScope::class)->apply($query);
 
-        if ($context->isDirectCustomerManager()) {
-            return Customer::query()->where('source_type', 'direct')->where('owner_id', $context->userId);
-        }
-
-        if ($context->isCustomerService()) {
-            return Customer::query()->where('owner_id', $context->userId);
-        }
-
-        if (! $context->isBdManager() || $context->agentIds === []) {
-            return Customer::query()->whereRaw('1 = 0');
-        }
-
-        return Customer::query()->where('source_type', 'agent')->whereIn('source_agent_id', $context->agentIds);
+        return $query;
     }
 }

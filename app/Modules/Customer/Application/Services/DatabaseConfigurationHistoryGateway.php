@@ -3,9 +3,12 @@
 namespace App\Modules\Customer\Application\Services;
 
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Customer\Application\Contracts\ConfigurationHistoryGateway;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 
 final readonly class DatabaseConfigurationHistoryGateway implements ConfigurationHistoryGateway
 {
@@ -25,6 +28,8 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
 
     public function history(): array
     {
+        app(PermissionChecker::class)->authorize('config.customer.history.view');
+
         return DB::table('customer_configuration_snapshots')->latest('id')->limit(100)->get()
             ->map(fn ($row): array => [
                 'id' => (int) $row->id,
@@ -38,12 +43,18 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
 
     public function diff(int $snapshotId): array
     {
+        app(PermissionChecker::class)->authorize('config.customer.history.view');
+
         return $this->tableDiff($this->load($snapshotId), $this->snapshot());
     }
 
-    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress): void
+    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress, string $reason = ''): void
     {
-        DB::transaction(function () use ($snapshotId, $actorId, $ipAddress): void {
+        Validator::make(['reason' => $reason], ['reason' => ['required', 'string', 'max:2000']])->validate();
+        $actor = app(AccessContextResolver::class)->forUserId($actorId);
+        $actor->authorize('config.customer.rollback');
+        $actor->authorize('config.customer_status.manage');
+        DB::transaction(function () use ($snapshotId, $actorId, $ipAddress, $reason): void {
             $target = $this->load($snapshotId, true);
             $this->capture($actorId, 'pre_rollback');
             foreach ([
@@ -79,7 +90,7 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
             Cache::forget('config:customer');
             $this->audit->record(
                 description: '客户状态与流转配置已回滚',
-                properties: ['target_snapshot_id' => $snapshotId],
+                properties: ['target_snapshot_id' => $snapshotId, 'reason' => $reason],
                 causerId: $actorId,
                 logName: 'customer-configuration',
                 event: 'rolled_back',

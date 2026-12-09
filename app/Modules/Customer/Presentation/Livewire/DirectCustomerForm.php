@@ -5,6 +5,7 @@ namespace App\Modules\Customer\Presentation\Livewire;
 use App\Modules\Customer\Application\Data\CustomerProfileData;
 use App\Modules\Customer\Application\Exceptions\CustomerCodeChanged;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Application\Services\CustomerProfileManager;
 use Carbon\CarbonImmutable;
 use Flux\Flux;
@@ -61,18 +62,29 @@ class DirectCustomerForm extends Component
     /** @var array<string, mixed> */
     public array $options = [];
 
+    #[Locked]
+    public bool $canChooseOwner = false;
+
     public string $originalContact = '';
 
     public string $originalIdentityDocument = '';
 
-    public function mount(CustomerDirectory $directory, CustomerProfileManager $manager, ?int $customer = null): void
+    public function mount(CustomerDirectory $directory, CustomerProfileManager $manager, CustomerPermissionAccess $access, ?int $customer = null): void
     {
-        abort_unless(Auth::user()?->isSuperAdmin() || Auth::user()?->isDirectCustomerManager(), 403);
-        $this->options = $directory->directCustomerOptions(Auth::user()->isSuperAdmin());
         $this->customerId = $customer;
+        $access->authorize($customer === null ? 'direct.customers.create' : 'direct.customers.update');
+        $this->canChooseOwner = $customer === null
+            && ($access->isSuperAdmin() || ($access->hasScope('direct.customers.create', 'organization_read')
+                && $access->hasScope('direct.customers.view', 'organization_read')));
+        $this->options = $directory->directCustomerOptions(
+            $access->isSuperAdmin() || $access->hasScope('direct.customers.view', 'organization_read'),
+        );
 
         if ($customer === null) {
-            $this->ownerId = Auth::user()->isDirectCustomerManager() ? (string) Auth::id() : '';
+            $this->ownerId = $access->hasScope('direct.customers.create', 'own')
+                && ! $access->hasScope('direct.customers.create', 'organization_read')
+                    ? (string) $access->userId()
+                    : '';
             $this->confirmedCode = $manager->previewDirectCode();
 
             return;
@@ -132,7 +144,7 @@ class DirectCustomerForm extends Component
                 'confirmedCode' => ['required', 'string', 'max:48'],
                 'codeConfirmed' => ['accepted'],
             ];
-            if (Auth::user()?->isSuperAdmin()) {
+            if ($this->canChooseOwner) {
                 $rules['ownerId'] = [
                     'nullable',
                     'integer',
@@ -204,6 +216,25 @@ class DirectCustomerForm extends Component
 
     public function render(): View
     {
+        $access = app(CustomerPermissionAccess::class);
+        $access->authorize($this->customerId === null ? 'direct.customers.create' : 'direct.customers.update');
+        $this->options = app(CustomerDirectory::class)->directCustomerOptions(
+            $access->isSuperAdmin() || $access->hasScope('direct.customers.view', 'organization_read'),
+        );
+        if ($this->customerId !== null) {
+            $profile = app(CustomerDirectory::class)->profile($this->customerId);
+            $channelId = (int) ($profile['direct_channel_id'] ?? 0);
+            if ($channelId > 0 && ! in_array($channelId, array_column($this->options['direct_channels'], 'id'), true)) {
+                $this->options['direct_channels'][] = [
+                    'id' => $channelId,
+                    'name' => (string) $profile['direct_channel_name'],
+                ];
+            }
+        }
+        $this->canChooseOwner = $this->customerId === null
+            && ($access->isSuperAdmin() || ($access->hasScope('direct.customers.create', 'organization_read')
+                && $access->hasScope('direct.customers.view', 'organization_read')));
+
         return view('livewire.customers.direct-customer-form')
             ->title($this->customerId === null ? __('customers.direct.title.create') : __('customers.direct.title.edit'));
     }

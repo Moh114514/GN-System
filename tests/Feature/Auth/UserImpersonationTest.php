@@ -47,7 +47,8 @@ class UserImpersonationTest extends TestCase
             ->assertJsonPath('auth_user_id', $target->id)
             ->assertJsonPath('request_user_id', $target->id)
             ->assertJsonPath('context.user_id', $target->id)
-            ->assertJsonPath('context.role', UserRole::BdManager->value);
+            ->assertJsonPath('context.role', 'employee')
+            ->assertJsonPath('context.business_roles', [UserRole::BdManager->value]);
 
         $target->refresh();
         $this->assertSame($before[0], $target->role);

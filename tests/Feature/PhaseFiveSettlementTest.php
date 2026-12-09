@@ -32,6 +32,7 @@ use App\Modules\Settlement\Application\Services\SettlementRunFailureReader;
 use App\Modules\Settlement\Application\Services\SettlementRunFailureReportGenerator;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementRunReconciler;
+use App\Modules\Settlement\Application\Services\SettlementTaskAuthorization;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\CommissionRule;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -48,9 +49,11 @@ use App\Modules\Settlement\Presentation\Livewire\SettlementHistory;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -63,7 +66,6 @@ use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use RuntimeException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class PhaseFiveSettlementTest extends TestCase
@@ -140,6 +142,7 @@ class PhaseFiveSettlementTest extends TestCase
             'effective_month' => '2026-01-01',
             'is_active' => true,
         ]);
+        Auth::login($this->admin);
     }
 
     protected function tearDown(): void
@@ -443,6 +446,7 @@ class PhaseFiveSettlementTest extends TestCase
     {
         $this->actingAs($this->admin);
         $orderId = $this->createCompletedOrder(10000);
+        $order = Order::query()->findOrFail($orderId);
         $commission = DB::table('order_commissions')->where('order_id', $orderId)->first();
         $settlement = Settlement::query()->create([
             'agent_id' => $this->agent->id,
@@ -465,6 +469,8 @@ class PhaseFiveSettlementTest extends TestCase
         ]);
         $correction = new PaidOrderCorrectionData(
             orderId: $orderId,
+            sourceType: (string) $order->source_type,
+            customerOwnerId: $this->customer->owner_id,
             agentId: $this->agent->id,
             orderCommissionId: (int) $commission->id,
             originalSettlementId: $settlement->id,
@@ -497,6 +503,8 @@ class PhaseFiveSettlementTest extends TestCase
 
         $nextCorrection = new PaidOrderCorrectionData(
             orderId: $orderId,
+            sourceType: (string) $order->source_type,
+            customerOwnerId: $this->customer->owner_id,
             agentId: $this->agent->id,
             orderCommissionId: (int) $commission->id,
             originalSettlementId: $settlement->id,
@@ -533,29 +541,26 @@ class PhaseFiveSettlementTest extends TestCase
     public function test_paid_order_correction_gateway_rejects_non_super_admin(): void
     {
         $this->actingAs($this->user);
-
-        try {
-            app(PaidOrderCorrectionGateway::class)->record(new PaidOrderCorrectionData(
-                orderId: 1,
-                agentId: $this->agent->id,
-                orderCommissionId: 1,
-                originalSettlementId: 1,
-                oldAmountKrw: 10000,
-                oldCommissionKrw: 1000,
-                oldRateBps: 1000,
-                oldOccurredOn: CarbonImmutable::parse('2026-07-15'),
-                newAmountKrw: 11000,
-                newCommissionKrw: 1100,
-                newRateBps: 1000,
-                newOccurredOn: CarbonImmutable::parse('2026-07-16'),
-                reason: '非超级管理员越权更正',
-                actorId: $this->user->id,
-                correctionKey: hash('sha256', 'non-super-admin-correction'),
-            ));
-            $this->fail('Only super administrators may record paid-order corrections.');
-        } catch (HttpException $exception) {
-            $this->assertSame(403, $exception->getStatusCode());
-        }
+        $this->expectException(AuthorizationException::class);
+        app(PaidOrderCorrectionGateway::class)->record(new PaidOrderCorrectionData(
+            orderId: 1,
+            sourceType: 'offline',
+            customerOwnerId: null,
+            agentId: $this->agent->id,
+            orderCommissionId: 1,
+            originalSettlementId: 1,
+            oldAmountKrw: 10000,
+            oldCommissionKrw: 1000,
+            oldRateBps: 1000,
+            oldOccurredOn: CarbonImmutable::parse('2026-07-15'),
+            newAmountKrw: 11000,
+            newCommissionKrw: 1100,
+            newRateBps: 1000,
+            newOccurredOn: CarbonImmutable::parse('2026-07-16'),
+            reason: '非超级管理员越权更正',
+            actorId: $this->user->id,
+            correctionKey: hash('sha256', 'non-super-admin-correction'),
+        ));
     }
 
     public function test_negative_settlement_balance_carries_forward_idempotently_across_months(): void
@@ -746,8 +751,16 @@ class PhaseFiveSettlementTest extends TestCase
             'total_commission_krw' => 1000,
         ]);
 
-        $exitCode = Artisan::call('app:business-anomalies');
-        $output = Artisan::output();
+        $actor = Auth::user();
+        Auth::logout();
+        try {
+            $exitCode = Artisan::call('app:business-anomalies');
+            $output = Artisan::output();
+        } finally {
+            if ($actor instanceof User) {
+                Auth::login($actor);
+            }
+        }
 
         $this->assertSame(0, $exitCode);
         $this->assertStringContainsString('月结缺少付款截止日', $output);
@@ -928,15 +941,17 @@ class PhaseFiveSettlementTest extends TestCase
     public function test_old_job_payload_can_resolve_a_run_and_agent_without_member_id(): void
     {
         $this->createCompletedOrder(10005);
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $run = SettlementRun::query()->create([
             'period_start' => '2026-07-01',
             'period_end' => '2026-07-31',
             'trigger_source' => 'manual',
             'status' => 'queued',
             'total_agents' => 1,
+            ...$authorization,
         ]);
 
-        $job = new GenerateAgentSettlement(memberId: null, runId: $run->id, agentId: $this->agent->id);
+        $job = new GenerateAgentSettlement(memberId: null, runId: $run->id, agentId: $this->agent->id, authorization: $run->permission_snapshot);
         unset($job->memberId);
         /** @var GenerateAgentSettlement $restoredJob */
         $restoredJob = unserialize(serialize($job), ['allowed_classes' => [GenerateAgentSettlement::class]]);
@@ -1153,11 +1168,13 @@ class PhaseFiveSettlementTest extends TestCase
 
     public function test_failed_queue_job_records_failure_without_resolving_generator(): void
     {
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $run = SettlementRun::query()->create([
             'period_start' => '2026-07-01',
             'period_end' => '2026-07-31',
             'trigger_source' => 'manual',
             'status' => 'running',
+            ...$authorization,
         ]);
         $member = SettlementRunMember::query()->create([
             'settlement_run_id' => $run->id,
@@ -1168,7 +1185,7 @@ class PhaseFiveSettlementTest extends TestCase
             throw new RuntimeException('normal settlement dependencies are unavailable');
         });
 
-        $job = new GenerateAgentSettlement(memberId: $member->id, agentId: $this->agent->id);
+        $job = new GenerateAgentSettlement(memberId: $member->id, agentId: $this->agent->id, authorization: $run->permission_snapshot);
         $job->failed(new RuntimeException('queue dependency failure'));
 
         $this->assertSame('failed', $member->fresh()->outcome);
@@ -1177,11 +1194,13 @@ class PhaseFiveSettlementTest extends TestCase
 
     public function test_queue_failure_lifecycle_calls_failed_with_only_the_exception(): void
     {
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $run = SettlementRun::query()->create([
             'period_start' => '2026-07-01',
             'period_end' => '2026-07-31',
             'trigger_source' => 'manual',
             'status' => 'running',
+            ...$authorization,
         ]);
         $member = SettlementRunMember::query()->create([
             'settlement_run_id' => $run->id,
@@ -1193,7 +1212,7 @@ class PhaseFiveSettlementTest extends TestCase
         });
 
         try {
-            Queue::push(new GenerateAgentSettlement(memberId: $member->id, agentId: $this->agent->id));
+            Queue::push(new GenerateAgentSettlement(memberId: $member->id, agentId: $this->agent->id, authorization: $run->permission_snapshot));
             $this->fail('The queue job should have failed during handle().');
         } catch (RuntimeException $exception) {
             $this->assertSame('normal settlement dependencies are unavailable', $exception->getMessage());
@@ -1362,7 +1381,7 @@ class PhaseFiveSettlementTest extends TestCase
             'status' => 'pending_review',
             'generation_status' => 'unverified',
         ]);
-        $this->expectException(DomainException::class);
+        $this->expectException(AuthorizationException::class);
         $workflow->recoverUnverifiedAsHistorical($blocked->id, '普通用户不应执行该操作。', $this->user->id, '127.0.0.1');
     }
 
@@ -1404,6 +1423,7 @@ class PhaseFiveSettlementTest extends TestCase
         $runs = [];
         $settlements = [];
         foreach ([['2026-06-01', '2026-06-30', 'pending_review'], ['2026-07-01', '2026-07-31', 'rejected']] as [$start, $end, $status]) {
+            $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
             $run = SettlementRun::query()->create([
                 'period_start' => $start,
                 'period_end' => $end,
@@ -1411,6 +1431,7 @@ class PhaseFiveSettlementTest extends TestCase
                 'status' => 'running',
                 'total_agents' => 1,
                 'progress_key' => 'not-applicable-'.$start,
+                ...$authorization,
             ]);
             $settlement = Settlement::query()->create([
                 'settlement_run_id' => $run->id,
@@ -1627,6 +1648,7 @@ class PhaseFiveSettlementTest extends TestCase
 
     public function test_existing_historical_settlement_is_not_overwritten_or_marked_as_failure(): void
     {
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $settlement = Settlement::query()->create([
             'agent_id' => $this->agent->id,
             'period_start' => '2026-07-01',
@@ -1643,6 +1665,7 @@ class PhaseFiveSettlementTest extends TestCase
             'progress_key' => 'test',
             'failed_agents' => 1,
             'errors' => [(string) $this->agent->id => ['message_key' => 'settlements.failure_reasons.existing_settlement', 'parameters' => []]],
+            ...$authorization,
         ]);
         app(SettlementGenerator::class)->generate($run->id, $this->agent->id);
         app(SettlementGenerator::class)->generate($run->id, $this->agent->id);
@@ -1672,7 +1695,10 @@ class PhaseFiveSettlementTest extends TestCase
         $this->createCompletedOrder(10000);
         $settlement = Settlement::query()->where('settlement_run_id', app(SettlementRunManager::class)->start('manual', $this->admin->id)->id)->firstOrFail();
 
-        $this->actingAs($this->admin)->get(route('settlements.show', $settlement))->assertOk()->assertSee('已自动填入');
+        $this->actingAs($this->admin)->get(route('settlements.show', $settlement))->assertOk();
+        Http::assertNothingSent();
+        $this->assertNull($settlement->refresh()->exchange_rate_krw_per_cny);
+        Livewire::actingAs($this->admin)->test(SettlementDetail::class, ['settlement' => $settlement->id])->call('refreshExchangeRateQuote');
         Http::assertSent(fn ($request): bool => str_starts_with($request->url(), 'https://quotes.test/api/jinrong/huilv.php')
             && $request['id'] === 'test-id'
             && $request['key'] === 'test-key'
@@ -1712,7 +1738,10 @@ class PhaseFiveSettlementTest extends TestCase
         $this->createCompletedOrder(10000);
         $settlement = Settlement::query()->where('settlement_run_id', app(SettlementRunManager::class)->start('manual', $this->admin->id)->id)->firstOrFail();
 
-        $this->actingAs($this->admin)->get(route('settlements.show', $settlement))->assertOk()->assertSee('最新报价不可用');
+        $this->actingAs($this->admin)->get(route('settlements.show', $settlement))->assertOk();
+        Http::assertNothingSent();
+        $this->assertNull($settlement->refresh()->exchange_rate_krw_per_cny);
+        Livewire::actingAs($this->admin)->test(SettlementDetail::class, ['settlement' => $settlement->id])->call('refreshExchangeRateQuote');
         $settlement->refresh();
         $this->assertSame('unavailable', $settlement->exchange_rate_quote_status);
         app(SettlementWorkflow::class)->approve($settlement->id, '200', $this->admin->id, '127.0.0.1');
@@ -1772,7 +1801,7 @@ class PhaseFiveSettlementTest extends TestCase
         $this->assertNotNull($settlement->exchange_rate_quote_error);
     }
 
-    public function test_livewire_currency_switch_from_krw_to_cny_refreshes_quote_and_shows_snapshot(): void
+    public function test_livewire_currency_switch_to_cny_does_not_fetch_or_persist_a_quote(): void
     {
         config([
             'services.settlement_exchange_rate.enabled' => true,
@@ -1799,11 +1828,9 @@ class PhaseFiveSettlementTest extends TestCase
         Livewire::actingAs($this->admin)
             ->test(SettlementDetail::class, ['settlement' => $settlement->id])
             ->set('settlementCurrency', 'CNY')
-            ->assertSet('exchangeRate', '200.123457')
-            ->assertSee('wire:model.live="settlementCurrency"', false)
-            ->assertSee('1 CNY = 200.123457 KRW')
-            ->assertSee('api_hz');
-        Http::assertSentCount(1);
+            ->assertSet('exchangeRate', '');
+        Http::assertNothingSent();
+        $this->assertNull($settlement->refresh()->exchange_rate_krw_per_cny);
     }
 
     public function test_livewire_currency_switch_from_cny_to_krw_clears_rate_and_keeps_approval_action_visible(): void
@@ -1828,6 +1855,7 @@ class PhaseFiveSettlementTest extends TestCase
             ->assertSet('exchangeRate', '')
             ->assertSee('wire:submit="approve"', false)
             ->assertSee(__('settlements.detail.approve_generate'));
+        Http::assertNothingSent();
     }
 
     public function test_settlement_pages_enforce_admin_and_parent_navigation(): void
@@ -1919,9 +1947,12 @@ class PhaseFiveSettlementTest extends TestCase
         App::setLocale('ko_KR');
 
         try {
+            $this->createCompletedOrder(10000);
+            $run = app(SettlementRunManager::class)->start('manual', $this->admin->id);
+            $settlement = Settlement::query()->where('settlement_run_id', $run->id)->firstOrFail();
             $this->expectException(DomainException::class);
             $this->expectExceptionMessage('정산 환율은 유효한 숫자여야 합니다.');
-            app(SettlementWorkflow::class)->approve(999999, 'not-a-rate', $this->admin->id, null);
+            app(SettlementWorkflow::class)->approve($settlement->id, 'not-a-rate', $this->admin->id, null);
         } finally {
             App::setLocale($previousLocale);
         }
@@ -2444,12 +2475,14 @@ class PhaseFiveSettlementTest extends TestCase
     public function test_missing_agent_policy_is_persisted_as_a_structured_key_in_any_locale(): void
     {
         $agentWithoutGrade = $this->createSettlementAgent(100);
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $run = SettlementRun::query()->create([
             'period_start' => '2026-07-01',
             'period_end' => '2026-07-31',
             'trigger_source' => 'manual',
             'status' => 'running',
             'total_agents' => 1,
+            ...$authorization,
         ]);
         $previousLocale = App::getLocale();
         App::setLocale('ko_KR');
@@ -2654,6 +2687,7 @@ class PhaseFiveSettlementTest extends TestCase
         foreach (array_chunk($commissions, 250) as $chunk) {
             DB::table('order_commissions')->insert($chunk);
         }
+        $authorization = app(SettlementTaskAuthorization::class)->capture('settlements.generate');
         $run = SettlementRun::query()->create([
             'period_start' => '2026-07-01',
             'period_end' => '2026-07-31',
@@ -2661,6 +2695,7 @@ class PhaseFiveSettlementTest extends TestCase
             'status' => 'running',
             'total_agents' => 1,
             'progress_key' => 'performance-test',
+            ...$authorization,
         ]);
         $started = microtime(true);
         app(SettlementGenerator::class)->generate($run->id, $this->agent->id);

@@ -139,11 +139,8 @@ final readonly class CustomerTransferManager
             $customer = $this->lockedCustomer((int) $request->customer_id);
             $context = $this->access->forUser($actor);
             $this->assertVisible($customer, $context);
-            abort_unless(
-                ($context->isCustomerService() || $context->isDirectCustomerManager())
-                && (int) $request->requested_by === (int) $actor->id,
-                403,
-            );
+            app(CustomerAccessScope::class)->authorize($customer, 'transfers.withdraw', $context);
+            abort_unless((int) $request->requested_by === (int) $actor->id, 403);
             if ($request->status !== 'pending') {
                 throw new DomainException(__('customers.transfer.errors.not_pending'));
             }
@@ -216,7 +213,7 @@ final readonly class CustomerTransferManager
         DB::transaction(function () use ($customerId, $toOwnerId, $reason, $actor, $ipAddress): void {
             $customer = $this->lockedCustomer($customerId);
             $context = $this->access->forUser($actor);
-            $this->assertReviewer($customer, $actor, $context);
+            app(CustomerAccessScope::class)->authorize($customer, 'transfers.execute', $context);
             $this->assertTarget($customer, $toOwnerId, $context);
             $reason = $this->requiredReason($reason);
             if ((int) $customer->owner_id === $toOwnerId) {
@@ -258,7 +255,8 @@ final readonly class CustomerTransferManager
             $reason = $this->requiredReason($reason);
             foreach ($customerIds as $customerId) {
                 $customer = $this->lockedCustomer($customerId);
-                $this->assertReviewer($customer, $actor, $context);
+                app(CustomerAccessScope::class)->authorize($customer, 'transfers.execute', $context);
+                app(CustomerAccessScope::class)->authorize($customer, 'transfers.bulk', $context);
                 $this->assertTarget($customer, $toOwnerId, $context);
                 if ((int) $customer->owner_id === $toOwnerId) {
                     throw new DomainException(__('customers.transfer.errors.same_owner'));
@@ -379,24 +377,14 @@ final readonly class CustomerTransferManager
     private function assertOwnerCanRequest(Customer $customer, User $actor, AccessContext $context): void
     {
         $this->assertVisible($customer, $context);
-        $canRequest = $customer->source_type === 'direct'
-            ? $context->isDirectCustomerManager()
-            : $context->isCustomerService();
-        abort_unless($canRequest && (int) $customer->owner_id === (int) $actor->id, 403);
+        app(CustomerAccessScope::class)->authorize($customer, 'transfers.request', $context);
+        abort_unless((int) $customer->owner_id === (int) $actor->id, 403);
     }
 
     private function assertReviewer(Customer $customer, User $actor, AccessContext $context): void
     {
         $this->assertVisible($customer, $context);
-        $canReview = $customer->source_type === 'direct'
-            ? $context->isSuperAdmin()
-            : ($context->isSuperAdmin() || $context->isBdManager());
-        abort_unless($canReview, 403);
-        abort_unless($context->isSuperAdmin() || $context->canViewCustomer(
-            sourceType: (string) $customer->source_type,
-            sourceAgentId: $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
-            ownerId: $customer->owner_id === null ? null : (int) $customer->owner_id,
-        ), 404);
+        app(CustomerAccessScope::class)->authorize($customer, 'transfers.review', $context);
     }
 
     private function assertTarget(Customer $customer, int $toOwnerId, AccessContext $context): void

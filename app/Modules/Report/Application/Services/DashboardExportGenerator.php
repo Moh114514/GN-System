@@ -5,6 +5,8 @@ namespace App\Modules\Report\Application\Services;
 use App\Infrastructure\Localization\SupportedLocale;
 use App\Models\User;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Customer\Application\Contracts\ReportCustomerReader;
+use App\Modules\Order\Application\Contracts\ReportOrderReader;
 use App\Modules\Report\Infrastructure\Models\ReportExport;
 use DomainException;
 use Dompdf\Dompdf;
@@ -26,18 +28,16 @@ final class DashboardExportGenerator
     public function generate(User $user, string $format, array $snapshot): ReportExport
     {
         $context = $this->access->forUser($user);
-        abort_unless(
-            $context->hasOrganizationWideReadAccess()
-                || ($context->isBdManager() && $context->hasEffectiveBusinessScope())
-                || ($context->isCustomerService() && $context->userId !== null)
-                || ($context->isDirectCustomerManager() && $context->userId !== null),
-            403,
-        );
+        $context->authorize('dashboard.export');
+        $context->authorize('reports.export.create');
         if (in_array($format, ['pdf', 'html'], true) === false) {
             throw new DomainException(__('dashboard.errors.export_format'));
         }
         $locale = SupportedLocale::fromCandidate($snapshot['locale'] ?? app()->getLocale()) ?? SupportedLocale::default();
-        $snapshot = [...$snapshot, 'locale' => $locale->value, '_permission_fingerprint' => $context->fingerprint];
+        $snapshot = [...$snapshot, 'locale' => $locale->value, '_permission_fingerprint' => $context->fingerprint, '_authorization_manifest' => [
+            'orders' => app(ReportOrderReader::class)->visibleOrderIds(),
+            'customers' => app(ReportCustomerReader::class)->visibleCustomerIds(),
+        ]];
         $previousLocale = app()->getLocale();
         app()->setLocale($locale->value);
         try {
@@ -59,7 +59,7 @@ final class DashboardExportGenerator
             'kind' => 'dashboard',
             'format' => $format,
             'status' => 'generating',
-            'criteria_snapshot' => [...($snapshot['range'] ?? []), 'locale' => $locale->value],
+            'criteria_snapshot' => [...($snapshot['range'] ?? []), 'locale' => $locale->value, '_access' => $context->toSnapshot()],
             'data_snapshot' => $snapshot,
             'expires_at' => now()->addHours(24),
         ]);

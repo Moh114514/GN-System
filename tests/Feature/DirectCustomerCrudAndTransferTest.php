@@ -6,6 +6,7 @@ use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Application\Data\CustomerProfileData;
@@ -23,6 +24,7 @@ use App\Modules\Customer\Presentation\Livewire\DirectCustomerList;
 use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
@@ -125,6 +127,79 @@ class DirectCustomerCrudAndTransferTest extends TestCase
         $this->assertArrayHasKey('users', Livewire::actingAs($this->admin)->test(DirectCustomerList::class)->get('options'));
     }
 
+    public function test_custom_role_permissions_open_direct_customer_pages_without_a_legacy_role(): void
+    {
+        $user = User::factory()->create(['name' => '自定义直客查看员']);
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'custom_direct_customer_access',
+            '自定义直客访问',
+            '',
+            ['direct.customers.view' => ['organization_read']],
+            '验证自定义角色页面授权',
+            $this->admin->id,
+        );
+        $permissions->assignRoles($user->id, [$roleId], '配置自定义直客权限', $this->admin->id);
+        $this->createCustomer($this->manager, '自定义角色可见客户');
+
+        $this->actingAs($user)->get(route('direct-customers.index'))
+            ->assertOk()
+            ->assertSee('自定义角色可见客户')
+            ->assertDontSee(__('customers.direct.list.columns.followup'))
+            ->assertDontSee(__('customers.direct.list.followup_stats'));
+        $this->get(route('direct-customers.create'))->assertForbidden();
+        $this->get(route('direct-customers.show', Customer::query()->where('name', '自定义角色可见客户')->value('id')))
+            ->assertOk()
+            ->assertDontSee(__('customers.detail.actions.register_order'))
+            ->assertDontSee(__('customers.detail.actions.edit_profile'))
+            ->assertDontSee(__('customers.detail.followup.submit'))
+            ->assertDontSee(__('customers.detail.status.submit'))
+            ->assertDontSee(__('orders.appointment_schedule.title'));
+        Livewire::actingAs($user)->test(DirectCustomerList::class)
+            ->assertSee('自定义角色可见客户')
+            ->assertSee($this->manager->name);
+    }
+
+    public function test_offline_customer_read_role_does_not_receive_role_based_write_controls(): void
+    {
+        $user = User::factory()->create(['name' => '只读客户岗位']);
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'custom_offline_customer_reader',
+            '自定义客户查看',
+            '',
+            ['offline.customers.view' => ['organization_read']],
+            '只授予代理商客户查看',
+            $this->admin->id,
+        );
+        $permissions->assignRoles($user->id, [$roleId], '配置只读角色', $this->admin->id);
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
+            'code' => 'AGENT-READ-ONLY-1',
+            'name' => '只读岗位范围代理商',
+            'cooperation_status' => 'active',
+        ]);
+        Customer::query()->create([
+            'code' => 'OFFLINE-READ-ONLY-1',
+            'name' => '只读角色可见代理商客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $this->admin->id,
+        ]);
+
+        $this->actingAs($user)->get(route('customers.index'))
+            ->assertOk()
+            ->assertSee('只读角色可见代理商客户')
+            ->assertDontSee('href="'.route('customers.create').'"', false)
+            ->assertDontSee('href="'.route('customer-statuses.index').'"', false)
+            ->assertDontSee(__('customers.list.bulk_transfer'));
+        Livewire::actingAs($user)->test(CustomerList::class)
+            ->assertSet('selectedCustomerIds', [])
+            ->assertDontSee(__('customers.list.bulk_transfer_submit'));
+    }
+
     public function test_direct_customer_list_shows_followup_summary_filters_and_status_counts(): void
     {
         CarbonImmutable::setTestNow(CarbonImmutable::today()->addHours(10));
@@ -146,6 +221,7 @@ class DirectCustomerCrudAndTransferTest extends TestCase
             'updated_at' => now(),
         ]);
 
+        $this->actingAs($this->admin);
         $this->assertSame(['today' => 1, 'overdue' => 1, 'upcoming' => 1], app(CustomerDirectory::class)->directFollowupStats());
 
         $component = Livewire::actingAs($this->admin)->test(DirectCustomerList::class)
@@ -239,7 +315,7 @@ class DirectCustomerCrudAndTransferTest extends TestCase
         Livewire::actingAs($this->manager)->test(CustomerForm::class)->assertForbidden();
         Livewire::actingAs($this->manager)->test(CustomerForm::class, ['customer' => $customerId])->assertForbidden();
 
-        $this->expectException(HttpException::class);
+        $this->expectException(AuthorizationException::class);
         app(CustomerDirectory::class)->options();
     }
 
@@ -311,20 +387,28 @@ class DirectCustomerCrudAndTransferTest extends TestCase
 
     private function createCustomer(User $owner, string $name = '直客 A'): int
     {
+        $previousActor = auth()->user();
+        $this->actingAs($this->admin);
         $manager = app(CustomerProfileManager::class);
         $channelId = (int) DB::table('direct_customer_channels')->where('code', 'wechat')->value('id');
 
-        return $manager->create(
-            profile: $this->profile($name, $channelId),
-            institutionId: $this->institution->id,
-            arrivalAt: CarbonImmutable::parse('2026-09-20 10:00'),
-            translatorName: null,
-            actorId: $this->admin->id,
-            ownerId: $owner->id,
-            confirmedCode: $manager->previewDirectCode(),
-            automaticCode: true,
-            ipAddress: null,
-        );
+        try {
+            return $manager->create(
+                profile: $this->profile($name, $channelId),
+                institutionId: $this->institution->id,
+                arrivalAt: CarbonImmutable::parse('2026-09-20 10:00'),
+                translatorName: null,
+                actorId: $this->admin->id,
+                ownerId: $owner->id,
+                confirmedCode: $manager->previewDirectCode(),
+                automaticCode: true,
+                ipAddress: null,
+            );
+        } finally {
+            $previousActor === null
+                ? $this->app['auth']->logout()
+                : $this->actingAs($previousActor);
+        }
     }
 
     private function createReminder(int $customerId, CarbonImmutable $dueAt, string $key): Reminder

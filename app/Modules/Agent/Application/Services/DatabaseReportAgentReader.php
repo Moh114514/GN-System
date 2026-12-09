@@ -61,17 +61,17 @@ final class DatabaseReportAgentReader implements ReportAgentReader
 
     public function currentGradeDistribution(): array
     {
-        $currentMonth = $this->clock->now()->startOfMonth()->toDateString();
-
-        if ($this->access->current()->isCustomerService()) {
+        $context = $this->access->current();
+        if (! $context->allows('offline.agents.view')) {
             return [];
         }
+        $currentMonth = $this->clock->now()->startOfMonth()->toDateString();
 
         return DB::table('agent_grade_assignments as assignment')
             ->join('policy_grades as grade', 'grade.id', '=', 'assignment.policy_grade_id')
             ->join('agents as agent', 'agent.id', '=', 'assignment.agent_id')
             ->where('agent.cooperation_status', 'active')
-            ->when(! $this->access->current()->hasOrganizationWideReadAccess(), fn ($query) => $query->whereIn('agent.id', $this->access->current()->agentIds))
+            ->when(! ($context->isSuperAdmin() || $context->hasScope('offline.agents.view', 'organization_read')), fn ($query) => $query->whereIn('agent.id', $context->agentIds))
             ->where('assignment.effective_month', '<=', $currentMonth)
             ->whereRaw('assignment.effective_month = (
                 SELECT MAX(latest.effective_month)
@@ -94,11 +94,11 @@ final class DatabaseReportAgentReader implements ReportAgentReader
     private function scoped(Builder $query): Builder
     {
         $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
+        if ($context->isSuperAdmin() || $context->hasScope('offline.agents.view', 'organization_read')) {
             return $query;
         }
 
-        return ! $context->hasEffectiveBusinessScope()
+        return ! $context->allows('offline.agents.view') || ! $context->hasScope('offline.agents.view', 'group') || ! $context->hasEffectiveBusinessScope()
             ? $query->whereRaw('1 = 0')
             : $query->whereKey($context->agentIds);
     }

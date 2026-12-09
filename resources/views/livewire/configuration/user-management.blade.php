@@ -18,39 +18,40 @@
     </section>
     @endunless
 
+    @if(auth()->user()->hasPermission('auth.roles.view') || auth()->user()->hasPermission('auth.roles.manage') || auth()->user()->hasPermission('auth.roles.assign') || auth()->user()->hasPermission('auth.permissions.assign') || auth()->user()->hasPermission('auth.scopes.assign') || auth()->user()->hasPermission('auth.changes.view'))<flux:button :href="route('configuration.roles')" wire:navigate>{{ __('permissions.title') }}</flux:button>@endif
+    @if(auth()->user()->hasPermission('config.users.invite'))
     <form wire:submit="invite" class="w-full max-w-[720px] rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.user_management.invite_heading') }}</h3>
         <p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{{ __('config.user_management.invite_description') }}</p>
         <div class="mt-5 grid gap-4 sm:grid-cols-[1fr_1.5fr]">
             <flux:input wire:model="name" :label="__('config.user_management.name')" class="min-w-0" />
             <flux:input wire:model="email" type="email" :label="__('config.user_management.email')" class="min-w-0" />
-            <flux:select wire:model="inviteRole" :label="__('config.user_management.role')">
+            <flux:select wire:model="inviteRole" :label="__('config.user_management.system_identity')">
+                <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
                 @if (auth()->user()->isSuperAdmin())
                     <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
                 @endif
                 <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
-                <flux:select.option value="bd_manager">{{ __('config.user_management.roles.bd_manager') }}</flux:select.option>
-                <flux:select.option value="customer_service">{{ __('config.user_management.roles.customer_service') }}</flux:select.option>
-                <flux:select.option value="direct_customer_manager">{{ __('config.user_management.roles.direct_customer_manager') }}</flux:select.option>
             </flux:select>
         </div>
         <div class="mt-5 flex justify-end">
             <flux:button type="submit" variant="primary" class="w-auto shrink-0">{{ __('config.user_management.create_invitation') }}</flux:button>
         </div>
     </form>
+    @endif
 
     <section class="mt-6 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.user_management.list_heading') }}</h3>
         <div class="crm-table-wrap mt-4">
             <table class="crm-table">
-                <thead><tr><th>{{ __('config.user_management.table.user') }}</th><th>{{ __('config.user_management.dingtalk_mention') }}</th><th>{{ __('config.user_management.table.role') }}</th><th>{{ __('config.user_management.table.account') }}</th><th>{{ __('config.user_management.table.invitation') }}</th><th>{{ __('config.user_management.table.actions') }}</th></tr></thead>
+                <thead><tr><th>{{ __('config.user_management.table.user') }}</th><th>{{ __('config.user_management.dingtalk_mention') }}</th><th>{{ __('config.user_management.system_identity') }}</th><th>{{ __('config.user_management.table.account') }}</th><th>{{ __('config.user_management.table.invitation') }}</th><th>{{ __('config.user_management.table.actions') }}</th></tr></thead>
                 <tbody>
                     @foreach ($users as $user)
                         <tr>
-                            <td><strong>{{ $user['name'] }}</strong><br><span class="text-xs text-zinc-500">{{ $user['email'] }}</span></td>
+                            <td><strong>{{ $user['name'] }}</strong>@if(!empty($user['business_roles']))<br><span>{{ implode(' · ', array_map(fn($key) => __('config.user_management.roles.'.$key) === 'config.user_management.roles.'.$key ? $key : __('config.user_management.roles.'.$key), $user['business_roles'])) }}</span>@endif<br><span class="text-xs text-zinc-500">{{ $user['email'] }}</span></td>
                             <td>
                                 <div class="flex items-end gap-2">
-                                    @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
+                                    @if (! auth()->user()->isOperationsDirector() || $user['system_role'] !== 'super_admin')
                                         <flux:select wire:model="dingtalkMentionTypes.{{ $user['id'] }}" :label="__('config.user_management.dingtalk_mention_type')" size="sm">
                                             <flux:select.option value="">{{ __('config.user_management.dingtalk_mention_empty') }}</flux:select.option>
                                             <flux:select.option value="user_id">{{ __('config.user_management.dingtalk_mention_types.user_id') }}</flux:select.option>
@@ -65,19 +66,22 @@
                             </td>
                             <td>
                                 <div class="flex items-end gap-2">
-                                    @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
-                                        <flux:select wire:model="roleSelections.{{ $user['id'] }}" :label="__('config.user_management.role')" size="sm">
-                                            @if (auth()->user()->isSuperAdmin())
-                                                <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
-                                            @endif
-                                            <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
-                                            <flux:select.option value="bd_manager">{{ __('config.user_management.roles.bd_manager') }}</flux:select.option>
-                                            <flux:select.option value="customer_service">{{ __('config.user_management.roles.customer_service') }}</flux:select.option>
-                                            <flux:select.option value="direct_customer_manager">{{ __('config.user_management.roles.direct_customer_manager') }}</flux:select.option>
-                                        </flux:select>
-                                        <flux:button wire:click="saveRole({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.save_role') }}</flux:button>
-                                    @else
+                                    @if ($user['system_role'] === 'super_admin')
                                         <span>{{ __('config.user_management.roles.super_admin') }}</span>
+                                    @elseif ($user['system_role'] === 'operations_director')
+                                        <span>{{ __('config.user_management.roles.operations_director') }}</span>
+                                    @else
+                                        <span>{{ __('permissions.employee_without_role') }}</span>
+                                    @endif
+                                    @if (auth()->user()->isSuperAdmin() || (auth()->user()->isOperationsDirector() && $user['system_role'] === 'operations_director' && (int) $user['id'] !== (int) auth()->id()))
+                                        <div class="flex items-end gap-2">
+                                            <flux:select wire:model="systemIdentitySelections.{{ $user['id'] }}" :label="__('config.user_management.system_identity')" size="sm">
+                                                <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
+                                                @if (auth()->user()->isSuperAdmin())<flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>@endif
+                                                <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
+                                            </flux:select>
+                                            <flux:button wire:click="saveSystemIdentity({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.save_system_identity') }}</flux:button>
+                                        </div>
                                     @endif
                                 </div>
                             </td>
@@ -87,7 +91,7 @@
                                 @if ($user['invitation_sent_at'])<br><span class="text-xs text-zinc-500">{{ $user['invitation_sent_at'] }}</span>@endif
                             </td>
                             <td>
-                                @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
+                                @if (! auth()->user()->isOperationsDirector() || $user['system_role'] !== 'super_admin')
                                     <div class="flex flex-wrap gap-2">
                                         <flux:button wire:click="toggleActive({{ $user['id'] }}, {{ $user['is_active'] ? 'false' : 'true' }})" variant="ghost" size="sm">
                                             {{ $user['is_active'] ? __('config.user_management.actions.disable') : __('config.user_management.actions.enable') }}

@@ -38,12 +38,14 @@ final readonly class InstitutionMonthlySalesService
 
     public function summary(string $month, ?int $institutionId = null): InstitutionMonthlySalesSummaryData
     {
+        $this->access->current()->authorize('institutions.sales.view');
         $month = $this->normalizeMonth($month);
         $from = CarbonImmutable::createFromFormat('!Y-m-d', $month.'-01', (string) config('app.timezone'));
         $to = $from->endOfMonth();
         $activeInstitutions = $this->institutionOptions();
         $activeIds = array_column($activeInstitutions, 'id');
-        $visibleIds = $this->access->current()->hasOrganizationWideReadAccess()
+        $context = $this->access->current();
+        $visibleIds = $context->isSuperAdmin() || $context->hasScope('institutions.sales.view', 'organization_read')
             ? null
             : $this->orders->visibleInstitutionIds();
         $aggregates = $this->orders->institutionMonthlySales($from, $to, $institutionId);
@@ -102,10 +104,10 @@ final readonly class InstitutionMonthlySalesService
     public function institutionOptions(): array
     {
         $institutions = $this->config->activeInstitutions();
-        if ($this->access->current()->hasOrganizationWideReadAccess()) {
-            return $institutions;
+        $context = $this->access->current();
+        if ($context->isSuperAdmin() || $context->hasScope('institutions.sales.view', 'organization_read')) {
+            return array_values($institutions);
         }
-
         $visibleIds = $this->orders->visibleInstitutionIds();
 
         return array_values(array_filter(

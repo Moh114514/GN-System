@@ -31,6 +31,7 @@ use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\DB;
@@ -48,6 +49,8 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     private User $user;
 
+    private User $admin;
+
     private Customer $customer;
 
     private int $institutionId;
@@ -59,9 +62,10 @@ class PhaseSixReportingConfigurationTest extends TestCase
         parent::setUp();
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $this->user = User::factory()->create(['role' => UserRole::BdManager]);
+        $this->admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $groups = app(BusinessGroupManagementGateway::class);
-        $groupId = $groups->create('P6-TEST', 'Phase Six test group', $this->user->id, null)['id'];
-        $groups->assignMember($groupId, $this->user->id, '2026-01-01', null, 'Phase Six test scope', $this->user->id, null);
+        $groupId = $groups->create('P6-TEST', 'Phase Six test group', $this->admin->id, null)['id'];
+        $groups->assignMember($groupId, $this->user->id, '2026-01-01', null, 'Phase Six test scope', $this->admin->id, null);
         $this->institutionId = (int) DB::table('institutions')->value('id');
         $this->agentId = (int) DB::table('agents')->insertGetId([
             'agent_type_code_id' => DB::table('agent_type_codes')->value('id'),
@@ -71,7 +75,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        app(AgentBusinessGroupAssignmentGateway::class)->assign($this->agentId, $groupId, '2026-01-01', null, 'Phase Six test scope', $this->user->id, null);
+        app(AgentBusinessGroupAssignmentGateway::class)->assign($this->agentId, $groupId, '2026-01-01', null, 'Phase Six test scope', $this->admin->id, null);
         $statusId = (int) CustomerStatus::query()->where('key', 'booked')->value('id');
         $this->customer = Customer::query()->create([
             'code' => 'P6-AGENT-0001',
@@ -86,6 +90,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'number_encrypted' => 'M123-4567',
             'lookup_hash' => app(BlindIndex::class)->for('M123-4567'),
         ]);
+        $this->actingAs($this->user);
     }
 
     protected function tearDown(): void
@@ -451,7 +456,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('href="'.e(route('customers.index', ['createdFrom' => '2026-07-01', 'createdTo' => '2026-07-30'])).'"', false)
             ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
             ->assertSee('href="'.e(route('reminders.index')).'"', false)
-            ->assertDontSee('href="'.e(route('settlements.index')).'"', false)
+            ->assertSee('href="'.e(route('settlements.index')).'"', false)
             ->assertSee('href="'.e(route('agents.index')).'"', false)
             ->assertDontSee('href="'.e(route('agents.index')).'?search=', false);
 
@@ -867,7 +872,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $snapshotId = $history->capture($admin->id);
         $status->update(['name' => 'Changed']);
         OrderCommission::query()->first()?->update(['amount_krw' => 123]);
-        $history->rollback($snapshotId, $admin->id, null);
+        $history->rollback($snapshotId, $admin->id, null, '恢复测试快照');
         $this->assertNotSame('Changed', $status->fresh()->name);
         $this->assertDatabaseHas('customer_configuration_snapshots', [
             'action' => 'rollback',
@@ -877,20 +882,18 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     public function test_user_management_protects_self_and_last_active_super_admin(): void
     {
-        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $users = app(UserManagementGateway::class);
 
         try {
-            $users->setActive($admin->id, false, $admin->id, null);
+            $users->setActive($this->admin->id, false, $this->admin->id, null);
             $this->fail('Self-deactivation should have failed.');
         } catch (DomainException $exception) {
             $this->assertSame('不能停用当前登录账号。', $exception->getMessage());
         }
 
-        $actor = User::factory()->create();
         $this->expectException(DomainException::class);
         $this->expectExceptionMessage('不能降级最后一个启用中的超级管理员。');
-        $users->changeRole($admin->id, false, $actor->id, null);
+        $users->changeRole($this->admin->id, false, $this->admin->id, null);
     }
 
     public function test_operations_director_cannot_create_or_manage_super_admin_accounts(): void
@@ -911,8 +914,12 @@ class PhaseSixReportingConfigurationTest extends TestCase
             try {
                 $operation();
                 $this->fail('Operations director should not manage super admin accounts.');
-            } catch (DomainException $exception) {
-                $this->assertSame($expected, $exception->getMessage());
+            } catch (DomainException|AuthorizationException $exception) {
+                if ($exception instanceof DomainException) {
+                    $this->assertSame($expected, $exception->getMessage());
+                } else {
+                    $this->assertStringContainsString('Missing permission:', $exception->getMessage());
+                }
             }
         }
 
@@ -940,6 +947,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     public function test_phase_six_migration_backfills_local_midnight_and_can_roll_back_without_dropping_completed_on(): void
     {
+        DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
         $order = Order::query()->create([
             'customer_id' => $this->customer->id,
             'institution_id' => $this->institutionId,
@@ -978,6 +986,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
                 'orders_amount_krw_index',
             ])
             ->count());
+        DB::statement('SET CONSTRAINTS ALL DEFERRED');
     }
 
     public function test_structured_failure_migration_is_additive_and_reversible(): void

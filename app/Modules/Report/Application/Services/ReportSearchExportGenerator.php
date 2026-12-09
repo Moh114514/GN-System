@@ -5,6 +5,7 @@ namespace App\Modules\Report\Application\Services;
 use App\Infrastructure\Localization\SupportedLocale;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Report\Infrastructure\Models\ReportExport;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -18,6 +19,11 @@ final readonly class ReportSearchExportGenerator
 
     public function generate(ReportExport $export): ReportExport
     {
+        $snapshot = $export->criteria_snapshot['_access'] ?? null;
+        abort_unless(is_array($snapshot) && ($snapshot['user_id'] ?? null) === (int) $export->created_by, 403);
+        $current = $this->access->fromSnapshot($snapshot);
+        $current->authorize('reports.export.create');
+        $current->authorize('reports.query');
         $export->update([
             'status' => 'generating',
             'failure_reason' => null,
@@ -30,7 +36,7 @@ final readonly class ReportSearchExportGenerator
         unset($criteria['_access']);
         $context = is_array($accessSnapshot)
             ? $this->access->fromSnapshot($accessSnapshot)
-            : $this->access->current();
+            : throw new AuthorizationException('Missing export access snapshot.');
 
         return $this->access->using($context, fn (): ReportExport => $this->generateInContext($export, $criteria));
     }
@@ -102,6 +108,7 @@ final readonly class ReportSearchExportGenerator
                 'path' => $path,
                 'sha256' => $sha256,
                 'generated_at' => now(),
+                'data_snapshot' => ['_authorization_manifest' => ['orders' => array_map('intval', array_column($rows, 'id')), 'customers' => []]],
             ]);
 
             return $export->refresh();

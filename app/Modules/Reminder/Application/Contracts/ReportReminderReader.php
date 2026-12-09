@@ -6,6 +6,8 @@ use Carbon\CarbonImmutable;
 
 interface ReportReminderReader
 {
+    public function canReceiveNotification(int $reminderId, int $userId): bool;
+
     /**
      * @return array{
      *   overdue_customers: int,

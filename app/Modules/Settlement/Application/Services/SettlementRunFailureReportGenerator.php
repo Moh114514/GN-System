@@ -18,6 +18,8 @@ final readonly class SettlementRunFailureReportGenerator
 
     public function generate(SettlementRun $run): string
     {
+        $failures = $this->reader->read($run, 'settlements.exceptions.download');
+        abort_if($failures === [], 404);
         $spreadsheet = new Spreadsheet;
         $directory = 'reports/settlement-failures/'.$run->id;
         $path = $directory.'/'.Str::uuid().'.xlsx';
@@ -28,7 +30,7 @@ final readonly class SettlementRunFailureReportGenerator
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->setTitle((string) __('settlements.failure_report.sheet'));
             $sheet->fromArray([array_values(__('settlements.failure_report.headers'))]);
-            foreach ($this->reader->read($run) as $index => $failure) {
+            foreach ($failures as $index => $failure) {
                 $row = $index + 2;
                 $sheet->setCellValueExplicit('A'.$row, (string) $run->id, DataType::TYPE_STRING);
                 $sheet->setCellValueExplicit('B'.$row, __('settlements.failure_report.period', ['from' => $run->period_start->format('Y-m-d'), 'to' => $run->period_end->format('Y-m-d')]), DataType::TYPE_STRING);
@@ -38,7 +40,7 @@ final readonly class SettlementRunFailureReportGenerator
                 $sheet->setCellValueExplicit('F'.$row, $failure->reason, DataType::TYPE_STRING);
             }
             $sheet->freezePane('A2');
-            $sheet->setAutoFilter('A1:F'.max(1, $run->members()->where('outcome', 'failed')->count() + count($run->errors ?? []) + 1));
+            $sheet->setAutoFilter('A1:F'.max(1, count($failures) + 1));
             $sheet->getStyle('A1:F1')->getFont()->setBold(true);
             $sheet->getStyle('F:F')->getAlignment()->setWrapText(true)->setVertical(Alignment::VERTICAL_TOP);
             $sheet->getColumnDimension('A')->setWidth(38);

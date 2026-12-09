@@ -7,6 +7,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\InternalUserReferenceReader;
 use App\Modules\Auth\Application\Contracts\ReportUserReader;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Config\Application\Contracts\OrderDictionaryReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
@@ -45,23 +46,20 @@ final readonly class OrderManagementWorkspace
     public function options(): array
     {
         $context = $this->access->current();
-        $ownerUsers = $context->hasOrganizationWideReadAccess()
-            ? $this->users->eligibleDirectCustomerManagers()
-            : [];
-        if ($context->isDirectCustomerManager() && $context->userId !== null) {
+        $ownerUsers = [];
+        if ($context->isSuperAdmin() || $context->hasScope('direct.customers.view', 'organization_read')) {
+            foreach ($this->users->eligibleDirectCustomerManagers() as $owner) {
+                $ownerUsers[(int) $owner['id']] = $owner;
+            }
+        }
+        if ($context->hasScope('direct.customers.view', 'own') && $context->userId !== null) {
             $names = $this->userNames->namesByIds([$context->userId]);
-            $ownerUsers = [['id' => $context->userId, 'name' => $names[$context->userId] ?? __('customers.fallback.unknown_owner')]];
+            $ownerUsers[$context->userId] = ['id' => $context->userId, 'name' => $names[$context->userId] ?? __('customers.fallback.unknown_owner')];
         }
-        $agents = $context->isDirectCustomerManager() || $context->userId === null
-            ? []
-            : array_values($this->agents->activeAgents());
-        if ($context->isCustomerService() && $context->userId !== null) {
-            $ownerAgentIds = array_fill_keys($this->customers->agentIdsForOwner($context->userId), true);
-            $agents = array_values(array_filter($agents, static fn (array $agent): bool => isset($ownerAgentIds[(int) $agent['id']])));
-        }
+        $agents = array_values($this->agents->activeAgents());
 
         return [
-            'owners' => $ownerUsers,
+            'owners' => array_values($ownerUsers),
             'agents' => $agents,
             'institutions' => array_values($this->institutions->activeInstitutions()),
             'treatment_projects' => $this->dictionary->activeItems('treatment_project'),
@@ -100,11 +98,11 @@ final readonly class OrderManagementWorkspace
      *     created_at: string|null
      * }>
      */
-    public function paginate(array $filters, int $perPage, bool $includeDeleted = false, bool $canViewDeleted = false): LengthAwarePaginator
+    public function paginate(array $filters, int $perPage, bool $includeDeleted = false): LengthAwarePaginator
     {
-        $this->assertCanViewDeleted($includeDeleted, $canViewDeleted);
+        $this->assertCanViewDeleted($includeDeleted);
         $query = $includeDeleted ? Order::onlyTrashed() : Order::query();
-        $this->applyScope($query);
+        $this->applyScope($query, $includeDeleted ? 'recycle_bin.view' : 'view');
         $search = trim((string) ($filters['search'] ?? ''));
         if ($search !== '') {
             $customerIds = $this->customers->customerIdsForOrderSearch($search);
@@ -202,10 +200,12 @@ final readonly class OrderManagementWorkspace
     }
 
     /** @return array<string, mixed> */
-    public function detail(int $orderId, bool $canViewDeleted = false): array
+    public function detail(int $orderId): array
     {
-        $query = $canViewDeleted ? Order::withTrashed() : Order::query();
-        $this->applyScope($query);
+        $candidate = Order::withTrashed()->findOrFail($orderId);
+        $operation = $candidate->trashed() ? 'recycle_bin.view' : 'view';
+        $query = $candidate->trashed() ? Order::withTrashed() : Order::query();
+        $this->applyScope($query, $operation);
         $order = $query->findOrFail($orderId);
         $customer = $this->customers->customerForOrder((int) $order->customer_id);
         $institution = $this->institutions->institutionsByIds([(int) $order->institution_id])[(int) $order->institution_id] ?? null;
@@ -233,12 +233,25 @@ final readonly class OrderManagementWorkspace
             ]];
         }
         $context = $this->access->current();
-        $financial = $this->financials->forOrder((int) $order->id, (int) $order->customer_id, (int) $order->amount_krw);
+        // The financial reader scopes active order IDs. Keep recycle-bin detail reads
+        // inside their own authorization path instead of querying that reader.
+        $financial = $order->trashed()
+            ? []
+            : $this->financials->forOrder((int) $order->id, (int) $order->customer_id, (int) $order->amount_krw);
         $settlement = $financial['settlement'] ?? null;
         $paidSettlement = is_array($settlement)
             && in_array((string) ($settlement['status'] ?? ''), ['settled', 'paid', 'reconciled'], true);
-        $canCorrectPaid = $context->isSuperAdmin() && $paidSettlement && (string) $order->source_type === 'agent';
-        $canEdit = ($context->isSuperAdmin() || ($context->isBdManager() && $context->canViewAgent((int) $order->agent_id)))
+        $ownerId = $customer['owner_id'];
+        $agentId = $order->agent_id === null ? null : (int) $order->agent_id;
+        $prefix = AccessContext::businessPrefix((string) $order->source_type);
+        $canCancel = $order->status === 'pending' && ! $order->trashed() && $context->canAccess($prefix.'.orders.cancel', $ownerId, $agentId);
+        $canReopen = $order->status === 'cancelled' && ! $order->trashed() && $context->canAccess($prefix.'.orders.reopen', $ownerId, $agentId);
+        $canRollbackCompleted = $order->status === 'completed' && ! $order->trashed() && $context->canAccess($prefix.'.orders.rollback_completed', $ownerId, $agentId);
+        $canDelete = ! $order->trashed() && $context->canAccess($prefix.'.orders.delete', $ownerId, $agentId);
+        $canRestore = $order->trashed() && $context->canAccess($prefix.'.orders.restore', $ownerId, $agentId);
+        $canDownloadEvidence = $context->canAccess($prefix.'.order_evidence.download', $ownerId, $agentId) && $context->canAccess($prefix.'.customers.sensitive.download', $ownerId, $agentId);
+        $canCorrectPaid = $context->canAccess('settlements.paid_orders.correct', $ownerId, $agentId) && $paidSettlement && (string) $order->source_type === 'agent';
+        $canEdit = $context->canAccess($prefix.'.orders.'.($order->status === 'completed' ? 'correct' : 'update'), $ownerId, $agentId)
             && in_array((string) $order->status, ['pending', 'completed'], true)
             && $order->deleted_at === null
             && ($settlement === null || $canCorrectPaid);
@@ -267,15 +280,20 @@ final readonly class OrderManagementWorkspace
             'treatment_project_id' => $order->treatment_project_id,
             'notes' => $order->notes,
             'items' => $items,
-            'evidence' => $order->evidenceFiles()->orderBy('type')->orderBy('id')->get()->map(fn ($file): array => [
+            'evidence' => ! $canDownloadEvidence ? [] : $order->evidenceFiles()->orderBy('type')->orderBy('id')->get()->map(fn ($file): array => [
                 'id' => (int) $file->id,
                 'type' => (string) $file->type,
                 'original_name' => (string) $file->original_name,
                 'size_bytes' => (int) $file->size_bytes,
             ])->all(),
             'can_edit' => $canEdit,
+            'can_cancel' => $canCancel,
+            'can_reopen' => $canReopen,
+            'can_rollback_completed' => $canRollbackCompleted,
+            'can_delete' => $canDelete,
+            'can_restore' => $canRestore,
             'financial' => $financial,
-            'reminders' => $this->reminders->forOrder((int) $order->id),
+            'reminders' => $context->canAccess('reminders.view', $ownerId, $agentId) ? $this->reminders->forOrder((int) $order->id) : [],
             'audit' => array_map(fn ($entry): array => [
                 'description' => $entry->description,
                 'event' => $entry->event,
@@ -290,12 +308,6 @@ final readonly class OrderManagementWorkspace
     {
         $this->assertVisible($data->orderId);
         $context = $this->access->current();
-        if (! $context->isSuperAdmin() && ! $context->isBdManager()) {
-            abort(404);
-        }
-        if ($context->isBdManager() && ! $context->canViewAgent($data->agentId)) {
-            abort(404);
-        }
         $order = Order::query()->with('items')->findOrFail($data->orderId);
         $originalItems = $order->items->values();
         $projectId = $data->treatmentProjectId;
@@ -394,9 +406,9 @@ final readonly class OrderManagementWorkspace
         return $this->lifecycle->restore($orderId, $actorId, $ipAddress);
     }
 
-    private function assertCanViewDeleted(bool $includeDeleted, bool $canViewDeleted): void
+    private function assertCanViewDeleted(bool $includeDeleted): void
     {
-        if ($includeDeleted && ! $canViewDeleted) {
+        if ($includeDeleted && ! $this->access->current()->allowsAny(['direct.orders.recycle_bin.view', 'offline.orders.recycle_bin.view'])) {
             throw new AuthorizationException(__('orders.errors.recycle_bin_admin_only'));
         }
     }
@@ -409,34 +421,9 @@ final readonly class OrderManagementWorkspace
     }
 
     /** @param Builder<Order> $query */
-    private function applyScope(Builder $query): void
+    private function applyScope(Builder $query, string $operation = 'view'): void
     {
-        $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return;
-        }
-
-        if ($context->isDirectCustomerManager()) {
-            $customerIds = $context->userId === null ? [] : $this->customers->directCustomerIdsForOwner($context->userId);
-            $query->where('source_type', 'direct')->whereIn('customer_id', $customerIds);
-
-            return;
-        }
-
-        if (! $context->hasEffectiveBusinessScope()) {
-            $query->whereRaw('1 = 0');
-
-            return;
-        }
-
-        $query->where(function ($scope) use ($context): void {
-            if ($context->userId !== null && ! $context->isBdManager()) {
-                $scope->where('owner_id', $context->userId);
-            }
-            if ($context->agentIds !== []) {
-                $scope->orWhereIn('agent_id', $context->agentIds);
-            }
-        });
+        app(OrderAccessScope::class)->apply($query, $operation);
     }
 
     private function dateBoundary(string $date, bool $endOfDay, string $property): Carbon

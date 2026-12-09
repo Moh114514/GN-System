@@ -4,6 +4,7 @@ namespace App\Modules\Order\Application\Services;
 
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
@@ -27,6 +28,9 @@ final readonly class CustomerAppointmentScheduleWorkspace
     public function context(int $customerId): array
     {
         $customer = $this->customers->customerForOrder($customerId);
+        $context = $this->access->current();
+        $viewPermission = AccessContext::businessPrefix((string) $customer['source_type']).'.appointments.view';
+        $context->authorizeResource($viewPermission, $customer['owner_id'], $customer['source_agent_id']);
         $appointment = $this->appointments->latestAppointmentForCustomer($customerId);
         $institution = $appointment === null
             ? null
@@ -37,16 +41,14 @@ final readonly class CustomerAppointmentScheduleWorkspace
             'appointment' => $appointment,
             'institution' => $institution,
             'can_edit' => $appointment !== null
-                && $this->canEdit((int) ($customer['owner_id'] ?? 0)),
+                && $context->canAccess(AccessContext::businessPrefix((string) $customer['source_type']).'.appointments.reschedule', $customer['owner_id'], $customer['source_agent_id']),
         ];
     }
 
     public function reschedule(int $customerId, int $appointmentId, CarbonImmutable $scheduledAt, int $actorId, ?string $ipAddress): void
     {
         $customer = $this->customers->customerForOrder($customerId);
-        if (! $this->canEdit((int) ($customer['owner_id'] ?? 0))) {
-            abort(403);
-        }
+        $this->access->current()->authorizeResource(AccessContext::businessPrefix((string) $customer['source_type']).'.appointments.reschedule', $customer['owner_id'], $customer['source_agent_id']);
 
         DB::transaction(function () use ($customerId, $appointmentId, $scheduledAt, $actorId, $ipAddress): void {
             $changed = $this->appointments->rescheduleAppointment($customerId, $appointmentId, $scheduledAt);
@@ -77,14 +79,5 @@ final readonly class CustomerAppointmentScheduleWorkspace
                 ipAddress: $ipAddress,
             );
         }, 3);
-    }
-
-    private function canEdit(int $ownerId): bool
-    {
-        $context = $this->access->current();
-
-        return $context->isSuperAdmin()
-            || $context->isBdManager()
-            || ($context->isCustomerService() && $ownerId === (int) ($context->userId ?? 0));
     }
 }

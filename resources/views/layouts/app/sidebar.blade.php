@@ -22,23 +22,24 @@
                 </span>
             </a>
 
+            @php
+                $navigationAccess = app(\App\Modules\Auth\Application\Contracts\AccessContextResolver::class)->current();
+            @endphp
             <nav class="crm-nav">
-                <a href="{{ route('dashboard') }}" class="crm-nav-item {{ request()->routeIs('dashboard') ? 'is-active' : '' }}" wire:navigate>
+                @if ($navigationAccess->allowsAny(['dashboard.view']))
+<a href="{{ route('dashboard') }}" class="crm-nav-item {{ request()->routeIs('dashboard') ? 'is-active' : '' }}" wire:navigate>
                     <flux:icon.home aria-hidden="true" />
                     <span>{{ __('navigation.dashboard') }}</span>
                 </a>
+@endif
 
                 @php
                     $isSuperAdmin = auth()->user()->isSuperAdmin();
-                    $isOperationsDirector = auth()->user()->isOperationsDirector();
-                    $isBdManager = auth()->user()->isBdManager();
-                    $isCustomerService = auth()->user()->isCustomerService();
-                    $isDirectCustomerManager = auth()->user()->isDirectCustomerManager();
                     $canManageConfiguration = auth()->user()->canManageConfiguration();
-                    $canAccessOnlineDirect = $isSuperAdmin || $isOperationsDirector || $isDirectCustomerManager;
-                    $canAccessOfflineChannels = $isSuperAdmin || $isOperationsDirector || $isBdManager || $isCustomerService;
-                    $canAccessInstitutions = $isSuperAdmin || $isOperationsDirector;
-                    $canManageOfflineChannels = $isSuperAdmin || $isOperationsDirector || $isBdManager;
+                    $canAccessOnlineDirect = $navigationAccess->allowsAny(['direct.team.view', 'direct.customers.view', 'direct.orders.view', 'direct.commissions.view']);
+                    $canAccessOfflineChannels = $navigationAccess->allowsAny(['offline.team.view', 'offline.customers.view', 'offline.orders.view', 'offline.agents.view', 'bd_commissions.view']);
+                    $canAccessInstitutions = $navigationAccess->allowsAny(['institutions.sales.view', 'institutions.returns.view']);
+                    $canManageOfflineChannels = $navigationAccess->allowsAny(['offline.team.view', 'offline.agents.view', 'bd_commissions.view']);
                     $onlineDirectNavigationActive = request()->routeIs('direct-customers.*', 'direct-commissions.*', 'direct-team-overview.*')
                         || (request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'direct');
                 @endphp
@@ -51,10 +52,18 @@
                         </button>
                         <div id="online-direct-subnav" class="crm-subnav-collapse {{ $onlineDirectNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $onlineDirectNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $onlineDirectNavigationActive) inert @endif x-bind:inert="!open" data-test="online-direct-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                <a href="{{ route('direct-team-overview.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-team-overview.*') ? 'is-active' : '' }}" data-test="online-direct-team-overview" wire:navigate>{{ __('navigation.direct_team_overview') }}</a>
-                                <a href="{{ route('direct-customers.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-customers.*') ? 'is-active' : '' }}" data-test="online-direct-customers" wire:navigate>{{ __('navigation.direct_customers') }}</a>
-                                <a href="{{ route('orders.index', ['sourceTypeFilter' => 'direct']) }}" class="crm-subnav-item {{ request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'direct' ? 'is-active' : '' }}" data-test="online-direct-orders" wire:navigate>{{ __('navigation.online_orders') }}</a>
-                                <a href="{{ route('direct-commissions.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-commissions.*') ? 'is-active' : '' }}" data-test="online-direct-commissions" wire:navigate>{{ __('navigation.direct_commissions') }}</a>
+                                @if ($navigationAccess->allowsAny(['direct.team.view']))
+<a href="{{ route('direct-team-overview.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-team-overview.*') ? 'is-active' : '' }}" data-test="online-direct-team-overview" wire:navigate>{{ __('navigation.direct_team_overview') }}</a>
+@endif
+                                @if ($navigationAccess->allowsAny(['direct.customers.view']))
+<a href="{{ route('direct-customers.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-customers.*') ? 'is-active' : '' }}" data-test="online-direct-customers" wire:navigate>{{ __('navigation.direct_customers') }}</a>
+@endif
+                                @if ($navigationAccess->allowsAny(['direct.orders.view']))
+<a href="{{ route('orders.index', ['sourceTypeFilter' => 'direct']) }}" class="crm-subnav-item {{ request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'direct' ? 'is-active' : '' }}" data-test="online-direct-orders" wire:navigate>{{ __('navigation.online_orders') }}</a>
+@endif
+                                @if ($navigationAccess->allowsAny(['direct.commissions.view']))
+<a href="{{ route('direct-commissions.index') }}" class="crm-subnav-item {{ request()->routeIs('direct-commissions.*') ? 'is-active' : '' }}" data-test="online-direct-commissions" wire:navigate>{{ __('navigation.direct_commissions') }}</a>
+@endif
                             </div></div>
                         </div>
                     </div>
@@ -73,13 +82,23 @@
                         <div id="offline-channel-subnav" class="crm-subnav-collapse {{ $offlineChannelNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $offlineChannelNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $offlineChannelNavigationActive) inert @endif x-bind:inert="!open" data-test="offline-channel-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
                                 @if ($canManageOfflineChannels)
-                                    <a href="{{ route('team-overview.index') }}" class="crm-subnav-item {{ request()->routeIs('team-overview.*') ? 'is-active' : '' }}" data-test="offline-channel-team-overview" wire:navigate>{{ __('navigation.team_overview_page') }}</a>
-                                    <a href="{{ route('agents.index') }}" class="crm-subnav-item {{ request()->routeIs('agents.*') ? 'is-active' : '' }}" data-test="offline-channel-agents" wire:navigate>{{ __('navigation.agents') }}</a>
+                                    @if ($navigationAccess->allowsAny(['offline.team.view']))
+<a href="{{ route('team-overview.index') }}" class="crm-subnav-item {{ request()->routeIs('team-overview.*') ? 'is-active' : '' }}" data-test="offline-channel-team-overview" wire:navigate>{{ __('navigation.team_overview_page') }}</a>
+@endif
+                                    @if ($navigationAccess->allowsAny(['offline.agents.view']))
+<a href="{{ route('agents.index') }}" class="crm-subnav-item {{ request()->routeIs('agents.*') ? 'is-active' : '' }}" data-test="offline-channel-agents" wire:navigate>{{ __('navigation.agents') }}</a>
+@endif
                                 @endif
-                                <a href="{{ route('customers.index') }}" class="crm-subnav-item {{ request()->routeIs('customers.index', 'customers.create', 'customers.show', 'customers.edit') ? 'is-active' : '' }}" data-test="offline-channel-customers" wire:navigate>{{ __('navigation.agent_customers') }}</a>
-                                <a href="{{ route('orders.index', ['sourceTypeFilter' => 'agent']) }}" class="crm-subnav-item {{ request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'agent' ? 'is-active' : '' }}" data-test="offline-channel-orders" wire:navigate>{{ __('navigation.offline_orders') }}</a>
+                                @if ($navigationAccess->allowsAny(['offline.customers.view']))
+<a href="{{ route('customers.index') }}" class="crm-subnav-item {{ request()->routeIs('customers.index', 'customers.create', 'customers.show', 'customers.edit') ? 'is-active' : '' }}" data-test="offline-channel-customers" wire:navigate>{{ __('navigation.agent_customers') }}</a>
+@endif
+                                @if ($navigationAccess->allowsAny(['offline.orders.view']))
+<a href="{{ route('orders.index', ['sourceTypeFilter' => 'agent']) }}" class="crm-subnav-item {{ request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'agent' ? 'is-active' : '' }}" data-test="offline-channel-orders" wire:navigate>{{ __('navigation.offline_orders') }}</a>
+@endif
                                 @if ($canManageOfflineChannels)
-                                    <a href="{{ route('bd-commissions.index') }}" class="crm-subnav-item {{ request()->routeIs('bd-commissions.*') ? 'is-active' : '' }}" data-test="offline-channel-bd-commissions" wire:navigate>{{ __('navigation.bd_commissions') }}</a>
+                                    @if ($navigationAccess->allowsAny(['bd_commissions.view']))
+<a href="{{ route('bd-commissions.index') }}" class="crm-subnav-item {{ request()->routeIs('bd-commissions.*') ? 'is-active' : '' }}" data-test="offline-channel-bd-commissions" wire:navigate>{{ __('navigation.bd_commissions') }}</a>
+@endif
                                 @endif
                             </div></div>
                         </div>
@@ -97,11 +116,19 @@
                         </button>
                         <div id="institution-subnav" class="crm-subnav-collapse {{ $institutionNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $institutionNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $institutionNavigationActive) inert @endif x-bind:inert="!open" data-test="institution-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                <a href="{{ route('reports.institution-sales') }}" class="crm-subnav-item {{ request()->routeIs('reports.institution-sales') ? 'is-active' : '' }}" data-test="institution-monthly-sales" wire:navigate>{{ __('navigation.institution_sales') }}</a>
-                                <a href="{{ route('institution-returns.index') }}" class="crm-subnav-item {{ request()->routeIs('institution-returns.*') ? 'is-active' : '' }}" data-test="institution-returns" wire:navigate>{{ __('navigation.institution_returns') }}</a>
+                                @if ($navigationAccess->allowsAny(['institutions.sales.view']))
+<a href="{{ route('reports.institution-sales') }}" class="crm-subnav-item {{ request()->routeIs('reports.institution-sales') ? 'is-active' : '' }}" data-test="institution-monthly-sales" wire:navigate>{{ __('navigation.institution_sales') }}</a>
+@endif
+                                @if ($navigationAccess->allowsAny(['institutions.returns.view']))
+<a href="{{ route('institution-returns.index') }}" class="crm-subnav-item {{ request()->routeIs('institution-returns.*') ? 'is-active' : '' }}" data-test="institution-returns" wire:navigate>{{ __('navigation.institution_returns') }}</a>
+@endif
                             </div></div>
                         </div>
                     </div>
+                @endif
+
+                @if ($navigationAccess->allowsAny(['auth.roles.view', 'auth.roles.manage', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))
+                    <a href="{{ route('configuration.roles') }}" class="crm-nav-item" wire:navigate>{{ __('permissions.title') }}</a>
                 @endif
 
                 @if ($canManageConfiguration)
@@ -159,40 +186,46 @@
                         >
                             <div class="crm-subnav-collapse-inner">
                                 <div class="crm-subnav">
-                                    <a
+                                    @if ($navigationAccess->allowsAny(['config.users.view', 'config.users.invite', 'config.business_groups.view', 'config.notification_recipients.manage', 'auth.roles.view', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))<a
                                         href="{{ route('configuration.index') }}#configuration-employees"
                                         class="crm-subnav-item {{ $configurationEmployeesActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-employees"
                                     >
                                         {{ __('config.center.groups.employees') }}
                                     </a>
+                                    @endif
 
-                                    <a
+                                    @if ($navigationAccess->allowsAny(['config.institutions.manage', 'config.dictionaries.manage', 'config.parameters.manage']))<a
                                         href="{{ route('configuration.index') }}#configuration-institutions"
                                         class="crm-subnav-item {{ $configurationInstitutionsActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-institutions"
                                     >
                                         {{ __('config.center.groups.institutions') }}
                                     </a>
+                                    @endif
 
-                                    <a
+                                    @if ($navigationAccess->allowsAny(['config.direct_commission_rates.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))<a
                                         href="{{ route('configuration.index') }}#configuration-commissions"
                                         class="crm-subnav-item {{ $configurationCommissionsActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-commissions"
                                     >
                                         {{ __('config.center.groups.commissions') }}
                                     </a>
+                                    @endif
 
-                                    <a
+                                    @if ($navigationAccess->allowsAny(['config.customer_status.manage', 'config.reminder_rules.manage', 'config.reminder_templates.manage', 'config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']) || $isSuperAdmin)<a
                                         href="{{ route('configuration.index') }}#configuration-basics"
                                         class="crm-subnav-item {{ $configurationBasicsActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-basics"
                                     >
                                         {{ __('config.center.groups.basics') }}
                                     </a>
+                                    @endif
 
                                     <p class="crm-subnav-section-label">{{ __('navigation.configuration_more_tools') }}</p>
-                                    <a href="{{ route('configuration.history') }}" class="crm-subnav-item {{ request()->routeIs('configuration.history') ? 'is-active' : '' }}" data-test="configuration-subnav-history" wire:navigate>{{ __('navigation.history') }}</a>
+                                    @if ($navigationAccess->allowsAny(['config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']))
+<a href="{{ route('configuration.history') }}" class="crm-subnav-item {{ request()->routeIs('configuration.history') ? 'is-active' : '' }}" data-test="configuration-subnav-history" wire:navigate>{{ __('navigation.history') }}</a>
+@endif
 
                                     @if ($isSuperAdmin)
                                         <a
@@ -221,7 +254,7 @@
                     </div>
                 @endif
 
-                @if ($canAccessOnlineDirect || $canAccessOfflineChannels || $isSuperAdmin)
+                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'audit.view', 'settlements.view']))
                     @php
                         $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*');
                     @endphp
@@ -232,12 +265,18 @@
                         </button>
                         <div id="auxiliary-subnav" class="crm-subnav-collapse {{ $auxiliaryNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $auxiliaryNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $auxiliaryNavigationActive) inert @endif x-bind:inert="!open" data-test="auxiliary-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                @if ($canAccessOnlineDirect || $canAccessOfflineChannels)
-                                    <a href="{{ route('reminders.index') }}" class="crm-subnav-item {{ request()->routeIs('reminders.*') ? 'is-active' : '' }}" data-test="auxiliary-reminders" wire:navigate>{{ __('navigation.reminders') }}</a>
-                                    <a href="{{ route('reports.search') }}" class="crm-subnav-item {{ request()->routeIs('reports.search', 'reports.exports.*') ? 'is-active' : '' }}" data-test="auxiliary-reports" wire:navigate>{{ __('navigation.reports') }}</a>
+                                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'settlements.view']))
+                                    @if ($navigationAccess->allowsAny(['reminders.view']))
+<a href="{{ route('reminders.index') }}" class="crm-subnav-item {{ request()->routeIs('reminders.*') ? 'is-active' : '' }}" data-test="auxiliary-reminders" wire:navigate>{{ __('navigation.reminders') }}</a>
+@endif
+                                    @if ($navigationAccess->allows('reports.query'))
+<a href="{{ route('reports.search') }}" class="crm-subnav-item {{ request()->routeIs('reports.search', 'reports.exports.*') ? 'is-active' : '' }}" data-test="auxiliary-reports" wire:navigate>{{ __('navigation.reports') }}</a>
+@endif
                                 @endif
                                 @if ($isSuperAdmin)
-                                    <a href="{{ route('settlements.index') }}" class="crm-subnav-item {{ request()->routeIs('settlements.*') ? 'is-active' : '' }}" data-test="auxiliary-settlements" wire:navigate>{{ __('navigation.settlements') }}</a>
+                                    @if ($navigationAccess->allowsAny(['settlements.view']))
+<a href="{{ route('settlements.index') }}" class="crm-subnav-item {{ request()->routeIs('settlements.*') ? 'is-active' : '' }}" data-test="auxiliary-settlements" wire:navigate>{{ __('navigation.settlements') }}</a>
+@endif
                                 @endif
                             </div></div>
                         </div>
@@ -352,6 +391,7 @@
                         ? (string) request('q', '')
                         : (request()->routeIs('customers.*', 'agents.*') ? (string) request('search', '') : '');
                 @endphp
+                @if ($navigationAccess->allows('search.global.use'))
                 <div
                     class="crm-global-search"
                     x-data="{ open: false, query: @js($topbarSearchQuery) }"
@@ -377,7 +417,8 @@
                     </form>
 
                     <div class="crm-search-menu" x-cloak x-show="open" role="menu">
-                        <a
+                        @if ($navigationAccess->allows('offline.customers.view'))
+<a
                             x-bind:href="'{{ route('customers.index') }}?search=' + encodeURIComponent(query)"
                             @click="open = false"
                             role="menuitem"
@@ -385,7 +426,9 @@
                             <flux:icon.users aria-hidden="true" />
                             <span>{{ __('navigation.search_customer') }}<strong x-text="query ? `“${query}”` : ''"></strong></span>
                         </a>
-                        <a
+@endif
+                        @if ($navigationAccess->allows('reports.query'))
+<a
                             x-bind:href="'{{ route('reports.search') }}' + (query ? '?projectName=' + encodeURIComponent(query) : '')"
                             @click="open = false"
                             role="menuitem"
@@ -393,7 +436,8 @@
                             <flux:icon.clipboard-document-list aria-hidden="true" />
                             <span>{{ __('navigation.search_order') }}<strong x-text="query ? `“${query}”` : ''"></strong></span>
                         </a>
-                        @if (auth()->user()->isSuperAdmin() || auth()->user()->isOperationsDirector())
+@endif
+                        @if ($navigationAccess->allows('offline.agents.view'))
                             <a
                                 x-bind:href="'{{ route('agents.index') }}?search=' + encodeURIComponent(query)"
                                 @click="open = false"
@@ -406,6 +450,8 @@
                     </div>
                 </div>
 
+                @endif
+                @if ($navigationAccess->allows('dashboard.view'))
                 <form action="{{ route('dashboard') }}" method="GET" class="crm-date-form">
                     <label class="crm-date-range">
                         <span class="sr-only">{{ __('navigation.date_label') }}</span>
@@ -418,6 +464,7 @@
                         />
                     </label>
                 </form>
+                @endif
 
                 @livewire(\App\Modules\Config\Presentation\Livewire\NotificationBell::class)
 

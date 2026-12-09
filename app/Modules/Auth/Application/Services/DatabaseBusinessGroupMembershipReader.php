@@ -22,7 +22,7 @@ final class DatabaseBusinessGroupMembershipReader implements BusinessGroupMember
             ->where('is_active', true)
             ->where('invitation_status', 'accepted')
             ->where('is_super_admin', false)
-            ->where('role', 'customer_service');
+            ->businessRole('customer_service');
 
         if ($businessGroupIds !== null) {
             if ($businessGroupIds === []) {
@@ -30,12 +30,14 @@ final class DatabaseBusinessGroupMembershipReader implements BusinessGroupMember
             }
             $query->whereIn('id', function ($membership) use ($businessGroupIds, $date): void {
                 $membership->select('user_id')
-                    ->from('business_group_memberships')
-                    ->whereIn('business_group_id', $businessGroupIds)
-                    ->where('member_role', 'customer_service')
-                    ->whereDate('effective_from', '<=', $date)
+                    ->from('business_group_memberships')->join('business_group_membership_roles as p', 'p.membership_id', '=', 'business_group_memberships.id')
+                    ->whereIn('business_group_memberships.business_group_id', $businessGroupIds)
+                    ->where('p.role_key', 'customer_service')
+                    ->whereDate('business_group_memberships.effective_from', '<=', $date)
+                    ->where(fn ($q) => $q->whereNull('business_group_memberships.effective_until')->orWhereDate('business_group_memberships.effective_until', '>=', $date))
+                    ->whereDate('p.effective_from', '<=', $date)
                     ->where(function ($range) use ($date): void {
-                        $range->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date);
+                        $range->whereNull('p.effective_until')->orWhereDate('p.effective_until', '>=', $date);
                     });
             });
         }

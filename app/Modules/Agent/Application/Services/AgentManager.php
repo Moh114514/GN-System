@@ -7,11 +7,13 @@ use App\Modules\Agent\Application\Contracts\ConfigurationHistoryGateway;
 use App\Modules\Agent\Application\Data\AgentProfileData;
 use App\Modules\Agent\Domain\AgentCodeNormalizer;
 use App\Modules\Agent\Infrastructure\Models\Agent;
+use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentGradeAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Database\Eloquent\Model;
@@ -28,6 +30,8 @@ final readonly class AgentManager
 
     public function create(AgentProfileData $data, int $actorId, ?string $ipAddress): int
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('offline.agents.create');
+
         return DB::transaction(function () use ($data, $actorId, $ipAddress): int {
             $type = AgentTypeCode::query()->where('is_active', true)->findOrFail($data->typeCodeId);
             if ($data->policyGradeId === null) {
@@ -65,14 +69,22 @@ final readonly class AgentManager
                 ipAddress: $ipAddress,
             );
 
+            $context = app(AccessContextResolver::class)->forUserId($actorId);
+            if (! $context->isSuperAdmin()) {
+                abort_unless($context->hasScope('offline.agents.create', 'group') && count($context->businessGroupIds) === 1, 403);
+                AgentBusinessGroupAssignment::query()->create(['agent_id' => $agent->id, 'business_group_id' => $context->businessGroupIds[0], 'effective_from' => $this->clock->now()->toDateString(), 'effective_until' => null, 'assigned_by' => $actorId, 'reason' => '代理商建档归属']);
+            }
+
             return (int) $agent->id;
         });
     }
 
     public function update(int $agentId, AgentProfileData $data, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('offline.agents.update');
         DB::transaction(function () use ($agentId, $data, $actorId, $ipAddress): void {
             $agent = Agent::query()->lockForUpdate()->findOrFail($agentId);
+            app(AccessContextResolver::class)->forUserId($actorId)->authorizeResource('offline.agents.update', agentId: $agentId);
             if ($agent->cooperation_status === 'terminated') {
                 throw new DomainException(__('agents.validation.terminated_read_only'));
             }
@@ -80,6 +92,9 @@ final readonly class AgentManager
             $grade = $data->policyGradeId === null
                 ? null
                 : PolicyGrade::query()->where('is_active', true)->findOrFail($data->policyGradeId);
+            if ((string) $agent->cooperation_status !== $data->cooperationStatus) {
+                app(AccessContextResolver::class)->forUserId($actorId)->authorizeResource('offline.agents.status', agentId: $agentId);
+            }
             $before = $agent->only(['name', 'agent_type_code_id', 'business_role', 'contact_name', 'cooperation_started_on', 'cooperation_ended_on', 'cooperation_status', 'notes']);
             $agent->update([
                 'agent_type_code_id' => $type->id,
@@ -129,8 +144,10 @@ final readonly class AgentManager
         int $actorId,
         ?string $ipAddress,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('offline.agents.grade.correct');
         DB::transaction(function () use ($agentId, $policyGradeId, $effectiveMonth, $reason, $actorId, $ipAddress): void {
             $agent = Agent::query()->lockForUpdate()->findOrFail($agentId);
+            app(AccessContextResolver::class)->forUserId($actorId)->authorizeResource('offline.agents.grade.correct', agentId: $agentId);
             if ($agent->cooperation_status === 'terminated') {
                 throw new DomainException(__('agents.validation.terminated_read_only'));
             }
@@ -187,6 +204,7 @@ final readonly class AgentManager
 
     public function saveType(?int $id, string $code, string $name, ?string $description, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_types.manage');
         $normalizedCode = strtoupper(trim($code));
         if (preg_match('/^[A-Z0-9]{2,4}$/', $normalizedCode) !== 1) {
             throw new DomainException(__('agents.validation.type_code_format'));
@@ -204,6 +222,7 @@ final readonly class AgentManager
     /** @return array{id: int, code: string, name: string, description: string|null} */
     public function type(int $id): array
     {
+        app(AccessContextResolver::class)->current()->authorize('config.agent_types.manage');
         $type = AgentTypeCode::query()->findOrFail($id);
 
         return [
@@ -216,6 +235,7 @@ final readonly class AgentManager
 
     public function toggleType(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_types.manage');
         $this->configurationHistory->capture($actorId);
         $type = AgentTypeCode::query()->findOrFail($id);
         $before = $type->only(['is_active']);
@@ -225,6 +245,7 @@ final readonly class AgentManager
 
     public function savePolicy(?int $id, string $name, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_policies.manage');
         $this->configurationHistory->capture($actorId);
         $system = $id === null ? new PolicySystem(['is_active' => true]) : PolicySystem::query()->findOrFail($id);
         $before = $system->exists ? $system->only(['name', 'is_active']) : null;
@@ -235,6 +256,7 @@ final readonly class AgentManager
     /** @return array{id: int, name: string} */
     public function policy(int $id): array
     {
+        app(AccessContextResolver::class)->current()->authorize('config.agent_policies.manage');
         $system = PolicySystem::query()->findOrFail($id);
 
         return ['id' => (int) $system->id, 'name' => (string) $system->name];
@@ -242,6 +264,7 @@ final readonly class AgentManager
 
     public function togglePolicy(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_policies.manage');
         $this->configurationHistory->capture($actorId);
         $system = PolicySystem::query()->findOrFail($id);
         $before = $system->only(['is_active']);
@@ -251,6 +274,7 @@ final readonly class AgentManager
 
     public function saveGrade(?int $id, int $policySystemId, string $name, int $sortOrder, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_grades.manage');
         PolicySystem::query()->findOrFail($policySystemId);
         $this->configurationHistory->capture($actorId);
         $grade = $id === null ? new PolicyGrade(['is_active' => true]) : PolicyGrade::query()->findOrFail($id);
@@ -266,6 +290,7 @@ final readonly class AgentManager
     /** @return array{id: int, policy_system_id: int, name: string, sort_order: int} */
     public function grade(int $id): array
     {
+        app(AccessContextResolver::class)->current()->authorize('config.agent_grades.manage');
         $grade = PolicyGrade::query()->findOrFail($id);
 
         return [
@@ -278,6 +303,7 @@ final readonly class AgentManager
 
     public function toggleGrade(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_grades.manage');
         $this->configurationHistory->capture($actorId);
         $grade = PolicyGrade::query()->findOrFail($id);
         $before = $grade->only(['is_active']);

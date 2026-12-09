@@ -5,11 +5,12 @@
             <h2 class="mt-1 text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('customers.direct.list.heading') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('customers.direct.list.description') }}</p>
         </div>
-        @if (! auth()->user()->isOperationsDirector())
+        @if ($canCreateCustomer)
             <flux:button :href="route('direct-customers.create')" variant="primary" size="sm" icon="plus" wire:navigate>{{ __('customers.direct.list.create') }}</flux:button>
         @endif
     </section>
 
+    @if ($canViewFollowups)
     <section class="mb-5 grid gap-3 sm:grid-cols-3" aria-label="{{ __('customers.direct.list.followup_stats') }}">
         @foreach (['today', 'overdue', 'upcoming'] as $followupMetric)
             <button type="button" wire:click="$set('followupStatus', '{{ $followupMetric }}')" class="rounded-xl border p-4 text-left shadow-sm transition hover:border-teal-400 {{ $followupStatus === $followupMetric ? 'border-teal-500 bg-teal-50 dark:bg-teal-950/30' : 'border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900' }}">
@@ -18,6 +19,7 @@
             </button>
         @endforeach
     </section>
+    @endif
 
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         @php
@@ -37,7 +39,7 @@
                         @endforeach
                     </flux:menu>
                 </flux:dropdown>
-                @if (auth()->user()->isSuperAdmin() || auth()->user()->isOperationsDirector())
+                @if ($canSelectOwner)
                 <flux:dropdown>
                     <flux:button class="w-36 rounded-full bg-zinc-100 dark:bg-zinc-800" variant="ghost" size="sm" icon:trailing="chevron-down">{{ $selectedOwner['name'] ?? __('customers.direct.list.all_owners') }}</flux:button>
                     <flux:menu class="max-h-72 overflow-y-auto">
@@ -67,7 +69,7 @@
 
         <div class="crm-table-wrap mt-5">
             <table class="crm-table">
-                <thead><tr><th>{{ __('customers.direct.list.columns.customer') }}</th><th>{{ __('customers.direct.list.columns.contact') }}</th><th>{{ __('customers.direct.list.columns.channel') }}</th><th>{{ __('customers.direct.list.columns.owner') }}</th><th>{{ __('customers.direct.list.columns.followup') }}</th><th>{{ __('customers.direct.list.columns.status') }}</th><th>{{ __('customers.direct.list.columns.created_at') }}</th></tr></thead>
+                <thead><tr><th>{{ __('customers.direct.list.columns.customer') }}</th><th>{{ __('customers.direct.list.columns.contact') }}</th><th>{{ __('customers.direct.list.columns.channel') }}</th><th>{{ __('customers.direct.list.columns.owner') }}</th>@if ($canViewFollowups)<th>{{ __('customers.direct.list.columns.followup') }}</th>@endif<th>{{ __('customers.direct.list.columns.status') }}</th><th>{{ __('customers.direct.list.columns.created_at') }}</th></tr></thead>
                 <tbody>
                     @forelse ($customers as $customer)
                         <tr wire:key="direct-customer-{{ $customer['id'] }}">
@@ -75,6 +77,7 @@
                             <td>{{ $customer['contact_masked'] }}</td>
                             <td class="font-semibold">{{ $customer['source'] }}</td>
                             <td>{{ $customer['owner'] ?: __('customers.fallback.unset') }}</td>
+                            @if ($canViewFollowups)
                             <td>
                                 <div class="text-xs text-zinc-500">{{ __('customers.direct.list.last_followup') }}: {{ $customer['last_followup_on'] ?: __('customers.fallback.unset') }}</div>
                                 @if ($customer['last_followup_content'])
@@ -87,11 +90,12 @@
                                 @endif
                                 <span class="crm-pill mt-1 {{ $customer['followup_status'] === 'overdue' ? 'tone-red' : ($customer['followup_status'] === 'today' ? 'tone-amber' : 'tone-blue') }}">{{ __('customers.direct.list.followup_statuses.'.$customer['followup_status']) }}</span>
                             </td>
+                            @endif
                             <td><span class="crm-pill tone-blue">{{ $customer['status'] }}</span></td>
                             <td>{{ $customer['created_at'] }}</td>
                         </tr>
                     @empty
-                        <tr><td colspan="7" class="py-10 text-center text-zinc-500">{{ __('customers.direct.list.empty') }}</td></tr>
+                        <tr><td colspan="{{ $canViewFollowups ? 7 : 6 }}" class="py-10 text-center text-zinc-500">{{ __('customers.direct.list.empty') }}</td></tr>
                     @endforelse
                 </tbody>
             </table>

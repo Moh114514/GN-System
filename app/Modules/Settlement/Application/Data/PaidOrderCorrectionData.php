@@ -8,6 +8,8 @@ final readonly class PaidOrderCorrectionData
 {
     public function __construct(
         public int $orderId,
+        public string $sourceType,
+        public ?int $customerOwnerId,
         public int $agentId,
         public int $orderCommissionId,
         public int $originalSettlementId,

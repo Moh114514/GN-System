@@ -14,7 +14,7 @@ final class SettlementDocumentController
     public function document(SettlementDocument $document, SettlementReadScope $scope): StreamedResponse
     {
         $settlement = Settlement::query()->findOrFail($document->settlement_id);
-        $scope->assertVisible($settlement);
+        $scope->authorizeOperation((int) $settlement->id, 'settlements.documents.download');
         abort_unless(Storage::disk('local')->exists($document->path), 404);
 
         return Storage::disk('local')->download(
@@ -25,7 +25,6 @@ final class SettlementDocumentController
 
     public function archive(string $run, SettlementDocumentGenerator $generator): StreamedResponse
     {
-        abort_unless(request()->user()?->isSuperAdmin(), 403);
         $path = $generator->archiveRun($run);
 
         return Storage::disk('local')->download($path, __('settlements.documents.archive_filename', ['run' => $run]));

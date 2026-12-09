@@ -37,11 +37,7 @@ final class ReminderNotificationDispatcher
     public function retry(int $reminderId, User $actor): void
     {
         $reminder = Reminder::query()->findOrFail($reminderId);
-        if (! $actor->is_super_admin
-            && $reminder->assigned_to !== $actor->id
-            && $reminder->created_by !== $actor->id) {
-            throw new DomainException(__('reminders.errors.retry_forbidden'));
-        }
+        app(ReminderWorkspace::class)->authorizeAction($reminderId, $actor, 'notifications.retry');
         if (! in_array($reminder->notification_status, ['failed', 'disabled'], true)) {
             throw new DomainException(__('reminders.errors.retry_not_needed'));
         }

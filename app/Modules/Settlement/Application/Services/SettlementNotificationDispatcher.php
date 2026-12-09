@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Application\Services;
 
 use App\Infrastructure\Localization\SupportedLocale;
 use App\Models\User;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use App\Modules\Settlement\Jobs\SendSettlementNotification;
 use DomainException;
@@ -30,6 +31,9 @@ final class SettlementNotificationDispatcher
 
     public function retry(string $runId): void
     {
+        $context = app(AccessContextResolver::class)->current();
+        $context->authorize('settlements.notifications.retry');
+        abort_unless($context->isSuperAdmin(), 403);
         $run = SettlementRun::query()->findOrFail($runId);
         if ($run->status !== 'completed') {
             throw new DomainException(__('settlements.errors.notification_completed_only'));

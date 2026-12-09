@@ -8,6 +8,7 @@ use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
+use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Data\OrderUpdateData;
 use App\Modules\Order\Infrastructure\Models\Order;
@@ -26,6 +27,7 @@ use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 
 final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGateway
@@ -38,6 +40,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         private TreatmentReminderGateway $reminders,
         private AuditRecorder $audit,
         private AccessContextResolver $access,
+        private CustomerOrderReferenceReader $customers,
         private AgentBusinessAttributionReader $attributions,
         private BdCommissionCorrectionGateway $bdCommissions,
         private OrderFinancialReader $financials,
@@ -51,12 +54,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $order = Order::query()->lockForUpdate()->findOrFail($data->orderId);
             $this->assertVisible($order);
             $context = $this->access->current();
-            if (! $context->isSuperAdmin() && ! $context->isBdManager()) {
-                throw new DomainException(__('orders.errors.bd_order_edit_only'));
-            }
-            if ($context->isBdManager() && ! $context->canViewAgent((int) $order->agent_id)) {
-                throw new DomainException(__('orders.errors.bd_order_edit_only'));
-            }
+            app(OrderAccessScope::class)->authorize($order, $order->status === 'completed' ? 'correct' : 'update', $context);
             $financial = $this->financials->forOrder((int) $order->id, (int) $order->customer_id, (int) $order->amount_krw);
             $settlement = $financial['settlement'] ?? null;
             $paidSettlement = is_array($settlement)
@@ -65,8 +63,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             if (is_array($settlement) && ! $paidSettlement) {
                 throw new DomainException(__('settlements.errors.order_in_settlement'));
             }
-            if ($paidAgentCorrection && ! $context->isSuperAdmin()) {
-                throw new DomainException(__('settlements.errors.paid_order_correction_super_admin'));
+            if ($paidAgentCorrection) {
+                app(OrderAccessScope::class)->authorize($order, 'settlements.paid_orders.correct', $context);
             }
             if (! in_array($order->status, ['pending', 'completed'], true) || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_editable_order'));
@@ -123,6 +121,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     ->toInt();
                 $this->paidCorrections->record(new PaidOrderCorrectionData(
                     orderId: (int) $order->id,
+                    sourceType: (string) $order->source_type,
+                    customerOwnerId: $this->customers->customerForOrder((int) $order->customer_id)['owner_id'],
                     agentId: (int) $order->agent_id,
                     orderCommissionId: (int) $commission['id'],
                     originalSettlementId: (int) $settlement['id'],
@@ -270,6 +270,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress): int {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
             $this->assertVisible($order);
+            app(OrderAccessScope::class)->authorize($order, 'cancel');
             if ($order->status !== 'pending') {
                 throw new DomainException(__('orders.errors.only_pending_cancel'));
             }
@@ -299,6 +300,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress): int {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
             $this->assertVisible($order);
+            app(OrderAccessScope::class)->authorize($order, 'reopen');
             if ($order->status !== 'cancelled' || $order->trashed()) {
                 throw new DomainException(__('orders.errors.only_cancelled_reopen'));
             }
@@ -328,6 +330,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress): int {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
             $this->assertVisible($order);
+            app(OrderAccessScope::class)->authorize($order, 'rollback_completed');
             if ($order->status !== 'completed') {
                 throw new DomainException(__('orders.errors.only_completed_rollback'));
             }
@@ -374,6 +377,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress): int {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
             $this->assertVisible($order);
+            app(OrderAccessScope::class)->authorize($order, 'delete');
             if ($order->status !== 'cancelled') {
                 throw new DomainException(__('orders.errors.only_cancelled_delete'));
             }
@@ -399,6 +403,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return DB::transaction(function () use ($orderId, $actorId, $ipAddress): int {
             $order = Order::withTrashed()->lockForUpdate()->findOrFail($orderId);
             $this->assertVisible($order);
+            app(OrderAccessScope::class)->authorize($order, 'restore');
             if ($order->status !== 'cancelled' || ! $order->trashed()) {
                 throw new DomainException(__('orders.errors.only_cancelled_restore'));
             }
@@ -493,11 +498,11 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
     private function assertVisible(Order $order): void
     {
-        abort_unless($this->access->current()->canViewOrder(
-            sourceType: (string) $order->source_type,
-            agentId: $order->agent_id === null ? null : (int) $order->agent_id,
-            customerOwnerId: $order->owner_id === null ? null : (int) $order->owner_id,
-        ), 404);
+        try {
+            app(OrderAccessScope::class)->authorize($order, 'view', $this->access->current());
+        } catch (AuthorizationException) {
+            abort(404);
+        }
     }
 
     private function nextUpdatedAt(?\DateTimeInterface $lastUpdatedAt): CarbonImmutable

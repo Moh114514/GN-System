@@ -47,14 +47,17 @@ class AgentServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        Route::middleware(['web', 'auth', 'verified', 'agent.read', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/agents', AgentList::class)->name('agents.index');
-            Route::get('/agents/{agent}', AgentDetail::class)->whereNumber('agent')->name('agents.show');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/agents', AgentList::class)->name('agents.index')->middleware('permission:offline.agents.view');
+            Route::get('/agents/{agent}', AgentDetail::class)->whereNumber('agent')->name('agents.show')->middleware('permission:offline.agents.view');
+        });
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/agents/create', AgentForm::class)->name('agents.create')->middleware('permission:offline.agents.create');
+            Route::get('/agents/{agent}/edit', AgentForm::class)->whereNumber('agent')->name('agents.edit')->middleware('permission:offline.agents.update');
         });
         Route::middleware(['web', 'auth', 'verified', 'configuration.access', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/agents/create', AgentForm::class)->name('agents.create');
-            Route::get('/agents/{agent}/edit', AgentForm::class)->whereNumber('agent')->name('agents.edit');
-            Route::get('/admin/agent-configuration', AgentConfiguration::class)->name('agent-configuration.index');
+            Route::get('/admin/agent-configuration', AgentConfiguration::class)->name('agent-configuration.index')
+                ->middleware('permission:config.agent_types.manage,config.agent_policies.manage,config.agent_grades.manage,config.agent_commission_rates.manage,config.agent_special_rates.manage');
         });
     }
 }

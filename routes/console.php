@@ -2,6 +2,8 @@
 
 use App\Infrastructure\Queue\QueueHeartbeat;
 use App\Infrastructure\Time\BusinessClock;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\SystemOperation;
 use App\Modules\Reminder\Application\Services\ReminderNotificationDispatcher;
 use App\Modules\Reminder\Application\Services\ReminderScheduler;
 use App\Modules\Settlement\Application\Services\SettlementNotificationDispatcher;
@@ -51,7 +53,7 @@ Artisan::command('app:offsite-backup-monitor', function (): void {
 })->purpose('Fail when the host offsite backup sync is stale');
 
 Artisan::command('app:generate-settlements', function (SettlementRunManager $manager): void {
-    $run = $manager->startIfDue();
+    $run = app(AccessContextResolver::class)->asSystem(SystemOperation::SettlementGeneration, fn () => $manager->startIfDue());
     $this->info($run === null ? '当前时间无需生成月结。' : "月结批次 {$run->id} 已启动。");
 })->purpose('Generate the due monthly settlement run');
 
@@ -107,19 +109,19 @@ Artisan::command('app:business-anomalies', function (BusinessClock $clock): int 
 })->purpose('Read-only report of order, visit, commission, and settlement anomalies');
 
 Artisan::command('app:materialize-reminders', function (ReminderScheduler $scheduler): void {
-    $this->info('已生成 '.$scheduler->materialize().' 条新提醒。');
+    $this->info('已生成 '.app(AccessContextResolver::class)->asSystem(SystemOperation::ReminderMaterialization, fn () => $scheduler->materialize()).' 条新提醒。');
 })->purpose('Materialize built-in and configured reminder instances');
 
 Artisan::command('app:dispatch-reminder-notifications', function (ReminderNotificationDispatcher $dispatcher): void {
-    $this->info('已派发 '.$dispatcher->dispatchDue().' 条到期提醒通知。');
+    $this->info('已派发 '.app(AccessContextResolver::class)->asSystem(SystemOperation::NotificationDispatch, fn () => $dispatcher->dispatchDue()).' 条到期提醒通知。');
 })->purpose('Dispatch due reminder notifications');
 
 Artisan::command('app:dispatch-settlement-notifications', function (SettlementNotificationDispatcher $dispatcher): void {
-    $this->info('已派发 '.$dispatcher->dispatchCompleted().' 条月结完成通知。');
+    $this->info('已派发 '.app(AccessContextResolver::class)->asSystem(SystemOperation::NotificationDispatch, fn () => $dispatcher->dispatchCompleted()).' 条月结完成通知。');
 })->purpose('Dispatch completed settlement notifications');
 
 Artisan::command('app:reconcile-settlement-runs', function (SettlementRunReconciler $reconciler): void {
-    $result = $reconciler->reconcile();
+    $result = app(AccessContextResolver::class)->asSystem(SystemOperation::SettlementReconciliation, fn () => $reconciler->reconcile());
     $this->info(sprintf(
         'Checked %d settlement runs; stalled %d; repaired %d.',
         $result['checked'],

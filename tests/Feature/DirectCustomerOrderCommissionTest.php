@@ -33,6 +33,7 @@ use App\Modules\Settlement\Application\Contracts\DirectCommissionConfigurationGa
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -426,16 +427,14 @@ class DirectCustomerOrderCommissionTest extends TestCase
             ->assertOk()
             ->assertSee(__('orders.detail.direct_commission_title'))
             ->assertSee('3,000');
-        $this->actingAs($this->otherManager);
-        $summary = app(InstitutionMonthlySalesService::class)->summary('2026-09');
-        $this->assertSame(1, $summary->totalOrders);
-        $this->assertSame(100000, $summary->totalAmountKrw);
-
         $this->assertDatabaseHas('direct_order_commissions', [
             'order_id' => $orderId,
             'owner_id' => $this->manager->id,
             'status' => 'active',
         ]);
+        $this->actingAs($this->otherManager);
+        $this->expectException(AuthorizationException::class);
+        app(InstitutionMonthlySalesService::class)->summary('2026-09');
     }
 
     public function test_customer_orders_hides_historical_direct_commission_after_owner_transfer(): void
@@ -518,15 +517,20 @@ class DirectCustomerOrderCommissionTest extends TestCase
         ]);
         $customerServiceContext = new AccessContext(
             userId: $this->manager->id,
-            role: UserRole::CustomerService->value,
+            role: 'employee',
             businessGroupIds: [1],
             agentIds: [$firstAgent->id, (int) Agent::query()->where('code', 'FILTER-OTHER')->value('id')],
             groupUserIds: [$this->manager->id],
+            permissions: [
+                'offline.customers.view' => [['scopes' => ['own'], 'source' => 'role:customer_service']],
+                'reports.query' => [['scopes' => ['own'], 'source' => 'role:customer_service']],
+            ],
+            businessRoles: [UserRole::CustomerService->value],
         );
         app(AccessContextResolver::class)->using($customerServiceContext, function (): void {
             $this->assertSame(['FILTER-AGENT'], array_column(app(OrderManagementWorkspace::class)->options()['agents'], 'code'));
             $this->assertSame(
-                [['id' => (int) Agent::query()->where('code', 'FILTER-AGENT')->value('id'), 'name' => '不可见代理商选项']],
+                [],
                 app(ReportSearch::class)->options()['agents'],
             );
         });

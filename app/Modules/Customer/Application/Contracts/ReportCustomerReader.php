@@ -6,6 +6,13 @@ use Carbon\CarbonImmutable;
 
 interface ReportCustomerReader
 {
+    /** @param list<int>|null $ids @return list<int> */
+    /**
+     * @param  list<int>|null  $ids
+     * @return list<int>
+     */
+    public function visibleCustomerIds(?array $ids = null): array;
+
     /**
      * @return array{
      *   total: int,

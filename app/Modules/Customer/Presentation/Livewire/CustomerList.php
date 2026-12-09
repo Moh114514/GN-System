@@ -4,6 +4,7 @@ namespace App\Modules\Customer\Presentation\Livewire;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Application\Services\CustomerTransferManager;
 use App\Support\DateRange;
 use Flux\Flux;
@@ -140,9 +141,11 @@ class CustomerList extends Component
         ];
     }
 
-    public function render(CustomerDirectory $directory): View
+    public function render(CustomerDirectory $directory, CustomerPermissionAccess $access): View
     {
         $directory->assertAgentCustomerAccess();
+        $canBulkTransfer = $access->allows('offline.transfers.execute')
+            && $access->allows('offline.transfers.bulk');
         $hasDateError = false;
         try {
             $this->validate();
@@ -171,7 +174,11 @@ class CustomerList extends Component
 
         return view('livewire.customers.customer-list', [
             'customers' => $customers,
-            'ownerCandidates' => $directory->ownerCandidates(),
+            'ownerCandidates' => $canBulkTransfer ? $directory->ownerCandidates() : [],
+            'ownerFilterOptions' => $directory->visibleOwnerFilterOptions(),
+            'canCreateCustomer' => $access->allows('offline.customers.create'),
+            'canManageCustomerStatuses' => $access->allows('config.customer_status.manage'),
+            'canBulkTransfer' => $canBulkTransfer,
         ])
             ->title(__('customers.title.list'));
     }

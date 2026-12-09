@@ -28,7 +28,7 @@ class SettlementRunFailureDetail extends Component
 
     public function render(SettlementRunFailureReader $reader): View
     {
-        $run = SettlementRun::query()->findOrFail($this->runId);
+        $run = $reader->scopedRun(SettlementRun::query()->findOrFail($this->runId));
 
         return view('livewire.settlements.settlement-run-failure-detail', [
             'run' => $run,

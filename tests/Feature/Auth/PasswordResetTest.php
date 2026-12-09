@@ -130,7 +130,7 @@ class PasswordResetTest extends TestCase
     public function test_new_invitations_inherit_the_inviter_locale_and_send_through_the_real_gateway(): void
     {
         Notification::fake();
-        $admin = User::factory()->create(['preferred_locale' => 'ko_KR']);
+        $admin = User::factory()->superAdmin()->create(['preferred_locale' => 'ko_KR']);
 
         $result = app(UserManagementGateway::class)->invite(
             '한국 사용자',
@@ -365,7 +365,7 @@ class PasswordResetTest extends TestCase
     public function test_administrator_password_reset_audit_uses_the_localized_message_catalog(): void
     {
         Notification::fake();
-        $admin = User::factory()->create();
+        $admin = User::factory()->superAdmin()->create();
         $target = User::factory()->create(['invitation_status' => 'accepted']);
 
         $status = app(UserManagementGateway::class)->sendPasswordResetLink($target->id, $admin->id, null);

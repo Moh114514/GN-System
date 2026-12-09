@@ -2,6 +2,7 @@
 
 namespace App\Modules\Config\Presentation\Livewire;
 
+use App\Modules\Config\Application\Services\ConfigurationPermissionAccess;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -11,22 +12,45 @@ class UserAndNotificationSettings extends Component
 {
     public string $activeTab = 'users';
 
-    public function mount(): void
+    public function mount(ConfigurationPermissionAccess $access): void
     {
-        $tab = (string) request()->query('tab', 'users');
-        $this->activeTab = in_array($tab, ['users', 'notifications'], true) ? $tab : 'users';
+        $available = $this->availableTabs($access);
+        abort_if($available === [], 403);
+        $requested = (string) request()->query('tab', $available[0]);
+        $this->activeTab = in_array($requested, $available, true) ? $requested : $available[0];
     }
 
-    public function selectTab(string $tab): void
+    public function selectTab(string $tab, ConfigurationPermissionAccess $access): void
     {
-        if (in_array($tab, ['users', 'notifications'], true)) {
-            $this->activeTab = $tab;
+        abort_unless(in_array($tab, $this->availableTabs($access), true), 403);
+        $this->activeTab = $tab;
+    }
+
+    public function render(ConfigurationPermissionAccess $access): View
+    {
+        $available = $this->availableTabs($access);
+        abort_if($available === [], 403);
+        if (! in_array($this->activeTab, $available, true)) {
+            $this->activeTab = $available[0];
         }
+
+        return view('livewire.configuration.user-and-notification-settings', [
+            'availableTabs' => $available,
+        ])
+            ->title(__('config.center.cards.users.title'));
     }
 
-    public function render(): View
+    /** @return list<string> */
+    private function availableTabs(ConfigurationPermissionAccess $access): array
     {
-        return view('livewire.configuration.user-and-notification-settings')
-            ->title(__('config.center.cards.users.title'));
+        $tabs = [];
+        if ($access->allowsAny(['config.users.view', 'config.business_groups.view'])) {
+            $tabs[] = 'users';
+        }
+        if ($access->allows('config.notification_recipients.manage')) {
+            $tabs[] = 'notifications';
+        }
+
+        return $tabs;
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Modules\Config\Application\Services;
 
 use App\Modules\Agent\Application\Contracts\ConfigurationHistoryGateway as AgentHistory;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Customer\Application\Contracts\ConfigurationHistoryGateway as CustomerHistory;
 use App\Modules\Settlement\Application\Contracts\ConfigurationHistoryGateway as SettlementHistory;
 use DomainException;
@@ -18,7 +19,13 @@ final readonly class ConfigurationHistoryCoordinator
     /** @return array<int, array<string, mixed>> */
     public function history(): array
     {
-        $history = [...$this->agent->history(), ...$this->customer->history(), ...$this->settlement->history()];
+        $context = app(AccessContextResolver::class)->current();
+        $history = [];
+        foreach (['agent', 'customer', 'settlement'] as $domain) {
+            if ($context->allows('config.'.$domain.'.history.view')) {
+                $history = [...$history, ...$this->{$domain}->history()];
+            }
+        }
         usort($history, fn (array $left, array $right): int => strcmp((string) $right['created_at'], (string) $left['created_at']));
 
         return $history;
@@ -30,9 +37,9 @@ final readonly class ConfigurationHistoryCoordinator
         return $this->gateway($owner)->diff($snapshotId);
     }
 
-    public function rollback(string $owner, int $snapshotId, int $actorId, ?string $ipAddress): void
+    public function rollback(string $owner, int $snapshotId, int $actorId, ?string $ipAddress, string $reason = ''): void
     {
-        $this->gateway($owner)->rollback($snapshotId, $actorId, $ipAddress);
+        $this->gateway($owner)->rollback($snapshotId, $actorId, $ipAddress, $reason);
     }
 
     private function gateway(string $owner): AgentHistory|CustomerHistory|SettlementHistory

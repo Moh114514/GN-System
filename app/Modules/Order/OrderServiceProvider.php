@@ -59,20 +59,20 @@ class OrderServiceProvider extends ServiceProvider
 
         Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])
             ->group(function (): void {
-                Route::get('/orders', OrderCenter::class)->name('orders.index');
-                Route::get('/institution-returns', InstitutionReturnCenter::class)->name('institution-returns.index');
+                Route::get('/orders', OrderCenter::class)->name('orders.index')->middleware('permission:direct.orders.view,offline.orders.view');
+                Route::get('/institution-returns', InstitutionReturnCenter::class)->name('institution-returns.index')->middleware('permission:institutions.returns.view');
                 Route::get('/institution-returns/{returnFile}/download', [InstitutionReturnFileController::class, 'download'])
                     ->whereUuid('returnFile')
-                    ->name('institution-returns.download');
+                    ->name('institution-returns.download')->middleware('permission:institutions.returns.download');
                 Route::get('/orders/evidence/{evidence}/download', [OrderEvidenceFileController::class, 'download'])
                     ->whereNumber('evidence')
-                    ->name('orders.evidence.download');
-                Route::get('/orders/recycle-bin', OrderRecycleBin::class)->name('orders.recycle-bin');
-                Route::get('/orders/{order}', OrderDetail::class)->whereNumber('order')->name('orders.show');
-                Route::get('/orders/{order}/edit', OrderEdit::class)->whereNumber('order')->name('orders.edit');
+                    ->name('orders.evidence.download')->middleware('permission:direct.order_evidence.download,offline.order_evidence.download');
+                Route::get('/orders/recycle-bin', OrderRecycleBin::class)->name('orders.recycle-bin')->middleware('permission:direct.orders.recycle_bin.view,offline.orders.recycle_bin.view');
+                Route::get('/orders/{order}', OrderDetail::class)->whereNumber('order')->name('orders.show')->middleware('permission:direct.orders.view,offline.orders.view');
+                Route::get('/orders/{order}/edit', OrderEdit::class)->whereNumber('order')->name('orders.edit')->middleware('permission:direct.orders.update,offline.orders.update,direct.orders.correct,offline.orders.correct');
                 Route::get('/customers/{customer}/orders', CustomerOrders::class)
                     ->whereNumber('customer')
-                    ->name('customers.orders');
+                    ->name('customers.orders')->middleware('permission:direct.orders.view,offline.orders.view');
             });
     }
 }

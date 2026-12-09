@@ -3,8 +3,8 @@
 namespace App\Modules\Order\Presentation\Livewire;
 
 use App\Modules\Order\Application\Services\OrderManagementWorkspace;
+use App\Modules\Order\Application\Services\OrderPermissionAccess;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -36,9 +36,9 @@ class OrderRecycleBin extends Component
         'perPage' => ['except' => 20],
     ];
 
-    public function mount(OrderManagementWorkspace $workspace): void
+    public function mount(OrderManagementWorkspace $workspace, OrderPermissionAccess $access): void
     {
-        $this->assertCanView();
+        $this->assertCanView($access);
         $this->options = $workspace->options();
     }
 
@@ -56,21 +56,21 @@ class OrderRecycleBin extends Component
         $this->resetPage();
     }
 
-    public function render(OrderManagementWorkspace $workspace): View
+    public function render(OrderManagementWorkspace $workspace, OrderPermissionAccess $access): View
     {
-        $this->assertCanView();
+        $this->assertCanView($access);
         $orders = $workspace->paginate([
             'search' => $this->search,
             'status' => $this->statusFilter,
             'institution_id' => $this->institutionFilter === '' ? null : (int) $this->institutionFilter,
             'agent_id' => $this->agentFilter === '' ? null : (int) $this->agentFilter,
-        ], in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20, true, true);
+        ], in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20, true);
 
         return view('livewire.orders.order-recycle-bin', compact('orders'))->title(__('orders.recycle_bin_title'));
     }
 
-    private function assertCanView(): void
+    private function assertCanView(OrderPermissionAccess $access): void
     {
-        abort_unless((bool) Auth::user()?->is_super_admin, 403);
+        abort_unless($access->allowsAny(['direct.orders.recycle_bin.view', 'offline.orders.recycle_bin.view']), 403);
     }
 }

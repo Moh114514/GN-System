@@ -3,6 +3,7 @@
 namespace App\Modules\Reminder\Application\Services;
 
 use App\Modules\Config\Application\Contracts\NotificationRecipientGateway;
+use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Reminder\Application\Contracts\CustomerFollowupGateway;
 use App\Modules\Reminder\Application\Data\CustomerFollowupData;
 use App\Modules\Reminder\Infrastructure\Models\FollowupRecord;
@@ -79,6 +80,8 @@ final class DatabaseCustomerFollowupGateway implements CustomerFollowupGateway
 
     public function timelineForCustomer(int $customerId): array
     {
+        abort_unless(app(CustomerOrderReferenceReader::class)->followupVisibleCustomerIds([$customerId]) !== [], 404);
+
         return FollowupRecord::query()
             ->where('customer_id', $customerId)
             ->orderByDesc('followed_up_on')
@@ -102,6 +105,7 @@ final class DatabaseCustomerFollowupGateway implements CustomerFollowupGateway
      */
     public function summariesForCustomers(array $customerIds, CarbonImmutable $asOf): array
     {
+        $customerIds = app(CustomerOrderReferenceReader::class)->followupVisibleCustomerIds($customerIds);
         $customerIds = array_values(array_unique(array_map('intval', $customerIds)));
         if ($customerIds === []) {
             return [];
@@ -156,6 +160,7 @@ final class DatabaseCustomerFollowupGateway implements CustomerFollowupGateway
      */
     public function statusCountsForCustomers(array $customerIds, CarbonImmutable $asOf): array
     {
+        $customerIds = app(CustomerOrderReferenceReader::class)->followupVisibleCustomerIds($customerIds);
         $counts = ['today' => 0, 'overdue' => 0, 'upcoming' => 0];
         foreach ($this->earliestActiveReminderByCustomer($customerIds) as $dueAt) {
             $category = $this->statusForDueAt($dueAt, $asOf);

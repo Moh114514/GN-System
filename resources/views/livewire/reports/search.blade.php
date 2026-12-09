@@ -19,7 +19,7 @@
                     <option value="{{ $customer['id'] }}">{{ $customer['name'] }}</option>
                 @endforeach
             </flux:select>
-            @if (! auth()->user()->isDirectCustomerManager())
+            @if ($canFilterAgents)
                 <flux:select wire:model.live="agentId" :label="__('search.page.fields.agent')">
                     <option value="">{{ __('search.page.fields.all_agents') }}</option>
                     @foreach ($options['agents'] as $agent)

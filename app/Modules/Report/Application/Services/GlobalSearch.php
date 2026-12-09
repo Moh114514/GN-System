@@ -33,6 +33,7 @@ final readonly class GlobalSearch
      */
     public function search(string $query, bool $includeAgents, int $limit = 10): array
     {
+        app(AccessContextResolver::class)->current()->authorize('search.global.use');
         $query = trim($query);
         if ($query === '') {
             return [
@@ -42,15 +43,13 @@ final readonly class GlobalSearch
             ];
         }
 
-        $orders = $this->orders->paginate(['project_name' => $query], max(1, $limit), 1);
+        $context = $this->access->current();
+        $orders = $context->allowsAny(['direct.orders.view', 'offline.orders.view']) ? $this->orders->globalSearch($query, $limit) : ['total' => 0, 'items' => []];
 
         return [
-            'customers' => $this->customers->globalSearch($query, $limit),
-            'orders' => [
-                'total' => $orders['page']->total,
-                'items' => $orders['rows'],
-            ],
-            'agents' => $includeAgents && ! $this->access->current()->isCustomerService()
+            'customers' => $context->allowsAny(['direct.customers.view', 'offline.customers.view']) ? $this->customers->globalSearch($query, $limit) : ['total' => 0, 'items' => []],
+            'orders' => $orders,
+            'agents' => $includeAgents && $context->allows('offline.agents.view')
                 ? $this->agents->globalSearch($query, $limit)
                 : ($includeAgents ? ['total' => 0, 'items' => []] : null),
         ];

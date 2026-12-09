@@ -5,13 +5,14 @@ namespace App\Modules\Auth\Infrastructure\Models;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
  * @property int $business_group_id
  * @property int $user_id
- * @property string $member_role
+ * @property string|null $member_role
  * @property Carbon $effective_from
  * @property Carbon|null $effective_until
  * @property int|null $assigned_by
@@ -27,6 +28,26 @@ class BusinessGroupMembership extends Model
             'effective_from' => 'date',
             'effective_until' => 'date',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        // Convert a legacy creation payload once; all readers use positions.
+        static::created(function (self $membership): void {
+            if ($membership->member_role !== null) {
+                $membership->positions()->create([
+                    'business_group_id' => $membership->business_group_id, 'role_key' => $membership->member_role,
+                    'effective_from' => $membership->effective_from, 'effective_until' => $membership->effective_until,
+                    'assigned_by' => $membership->assigned_by, 'reason' => $membership->reason,
+                ]);
+            }
+        });
+    }
+
+    /** @return HasMany<BusinessGroupMembershipRole, $this> */
+    public function positions(): HasMany
+    {
+        return $this->hasMany(BusinessGroupMembershipRole::class, 'membership_id');
     }
 
     /** @return BelongsTo<BusinessGroup, $this> */

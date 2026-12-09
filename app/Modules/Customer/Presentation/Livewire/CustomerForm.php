@@ -5,6 +5,7 @@ namespace App\Modules\Customer\Presentation\Livewire;
 use App\Modules\Customer\Application\Data\CustomerProfileData;
 use App\Modules\Customer\Application\Exceptions\CustomerCodeChanged;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Application\Services\CustomerProfileManager;
 use Carbon\CarbonImmutable;
 use Flux\Flux;
@@ -12,6 +13,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 #[Layout('layouts.app')]
@@ -59,18 +61,33 @@ class CustomerForm extends Component
     /** @var array<string, mixed> */
     public array $options = [];
 
+    #[Locked]
+    public bool $canChooseOwner = false;
+
+    #[Locked]
+    public bool $ownerIsSelf = false;
+
     public string $originalContact = '';
 
     public string $originalIdentityDocument = '';
 
-    public function mount(CustomerDirectory $directory, ?int $customer = null): void
+    public function mount(CustomerDirectory $directory, CustomerPermissionAccess $access, ?int $customer = null): void
     {
-        abort_unless(Auth::user()?->isSuperAdmin() || Auth::user()?->isBdManager() || Auth::user()?->isCustomerService(), 403);
+        $access->authorize($customer === null ? 'offline.customers.create' : 'offline.customers.update');
         $this->options = $directory->options();
-        $this->options['users'] = $directory->ownerCandidates();
         $this->customerId = $customer;
         if ($customer === null) {
-            $this->ownerId = Auth::user()->isCustomerService() ? (string) Auth::id() : '';
+            $this->ownerIsSelf = $access->hasScope('offline.customers.create', 'own')
+                && ! $access->hasScope('offline.customers.create', 'group')
+                && ! $access->hasScope('offline.customers.create', 'organization_read');
+            $this->canChooseOwner = ! $this->ownerIsSelf
+                && ($access->isSuperAdmin()
+                    || $access->hasScope('offline.customers.create', 'group')
+                    || $access->hasScope('offline.customers.create', 'organization_read'));
+            if ($this->canChooseOwner) {
+                $this->options['users'] = $directory->ownerCandidates();
+            }
+            $this->ownerId = $this->ownerIsSelf ? (string) $access->userId() : '';
 
             return;
         }
@@ -194,6 +211,21 @@ class CustomerForm extends Component
 
     public function render(CustomerDirectory $directory): View
     {
+        $access = app(CustomerPermissionAccess::class);
+        $access->authorize($this->customerId === null ? 'offline.customers.create' : 'offline.customers.update');
+        $this->options = $directory->options();
+        $this->ownerIsSelf = $this->customerId === null
+            && $access->hasScope('offline.customers.create', 'own')
+            && ! $access->hasScope('offline.customers.create', 'group')
+            && ! $access->hasScope('offline.customers.create', 'organization_read');
+        $this->canChooseOwner = $this->customerId === null
+            && ! $this->ownerIsSelf
+            && ($access->isSuperAdmin()
+                || $access->hasScope('offline.customers.create', 'group')
+                || $access->hasScope('offline.customers.create', 'organization_read'));
+        if ($this->canChooseOwner) {
+            $this->options['users'] = $directory->ownerCandidates();
+        }
         $directory->assertAgentCustomerAccess();
 
         return view('livewire.customers.customer-form')

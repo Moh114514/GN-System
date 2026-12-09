@@ -10,6 +10,7 @@ use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Config\Infrastructure\Models\DictionaryItem;
 use App\Modules\Config\Infrastructure\Models\Institution;
@@ -749,7 +750,7 @@ class OrderManagementTest extends TestCase
             'owner_id' => $user->id,
         ]);
 
-        $this->actingAs($user)->get(route('orders.edit', $order))->assertNotFound();
+        $this->actingAs($user)->get(route('orders.edit', $order))->assertForbidden();
     }
 
     public function test_bd_can_edit_only_orders_for_assigned_agents(): void
@@ -948,6 +949,49 @@ class OrderManagementTest extends TestCase
         $this->actingAs($admin)->get(route('orders.show', $order->id))->assertOk();
     }
 
+    public function test_authorized_employee_can_view_and_restore_only_in_scope_deleted_orders(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $employee = User::factory()->create();
+        $institution = Institution::query()->firstOrFail();
+        $agent = $this->agent();
+        $this->scope($agent, $employee->id);
+        $customer = Customer::query()->create([
+            'code' => 'TEST-JG-0099',
+            'name' => '授权回收站客户',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $employee->id,
+        ]);
+        $order = Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institution->id,
+            'agent_id' => $agent->id,
+            'project_name' => '授权回收站订单',
+            'amount_krw' => 100000,
+            'status' => 'cancelled',
+            'owner_id' => $employee->id,
+            'cancellation_reason' => '客户取消',
+        ]);
+        $order->delete();
+
+        $permissions = app(PermissionManagementGateway::class);
+        foreach (['offline.orders.recycle_bin.view', 'offline.orders.restore'] as $permission) {
+            $permissions->setOverride($employee->id, $permission, 'grant', ['group'], '授权组内回收站恢复', $admin->id);
+        }
+
+        $this->actingAs($employee)->get(route('orders.recycle-bin'))
+            ->assertOk()
+            ->assertSee('授权回收站订单');
+
+        Livewire::actingAs($employee)
+            ->test(OrderDetail::class, ['order' => $order->id])
+            ->call('restore')
+            ->assertHasNoErrors();
+
+        $this->assertNotSoftDeleted('orders', ['id' => $order->id]);
+    }
+
     public function test_order_lifecycle_migration_refuses_rollback_when_business_data_exists(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
@@ -1055,9 +1099,11 @@ class OrderManagementTest extends TestCase
 
     private function scope(Agent $agent, int $ownerId): void
     {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $groups = app(BusinessGroupManagementGateway::class);
-        $groupId = $groups->create('ORDER-'.$ownerId.'-'.$agent->id, 'Order test scope', $ownerId, null)['id'];
-        $groups->assignMember($groupId, $ownerId, '2026-01-01', null, 'Order test scope', $ownerId, null);
-        app(AgentBusinessGroupAssignmentGateway::class)->assign($agent->id, $groupId, '2026-01-01', null, 'Order test scope', $ownerId, null);
+        $groupId = $groups->create('ORDER-'.$ownerId.'-'.$agent->id, 'Order test scope', $admin->id, null)['id'];
+        $groups->assignMember($groupId, $ownerId, '2026-01-01', null, 'Order test scope', $admin->id, null);
+        app(AgentBusinessGroupAssignmentGateway::class)->assign($agent->id, $groupId, '2026-01-01', null, 'Order test scope', $admin->id, null);
     }
 }

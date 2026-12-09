@@ -6,7 +6,7 @@
         </div>
         <div class="flex flex-wrap gap-2">
             <flux:button href="{{ route('institution-returns.index') }}" wire:navigate variant="primary" size="sm" icon="arrow-up-tray">{{ __('orders.institution_return.title') }}</flux:button>
-            @if (auth()->user()?->is_super_admin)
+            @if (auth()->user()?->hasPermission('direct.orders.recycle_bin.view') || auth()->user()?->hasPermission('offline.orders.recycle_bin.view'))
                 <flux:button :href="route('orders.recycle-bin')" wire:navigate variant="ghost" size="sm">{{ __('orders.center.recycle_bin') }}</flux:button>
             @endif
         </div>

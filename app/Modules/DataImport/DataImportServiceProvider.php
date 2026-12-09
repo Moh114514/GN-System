@@ -22,10 +22,10 @@ class DataImportServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        Route::middleware(['web', 'auth', 'verified', 'super-admin', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/admin/data-imports', ImportManager::class)->name('data-imports.index');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/admin/data-imports', ImportManager::class)->name('data-imports.index')->middleware('permission:imports.historical.view');
             Route::get('/admin/reference-configuration-imports', ReferenceConfigurationImportManager::class)
-                ->name('reference-configuration-imports.index');
+                ->name('reference-configuration-imports.index')->middleware('permission:imports.reference.view');
         });
 
         if ($this->app->runningInConsole()) {

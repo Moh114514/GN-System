@@ -41,7 +41,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     /** @return array<string, mixed> */
     public function preview(CarbonImmutable $quarterStart): array
     {
-        $this->assertReadAccess();
+        $this->access->current()->authorize('bd_commissions.preview');
         $period = $this->period($quarterStart);
 
         return $period?->status === 'confirmed'
@@ -58,7 +58,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         int $actorId,
         ?string $ipAddress,
     ): BdCommissionRule {
-        $this->assertAdmin();
+        $this->access->current()->authorize('config.bd_commission_rules.manage');
         if ($baseType !== 'order_amount_krw' || strtoupper($currency) !== 'KRW') {
             throw new DomainException(__('settlements.bd_commission.errors.rule_basis_unsupported'));
         }
@@ -98,7 +98,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     /** @return Collection<int, BdCommissionRule> */
     public function rules(): Collection
     {
-        $this->assertAdmin();
+        $this->access->current()->authorize('config.bd_commission_rules.manage');
 
         return BdCommissionRule::query()->orderByDesc('effective_from')->orderByDesc('id')->get();
     }
@@ -106,14 +106,15 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     /** @return list<array{id: int, name: string}> */
     public function eligibleBdUsers(): array
     {
-        $this->assertAdmin();
+        $this->access->current()->authorize('config.bd_commission_rules.manage');
 
         return $this->users->eligibleUsers();
     }
 
     public function generate(CarbonImmutable $quarterStart, int $actorId, ?string $ipAddress): BdQuarterlyCommission
     {
-        $this->assertAdmin();
+        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $this->access->current()->authorize('bd_commissions.generate');
 
         return DB::transaction(function () use ($quarterStart, $actorId, $ipAddress): BdQuarterlyCommission {
             $period = $this->period($quarterStart, true);
@@ -166,7 +167,8 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
 
     public function review(int $periodId, int $actorId, ?string $ipAddress): void
     {
-        $this->assertAdmin();
+        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $this->access->current()->authorize('bd_commissions.approve');
         $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
         if ($period->status !== 'generated') {
             throw new DomainException(__('settlements.bd_commission.errors.review_status_invalid'));
@@ -177,7 +179,8 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
 
     public function confirm(int $periodId, int $actorId, ?string $ipAddress): void
     {
-        $this->assertAdmin();
+        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $this->access->current()->authorize('bd_commissions.confirm');
         $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
         if ($period->status !== 'reviewed') {
             throw new DomainException(__('settlements.bd_commission.errors.confirm_status_invalid'));
@@ -194,7 +197,8 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         int $actorId,
         ?string $ipAddress,
     ): BdCommissionAdjustment {
-        $this->assertAdmin();
+        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $this->access->current()->authorize('bd_commissions.adjust');
         $reason = trim($reason);
         if ($amountKrw === 0) {
             throw new DomainException(__('settlements.bd_commission.errors.adjustment_nonzero'));
@@ -236,21 +240,31 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     {
         $this->assertReadAccess();
         $context = $this->access->current();
+        $organizationRead = $context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read');
+        $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
 
         $periods = BdQuarterlyCommission::query()
-            ->when(! $context->hasOrganizationWideReadAccess(), function ($query) use ($context): void {
-                $query->where(function ($scope) use ($context): void {
-                    $scope->whereHas('items', fn ($items) => $items->where('bd_user_id', $context->userId))
-                        ->orWhereHas('adjustments', fn ($adjustments) => $adjustments->where('bd_user_id', $context->userId));
+            ->when(! $organizationRead, function ($query) use ($groupIds): void {
+                $query->whereHas('items', function ($items) use ($groupIds): void {
+                    $items->where(function ($scope) use ($groupIds): void {
+                        if ($groupIds === []) {
+                            $scope->whereRaw('1 = 0');
+
+                            return;
+                        }
+                        foreach ($groupIds as $groupId) {
+                            $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
+                        }
+                    });
                 });
             })
             ->withCount(['items', 'adjustments'])
             ->orderByDesc('quarter_start')
             ->get();
 
-        if (! $context->hasOrganizationWideReadAccess() && $context->userId !== null) {
-            $periods->each(function (BdQuarterlyCommission $period) use ($context): void {
-                $this->scopePeriodTotals($period, $context->userId);
+        if (! $organizationRead) {
+            $periods->each(function (BdQuarterlyCommission $period) use ($groupIds): void {
+                $this->scopePeriodGroupTotals($period, $groupIds);
             });
         }
 
@@ -266,21 +280,44 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
      */
     public function visibleDetail(int $periodId, ?int $bdUserId = null): array
     {
-        $this->assertExportOrReadAccess($bdUserId !== null);
+        $this->assertReadAccess();
         $period = BdQuarterlyCommission::query()->with(['items', 'adjustments'])->findOrFail($periodId);
         $context = $this->access->current();
+        $organizationRead = $context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read');
+        $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
         $targetBdUserId = $bdUserId;
-        if (! $context->hasOrganizationWideReadAccess()) {
-            if ($targetBdUserId !== null && $targetBdUserId !== $context->userId) {
-                abort(403);
+        if (! $organizationRead) {
+            abort_unless($groupIds !== [], 403);
+            $items = $period->items->filter(fn (BdQuarterlyCommissionItem $item): bool => in_array(
+                (int) data_get($item->attribution_snapshot, 'business_group.business_group_id', 0),
+                $groupIds,
+                true,
+            ))->values();
+            if ($targetBdUserId !== null) {
+                $items = $items->where('bd_user_id', $targetBdUserId)->values();
             }
-            $targetBdUserId = $context->userId;
+            $groupOrderIds = $items->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->unique()->values()->all();
+            $adjustments = $period->adjustments->filter(fn (BdCommissionAdjustment $adjustment): bool => $adjustment->bd_user_id !== null
+                && $adjustment->source_order_id !== null
+                && in_array((int) $adjustment->source_order_id, $groupOrderIds, true))
+                ->when($targetBdUserId !== null, fn (Collection $rows): Collection => $rows->where('bd_user_id', $targetBdUserId))
+                ->values();
+            $period->setRelation('items', $items);
+            $period->setRelation('adjustments', $adjustments);
+            abort_if($items->isEmpty() && $adjustments->isEmpty(), 403);
+            if ($targetBdUserId === null) {
+                $this->scopePeriodGroupTotals($period, $groupIds);
+            }
         }
         if ($targetBdUserId !== null) {
             $period->setRelation('items', $period->items->where('bd_user_id', $targetBdUserId)->values());
             $period->setRelation('adjustments', $period->adjustments->where('bd_user_id', $targetBdUserId)->values());
             abort_if($period->items->isEmpty() && $period->adjustments->isEmpty(), 403);
-            $this->scopePeriodTotals($period, $targetBdUserId);
+            if ($organizationRead) {
+                $this->scopePeriodTotals($period, $targetBdUserId);
+            } else {
+                $this->scopeLoadedPeriodTotals($period);
+            }
         }
         $names = collect($this->users->eligibleUsers())->keyBy('id');
         $agentIds = $period->items
@@ -320,6 +357,14 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
                 'reason' => (string) $adjustment->reason,
             ])->all(),
         ];
+    }
+
+    /** @return array<string, mixed> */
+    public function exportDetail(int $periodId, int $bdUserId): array
+    {
+        $this->access->current()->authorize('bd_commissions.export');
+
+        return $this->visibleDetail($periodId, $bdUserId);
     }
 
     public function onOrderCorrected(
@@ -598,13 +643,48 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         if ($period === null) {
             return 0;
         }
-        $query = $period->adjustments();
         $context = $this->access->current();
-        if (! $context->hasOrganizationWideReadAccess() && $context->userId !== null) {
-            $query->where('bd_user_id', $context->userId);
+        if ($context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read')) {
+            return (int) $period->adjustments()->sum('amount_krw');
         }
+        $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
+        if ($groupIds === []) {
+            return 0;
+        }
+        $orderIds = $period->items()->where(function ($scope) use ($groupIds): void {
+            foreach ($groupIds as $groupId) {
+                $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
+            }
+        })->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->all();
 
-        return (int) $query->sum('amount_krw');
+        return (int) $period->adjustments()->whereIn('source_order_id', $orderIds)->sum('amount_krw');
+    }
+
+    /** @param list<int> $groupIds */
+    private function scopePeriodGroupTotals(BdQuarterlyCommission $period, array $groupIds): void
+    {
+        $items = $period->items()->where(function ($scope) use ($groupIds): void {
+            if ($groupIds === []) {
+                $scope->whereRaw('1 = 0');
+
+                return;
+            }
+            foreach ($groupIds as $groupId) {
+                $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
+            }
+        });
+        $itemRows = (clone $items)->get();
+        $orderIds = $itemRows->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->unique()->values()->all();
+        $adjustments = $period->adjustments()->whereIn('source_order_id', $orderIds);
+        $period->setRelation('items', $itemRows);
+        $period->setRelation('adjustments', $adjustments->get());
+        $period->forceFill([
+            'items_count' => $itemRows->count(),
+            'adjustments_count' => (clone $adjustments)->count(),
+            'total_basis_krw' => (int) $itemRows->sum('basis_krw'),
+            'total_adjustment_krw' => (int) (clone $adjustments)->sum('amount_krw'),
+            'total_commission_krw' => (int) $itemRows->sum('commission_krw') + (int) (clone $adjustments)->sum('amount_krw'),
+        ]);
     }
 
     private function scopePeriodTotals(BdQuarterlyCommission $period, int $userId): void
@@ -619,6 +699,19 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             'total_basis_krw' => (int) ($items->basis ?? 0),
             'total_adjustment_krw' => $adjustment,
             'total_commission_krw' => (int) ($items->commission ?? 0) + $adjustment,
+        ]);
+    }
+
+    private function scopeLoadedPeriodTotals(BdQuarterlyCommission $period): void
+    {
+        $items = $period->items;
+        $adjustments = $period->adjustments;
+        $period->forceFill([
+            'items_count' => $items->count(),
+            'adjustments_count' => $adjustments->count(),
+            'total_basis_krw' => (int) $items->sum('basis_krw'),
+            'total_adjustment_krw' => (int) $adjustments->sum('amount_krw'),
+            'total_commission_krw' => (int) $items->sum('commission_krw') + (int) $adjustments->sum('amount_krw'),
         ]);
     }
 
@@ -638,23 +731,6 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     private function assertReadAccess(): void
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isBdManager(), 403);
-    }
-
-    private function assertExportOrReadAccess(bool $export): void
-    {
-        if ($export) {
-            $context = $this->access->current();
-            abort_unless($context->hasOrganizationWideReadAccess() || $context->isBdManager(), 403);
-
-            return;
-        }
-
-        $this->assertReadAccess();
-    }
-
-    private function assertAdmin(): void
-    {
-        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $context->authorize('bd_commissions.view');
     }
 }

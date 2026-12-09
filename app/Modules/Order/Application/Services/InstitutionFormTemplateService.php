@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Infrastructure\Models\InstitutionFormTemplate;
@@ -27,6 +28,7 @@ final readonly class InstitutionFormTemplateService
             throw new RuntimeException(__('orders.errors.institution_unavailable'));
         }
         $customer = $this->customers->customerForOrder($customerId);
+        app(AccessContextResolver::class)->current()->authorizeResource('institutions.returns.template.download', $customer['owner_id'], $customer['source_agent_id']);
         $template = InstitutionFormTemplate::query()->firstOrCreate(
             [
                 'institution_id' => $institutionId,

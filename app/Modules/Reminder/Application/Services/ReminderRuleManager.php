@@ -3,6 +3,7 @@
 namespace App\Modules\Reminder\Application\Services;
 
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Reminder\Infrastructure\Models\ReminderEvent;
 use App\Modules\Reminder\Infrastructure\Models\ReminderRule;
@@ -37,6 +38,7 @@ final readonly class ReminderRuleManager
         int $priority,
         int $actorId,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.reminder_rules.manage');
         $this->validateRule($triggerType, $triggerConfig, $scopeType, $priority);
         $rule = $id === null ? new ReminderRule(['is_active' => true, 'is_system' => false]) : ReminderRule::query()->findOrFail($id);
         $before = $rule->exists ? $rule->getAttributes() : null;
@@ -64,6 +66,7 @@ final readonly class ReminderRuleManager
 
     public function toggleRule(int $id, int $actorId): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.reminder_rules.manage');
         $rule = ReminderRule::query()->findOrFail($id);
         $before = $rule->is_active;
         $rule->update(['is_active' => ! $before]);
@@ -87,6 +90,7 @@ final readonly class ReminderRuleManager
         array $triggerConfig,
         ?int $ownerId,
     ): void {
+        app(AccessContextResolver::class)->current()->authorize('config.reminder_templates.manage');
         if (! in_array($triggerType, self::TRIGGER_TYPES, true)) {
             throw new DomainException(__('reminders.errors.invalid_template_trigger'));
         }
@@ -108,6 +112,7 @@ final readonly class ReminderRuleManager
 
     public function toggleTemplate(int $id): void
     {
+        app(AccessContextResolver::class)->current()->authorize('config.reminder_templates.manage');
         $template = ReminderTemplate::query()->findOrFail($id);
         $template->update(['is_active' => ! $template->is_active]);
     }

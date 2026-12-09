@@ -20,10 +20,10 @@ class UserManagement extends Component
 
     public string $email = '';
 
-    public string $inviteRole = 'customer_service';
+    public string $inviteRole = 'employee';
 
     /** @var array<int, string> */
-    public array $roleSelections = [];
+    public array $systemIdentitySelections = [];
 
     public string $businessGroupCode = '';
 
@@ -93,9 +93,9 @@ class UserManagement extends Component
 
     public function invite(ConfigurationUserCoordinator $users): void
     {
-        $allowedRoles = Auth::user()?->isOperationsDirector()
-            ? 'bd_manager,customer_service,direct_customer_manager,operations_director'
-            : 'super_admin,bd_manager,customer_service,direct_customer_manager,operations_director';
+        $allowedRoles = Auth::user()?->isSuperAdmin()
+            ? 'employee,super_admin,operations_director'
+            : 'employee,operations_director';
         $this->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255', 'unique:users,email'],
@@ -103,7 +103,7 @@ class UserManagement extends Component
         ]);
         $result = $users->inviteWithRole($this->name, $this->email, $this->inviteRole, (int) Auth::id(), request()->ip());
         $this->reset('name', 'email', 'inviteRole');
-        $this->inviteRole = 'customer_service';
+        $this->inviteRole = 'employee';
         Flux::toast(
             variant: $result['invitation_status'] === 'sent' ? 'success' : 'danger',
             text: $result['invitation_status'] === 'sent'
@@ -138,22 +138,17 @@ class UserManagement extends Component
         });
     }
 
-    public function toggleRole(int $id, bool $makeSuperAdmin, ConfigurationUserCoordinator $users): void
+    public function saveSystemIdentity(int $id, ConfigurationUserCoordinator $users): void
     {
-        $this->run(fn () => $users->changeRole($id, $makeSuperAdmin, (int) Auth::id(), request()->ip()), __('config.user_management.toast.role_updated'));
-    }
-
-    public function saveRole(int $id, ConfigurationUserCoordinator $users): void
-    {
-        $role = (string) ($this->roleSelections[$id] ?? '');
-        $allowedRoles = Auth::user()?->isOperationsDirector()
-            ? 'bd_manager,customer_service,direct_customer_manager,operations_director'
-            : 'super_admin,bd_manager,customer_service,direct_customer_manager,operations_director';
+        $systemRole = (string) ($this->systemIdentitySelections[$id] ?? 'employee');
+        $allowedRoles = Auth::user()?->isSuperAdmin()
+            ? 'employee,super_admin,operations_director'
+            : 'employee,operations_director';
         $this->validate([
-            "roleSelections.{$id}" => ['required', 'string', 'in:'.$allowedRoles],
+            "systemIdentitySelections.{$id}" => ['required', 'string', 'in:'.$allowedRoles],
         ]);
         $this->run(
-            fn () => $users->setRole($id, $role, (int) Auth::id(), request()->ip()),
+            fn () => $users->setSystemIdentity($id, $systemRole === 'employee' ? null : $systemRole, (int) Auth::id(), request()->ip()),
             __('config.user_management.toast.role_updated'),
         );
     }
@@ -422,25 +417,28 @@ class UserManagement extends Component
 
     public function render(ConfigurationUserCoordinator $users): View
     {
-        $records = $users->users();
+        abort_unless(auth()->user()->hasPermission('config.users.view') || auth()->user()->hasPermission('config.business_groups.view'), 403);
+        $canViewUsers = auth()->user()->hasPermission('config.users.view');
+        $canViewGroups = auth()->user()->hasPermission('config.business_groups.view');
+        $records = $canViewUsers ? $users->users() : [];
         foreach ($records as $record) {
             $id = (int) $record['id'];
-            $this->roleSelections[$id] ??= (string) $record['role'];
+            $this->systemIdentitySelections[$id] ??= (string) ($record['system_role'] ?? 'employee');
             $this->dingtalkMentionTypes[$id] ??= (string) ($record['dingtalk_mention_type'] ?? '');
             $this->dingtalkMentionValues[$id] ??= (string) ($record['dingtalk_mention_value'] ?? '');
         }
 
         return view('livewire.configuration.user-management', [
             'users' => $records,
-            'businessGroups' => $users->businessGroups(),
-            'businessGroupSummaries' => $users->businessGroupSummaries(),
-            'businessGroupDetails' => $this->selectedBusinessGroupId === null ? null : $users->businessGroupDetails($this->selectedBusinessGroupId),
-            'memberships' => $users->memberships(),
-            'unassignedUsers' => $users->unassignedUsers(),
-            'memberCandidates' => $users->memberCandidates(),
-            'agents' => $users->agents(),
-            'agentAssignments' => $users->agentAssignments(),
-            'unassignedAgents' => $users->unassignedAgents(),
+            'businessGroups' => $canViewGroups ? $users->businessGroups() : [],
+            'businessGroupSummaries' => $canViewGroups ? $users->businessGroupSummaries() : [],
+            'businessGroupDetails' => ! $canViewGroups || $this->selectedBusinessGroupId === null ? null : $users->businessGroupDetails($this->selectedBusinessGroupId),
+            'memberships' => $canViewGroups ? $users->memberships() : [],
+            'unassignedUsers' => $canViewGroups ? $users->unassignedUsers() : [],
+            'memberCandidates' => $canViewGroups ? $users->memberCandidates() : [],
+            'agents' => $canViewGroups ? $users->agents() : [],
+            'agentAssignments' => $canViewGroups ? $users->agentAssignments() : [],
+            'unassignedAgents' => $canViewGroups ? $users->unassignedAgents() : [],
         ])
             ->title(__('config.user_management.title'));
     }

@@ -21,6 +21,8 @@ interface UserManagementGateway
 
     public function setRole(int $userId, string $role, int $actorId, ?string $ipAddress): void;
 
+    public function setSystemIdentity(int $userId, ?string $systemRole, int $actorId, ?string $ipAddress): void;
+
     public function setActive(int $userId, bool $active, int $actorId, ?string $ipAddress): void;
 
     public function setDingTalkMention(int $userId, ?string $dingtalkMentionType, ?string $dingtalkMentionValue, int $actorId, ?string $ipAddress): void;

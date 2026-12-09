@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Application\Services;
 
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
+use App\Modules\Order\Application\Contracts\ReportOrderReader;
 use App\Modules\Settlement\Application\Contracts\OrderFinancialReader;
 use App\Modules\Settlement\Infrastructure\Models\DirectOrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
@@ -22,6 +23,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
 
     public function forOrder(int $orderId, int $customerId, ?int $currentOrderAmountKrw = null): array
     {
+        abort_unless(app(ReportOrderReader::class)->visibleOrderIds([$orderId]) !== [], 404);
         $commission = OrderCommission::query()->where('order_id', $orderId)->first();
         $directCommission = DirectOrderCommission::query()->where('order_id', $orderId)->where('status', 'active')->first();
         $corrections = SettlementAdjustment::query()
@@ -31,15 +33,11 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
             ->get();
         $correction = $corrections->last();
         $context = $this->access->current();
-        if ($commission !== null) {
-            abort_unless($context->canViewAgent((int) $commission->agent_id), 404);
-        }
         if ($directCommission !== null) {
             $this->customers->customerForOrder($customerId);
         }
-        $directCommissionVisible = $directCommission === null
-            || $context->hasOrganizationWideReadAccess()
-            || (int) $directCommission->owner_id === $context->userId;
+        $directCommissionVisible = $directCommission !== null
+            && $context->canAccess('direct.commissions.view', ownerId: (int) $directCommission->owner_id);
         $item = DB::table('settlement_items')
             ->join('settlements', 'settlements.id', '=', 'settlement_items.settlement_id')
             ->where('settlement_items.order_commission_id', $commission === null ? 0 : $commission->id)
@@ -63,7 +61,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
         $effectiveOrderAmount = (int) data_get($effectiveAfter, 'amount_krw', data_get($commission?->rule_snapshot, 'order_amount_krw', 0));
 
         return [
-            'commission_visible' => $directCommissionVisible,
+            'commission_visible' => $commission !== null || $directCommissionVisible,
             'commission' => $commission !== null ? [
                 'id' => (int) $commission->id,
                 'rate_bps' => $effectiveRate,

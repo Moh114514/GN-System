@@ -5,12 +5,12 @@
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('customers.list.description') }}</p>
         </div>
         <div class="flex shrink-0 gap-2 sm:justify-end">
-            @if (auth()->user()->is_super_admin)
+            @if ($canManageCustomerStatuses)
                 <flux:button :href="route('customer-statuses.index')" variant="ghost" size="sm" wire:navigate>{{ __('customers.list.status_configuration') }}</flux:button>
             @endif
-            @unless (auth()->user()->isDirectCustomerManager() || auth()->user()->isOperationsDirector())
+            @if ($canCreateCustomer)
                 <flux:button :href="route('customers.create')" variant="primary" size="sm" icon="plus" wire:navigate>{{ __('customers.list.create') }}</flux:button>
-            @endunless
+            @endif
         </div>
     </section>
 
@@ -22,7 +22,7 @@
             $selectedAgent = collect($options['agents'])->firstWhere('id', (int) $agentId);
             $selectedBdManager = collect($options['bd_managers'] ?? [])->firstWhere('id', (int) $bdManagerId);
             $selectedInstitution = collect($options['institutions'])->firstWhere('id', (int) $institutionId);
-            $selectedOwner = collect($ownerCandidates)->firstWhere('id', (int) $ownerId);
+            $selectedOwner = collect($ownerFilterOptions)->firstWhere('id', (int) $ownerId);
             $hasFilters = $search !== '' || $statusId !== '' || $agentId !== '' || $bdManagerId !== '' || $institutionId !== '' || $ownerId !== '' || $ownerState !== '' || $transferStatus !== '' || $createdFrom !== '' || $createdTo !== '' || $perPage !== 20;
         @endphp
 
@@ -111,7 +111,7 @@
                 </flux:button>
                 <flux:menu class="max-h-72 overflow-y-auto">
                     <flux:menu.item wire:click="$set('ownerId', '')">{{ __('customers.list.all_owners') }}</flux:menu.item>
-                    @foreach ($ownerCandidates as $owner)
+                    @foreach ($ownerFilterOptions as $owner)
                         <flux:menu.item wire:click="$set('ownerId', '{{ $owner['id'] }}')">{{ $owner['name'] }}</flux:menu.item>
                     @endforeach
                 </flux:menu>
@@ -167,7 +167,7 @@
                 </div>
             @endif
 
-            @if (auth()->user()->is_super_admin || auth()->user()->isBdManager())
+            @if ($canBulkTransfer)
                 <div class="rounded-xl border border-teal-100 bg-teal-50/60 p-4 dark:border-teal-900 dark:bg-teal-950/20">
                     <div class="flex flex-wrap items-center gap-3">
                         <span class="font-medium">{{ __('customers.list.bulk_transfer') }}</span>
@@ -191,7 +191,7 @@
             <table class="crm-table">
                 <thead>
                     <tr>
-                        @if (auth()->user()->is_super_admin || auth()->user()->isBdManager())
+                        @if ($canBulkTransfer)
                             <th><span class="sr-only">{{ __('customers.list.columns.customer') }}</span></th>
                         @endif
                         <th>{{ __('customers.list.columns.customer') }}</th>
@@ -207,7 +207,7 @@
                 <tbody>
                     @forelse ($customers as $customer)
                         <tr wire:key="customer-{{ $customer['id'] }}">
-                            @if (auth()->user()->is_super_admin || auth()->user()->isBdManager())
+                            @if ($canBulkTransfer)
                                 <td><flux:checkbox wire:model.live="selectedCustomerIds" value="{{ $customer['id'] }}" /></td>
                             @endif
                             <td>
@@ -225,7 +225,7 @@
                             <td>{{ $customer['created_at'] }}</td>
                         </tr>
                     @empty
-                        <tr><td colspan="{{ auth()->user()->is_super_admin || auth()->user()->isBdManager() ? 9 : 8 }}" class="py-10 text-center text-zinc-500">{{ __('customers.list.empty') }}</td></tr>
+                        <tr><td colspan="{{ $canBulkTransfer ? 9 : 8 }}" class="py-10 text-center text-zinc-500">{{ __('customers.list.empty') }}</td></tr>
                     @endforelse
                 </tbody>
             </table>

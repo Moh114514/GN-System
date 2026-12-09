@@ -53,6 +53,11 @@ final readonly class ConfigurationUserCoordinator
         $this->users->setRole($userId, $role, $actorId, $ipAddress);
     }
 
+    public function setSystemIdentity(int $userId, ?string $systemRole, int $actorId, ?string $ipAddress): void
+    {
+        $this->users->setSystemIdentity($userId, $systemRole, $actorId, $ipAddress);
+    }
+
     public function setActive(int $userId, bool $active, int $actorId, ?string $ipAddress): void
     {
         $this->users->setActive($userId, $active, $actorId, $ipAddress);
@@ -78,12 +83,12 @@ final readonly class ConfigurationUserCoordinator
         return array_map(function (array $group) use ($memberships, $assignments): array {
             $groupMembers = $memberships->where('business_group_id', $group['id']);
             $groupAgents = $assignments->where('business_group_id', $group['id']);
-            $currentBd = $groupMembers->first(fn (array $membership): bool => $membership['member_role'] === 'bd_manager' && $membership['is_current']);
+            $currentBd = $groupMembers->first(fn (array $membership): bool => in_array('bd_manager', $membership['roles'] ?? [], true) && $membership['is_current']);
 
             return [
                 ...$group,
                 'current_bd_name' => $currentBd['user_name'] ?? null,
-                'customer_service_count' => $groupMembers->where('member_role', 'customer_service')->where('is_current', true)->count(),
+                'customer_service_count' => $groupMembers->filter(fn ($membership) => in_array('customer_service', $membership['roles'] ?? [], true))->where('is_current', true)->count(),
                 'agent_count' => $groupAgents->where('is_current', true)->count(),
             ];
         }, $this->businessGroups->businessGroups());

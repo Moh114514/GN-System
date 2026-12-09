@@ -20,8 +20,8 @@ class AuditServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        Route::middleware(['web', 'auth', 'verified', 'super-admin', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/admin/audit-logs', AuditLogIndex::class)->name('audit-logs.index');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/admin/audit-logs', AuditLogIndex::class)->name('audit-logs.index')->middleware('permission:audit.view');
         });
     }
 }

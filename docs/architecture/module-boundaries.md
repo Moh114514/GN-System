@@ -8,6 +8,20 @@
  > [ADR-0007](../adr/0007-phase-five-settlement-reminder-processing.md)、
  > [ADR-0010](../adr/0010-formal-order-facts-and-bd-commission-history.md)
 
+## 按模块细分权限与系统执行边界（Proposed，2026-11-14）
+
+本节对应正在本机工作区实施的权限改造；在 ADR-0012 被接受、全模块接入和完整门禁完成前，不改变已发布环境的当前态结论。
+
+- Auth 独占权限目录、业务角色模板、角色权限、用户个人 grant/deny、权限委托、`AccessContext` 及其指纹。权限目录由代码维护，后台只能配置已有并且有服务端执行入口的权限键。
+- `super_admin`、`operations_director` 等系统身份与普通业务角色分离并互斥；普通员工多角色按权限键合并，个人 deny 优先。授权来源与数据范围必须随每个权限键计算，不能以一个全局角色等级替代资源所有者规则。
+- Auth 通过 Application Contracts/Data 提供权限判断、上下文、角色/覆盖/委托管理和用户/业务组引用。Customer、Order、Agent、Settlement、Reminder、Report、Config、DataImport 和 Audit 仍拥有各自资源、SQL 范围、事务和文件；它们不得直接读取 Auth Model 或权限表。
+- 授权边界覆盖路由、Livewire 初次加载和动作、Application 查询/写入、候选项、统计、搜索、上传/下载/解密、导出以及队列任务。菜单和隐藏按钮只能改善体验，不能代替服务端检查；无权数据不应通过名称、数量、文件名或通知正文泄露。
+- `AccessContextResolver::current()` 在无认证用户时拒绝普通业务访问。系统任务必须使用明确、受限的 console/调度入口；Web 请求不能传入空 actor 获取系统权限。队列按发起人重新解析上下文并核对当前权限指纹，资源标识清单在下载时再次验证。
+- 业务组成员父表仍由 Auth 所有，岗位历史位于 `business_group_membership_roles`；复合外键、有效期包含关系、同组单 BD 和同成员岗位不重叠由数据库约束与事务共同保证。Agent 仍独占代理商归属，其他模块只消费其 Contract。
+- 旧 `users.role` 和 `is_super_admin` 仅作迁移兼容数据，不再是普通业务授权的长期来源。新权限表产生业务数据后不提供回到单角色模型的直接迁移回滚；恢复只能使用经过验证的备份或发布向前修复版本。
+
+截至 2026-11-14，这些迁移尚未应用到本地 `gn_system` 开发库，UAT/Production 未操作；当前仍在进行模块接入和定向测试，不能据此声称全部模块已统一使用新权限边界。完成后应同步更新本文件顶部日期、对应 Accepted ADR 和发布验收记录。
+
 ## 当前模块
 
 `app/Modules/` 下包含 Auth、Customer、Agent、Order、Settlement、Reminder、

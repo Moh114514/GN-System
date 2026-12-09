@@ -2,6 +2,8 @@
 
 namespace App\Modules\Config\Application\Jobs;
 
+use App\Models\User;
+use App\Modules\Config\Application\Services\NotificationVisibility;
 use App\Modules\Config\Infrastructure\Models\NotificationDelivery;
 use App\Modules\Reminder\Application\Contracts\StaffNotificationSender;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -34,9 +36,21 @@ class SendDingTalkNotification implements ShouldQueue
             $storedRecipients = $delivery->recipients ?? [];
             $recipients = [];
             foreach ($storedRecipients as $recipient) {
-                $recipients[] = is_string($recipient)
-                    ? ['type' => 'user_id', 'value' => $recipient]
-                    : $recipient;
+                if (! is_array($recipient) || ! isset($recipient['user_id'])) {
+                    continue;
+                }
+                $user = User::query()->find((int) $recipient['user_id']);
+                if ($user === null || ! app(NotificationVisibility::class)->allows((int) $user->id, (string) $delivery->event_key, $delivery->link)) {
+                    continue;
+                }
+                if ($user->dingtalk_mention_type !== null && $user->dingtalk_mention_value !== null) {
+                    $recipients[] = ['type' => $user->dingtalk_mention_type, 'value' => $user->dingtalk_mention_value];
+                }
+            }
+            if ($recipients === []) {
+                $delivery->update(['status' => 'failed', 'last_error' => 'Notification authorization expired.']);
+
+                return;
             }
             $sender->send(
                 (string) $delivery->title,

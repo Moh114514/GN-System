@@ -9,6 +9,7 @@
 
     <div class="space-y-6">
         <section class="grid gap-6 xl:grid-cols-2">
+            @if ($state['can_manage_types'])
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('config.agent.type_heading') }}</h3>
                 <form wire:submit="saveType" class="mt-4 grid gap-3 sm:grid-cols-2">
@@ -27,7 +28,9 @@
                     @endforeach</tbody>
                 </table></div>
             </div>
+            @endif
 
+            @if ($state['can_manage_policies'])
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('config.agent.policy_heading') }}</h3>
                 <form wire:submit="savePolicy" class="mt-4 flex items-end gap-3">
@@ -42,8 +45,10 @@
                     @empty<tr><td colspan="3" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.systems') }}</td></tr>@endforelse</tbody>
                 </table></div>
             </div>
+            @endif
         </section>
 
+        @if ($state['can_manage_grades'])
         <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
             <div class="flex flex-wrap items-end justify-between gap-3">
                 <h3 class="font-semibold">{{ __('config.agent.grade_heading') }}</h3>
@@ -68,8 +73,10 @@
                 @empty<tr><td colspan="5" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.grades') }}</td></tr>@endforelse</tbody>
             </table></div>
         </section>
+        @endif
 
         <section class="grid gap-6 xl:grid-cols-2">
+            @if ($state['can_manage_rates'])
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <h3 class="font-semibold">{{ __('config.agent.rate_heading') }}</h3>
@@ -97,7 +104,9 @@
                     @empty<tr><td colspan="3" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.rates') }}</td></tr>@endforelse
                 </tbody></table></div>
             </div>
+            @endif
 
+            @if ($state['can_manage_special_rates'])
             <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <h3 class="font-semibold">{{ __('config.agent.override_heading') }}</h3>
@@ -126,6 +135,7 @@
                     @empty<tr><td colspan="3" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.overrides') }}</td></tr>@endforelse
                 </tbody></table></div>
             </div>
+            @endif
         </section>
     </div>
 </div>

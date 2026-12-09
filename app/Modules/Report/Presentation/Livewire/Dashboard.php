@@ -7,6 +7,7 @@ use App\Modules\Report\Application\Services\DashboardExportGenerator;
 use App\Modules\Report\Application\Services\DashboardRangeFactory;
 use App\Modules\Report\Application\Services\DashboardService;
 use App\Modules\Report\Application\Services\DashboardSnapshotPresenter;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Contracts\View\View;
@@ -80,9 +81,11 @@ class Dashboard extends Component
         $this->redirectRoute('reports.exports.download', ['export' => $export]);
     }
 
-    public function render(): View
+    public function render(ReportPermissionAccess $access): View
     {
-        return view('livewire.reports.dashboard')->title(__('dashboard.title'));
+        return view('livewire.reports.dashboard', [
+            'accessContext' => $access,
+        ])->title(__('dashboard.title'));
     }
 
     private function loadSnapshot(

@@ -7,7 +7,11 @@ use App\Modules\Agent\Application\Contracts\AgentBusinessGroupAssignmentGateway;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
+use App\Modules\Auth\Application\Data\SystemOperation;
+use App\Modules\Auth\Infrastructure\Models\BusinessRole;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Config\Infrastructure\Models\NotificationRecipientConfig;
 use App\Modules\Customer\Infrastructure\Models\Customer;
@@ -36,6 +40,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -84,6 +89,7 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'project_intention' => '皮肤管理',
         ]);
+        Auth::login($this->user);
     }
 
     protected function tearDown(): void
@@ -94,12 +100,31 @@ class PhaseFiveReminderTest extends TestCase
 
     private function useDirectCustomer(): void
     {
+        $roleIds = BusinessRole::query()->whereIn('key', ['customer_service', 'direct_customer_manager'])->pluck('id')->map(fn ($id): int => (int) $id)->all();
+        app(PermissionManagementGateway::class)->assignRoles($this->user->id, $roleIds, 'Direct-customer reminder fixture', $this->admin->id);
         $this->customer->update([
             'source_type' => 'direct',
             'source_agent_id' => null,
             'direct_channel_id' => DirectCustomerChannel::query()->firstOrFail()->id,
         ]);
         $this->customer->refresh();
+    }
+
+    private function materializeAsSystem(?CarbonImmutable $at = null): int
+    {
+        $actor = Auth::user();
+        Auth::logout();
+
+        try {
+            return app(AccessContextResolver::class)->asSystem(
+                SystemOperation::ReminderMaterialization,
+                fn (): int => app(ReminderScheduler::class)->materialize($at),
+            );
+        } finally {
+            if ($actor instanceof User) {
+                Auth::login($actor);
+            }
+        }
     }
 
     private function createDirectCustomer(string $code = 'REMIND-DIRECT-0001'): Customer
@@ -308,9 +333,8 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'status' => 'scheduled',
         ]);
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseHas('reminders', ['title' => '到院前一天联系客户', 'due_at' => '2026-08-03 18:00:00', 'assigned_to' => $this->user->id]);
         $this->assertDatabaseHas('reminders', ['title' => '今日客服联系客户并确认到店', 'due_at' => '2026-08-04 09:00:00', 'assigned_to' => $this->user->id]);
         $this->assertDatabaseHas('reminders', ['notes' => '预计到院时间：2026-08-04 10:00']);
@@ -329,9 +353,8 @@ class PhaseFiveReminderTest extends TestCase
         ]);
         CarbonImmutable::setTestNow('2026-08-01 20:00:00');
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseCount('reminders', 2);
         $this->assertDatabaseHas('reminders', [
             'appointment_id' => Appointment::query()->firstOrFail()->id,
@@ -353,9 +376,8 @@ class PhaseFiveReminderTest extends TestCase
             ]);
         }
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(4, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(4, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertSame(4, Reminder::query()->where('reminder_type', 'appointment')->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $this->customer->id)->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $directCustomer->id)->count());
@@ -379,7 +401,7 @@ class PhaseFiveReminderTest extends TestCase
             ]);
         }
 
-        $this->assertSame(2, app(ReminderScheduler::class)->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
         $this->assertSame(0, Reminder::query()->where('customer_id', $this->customer->id)->where('reminder_type', 'post_treatment')->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $directCustomer->id)->where('reminder_type', 'post_treatment')->count());
     }
@@ -408,7 +430,7 @@ class PhaseFiveReminderTest extends TestCase
             );
         }
 
-        app(ReminderScheduler::class)->materialize();
+        $this->materializeAsSystem();
 
         $this->assertSame(0, Reminder::query()->where('customer_id', $this->customer->id)->where('source_type', 'rule')->count());
         $this->assertGreaterThan(0, Reminder::query()->where('customer_id', $directCustomer->id)->where('source_type', 'rule')->count());
@@ -459,8 +481,7 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'status' => 'scheduled',
         ]);
-        $scheduler = app(ReminderScheduler::class);
-        $scheduler->materialize();
+        $this->materializeAsSystem();
         $old = Reminder::query()->where('appointment_id', $appointment->id)->firstOrFail();
 
         app(CustomerAppointmentScheduleWorkspace::class)->reschedule(
@@ -568,8 +589,7 @@ class PhaseFiveReminderTest extends TestCase
             $this->admin->id,
         );
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
         $this->assertSame(2, Reminder::query()->where('reminder_type', 'holiday_date')->count());
         $this->assertDatabaseHas('reminders', [
             'reminder_type' => 'holiday_date',
@@ -580,9 +600,9 @@ class PhaseFiveReminderTest extends TestCase
         $this->assertDatabaseHas('reminders', ['due_at' => '2026-08-03 10:00:00', 'assigned_to' => $this->user->id]);
 
         CarbonImmutable::setTestNow('2026-08-02 09:30:00');
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         CarbonImmutable::setTestNow('2026-08-03 11:00:00');
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertSame(2, Reminder::query()->where('reminder_type', 'holiday_date')->count());
     }
 
@@ -604,7 +624,7 @@ class PhaseFiveReminderTest extends TestCase
         $rule = ReminderRule::query()->where('name', '停用节日规则')->firstOrFail();
         $manager->toggleRule($rule->id, $this->admin->id);
 
-        $this->assertSame(0, app(ReminderScheduler::class)->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseMissing('reminders', ['rule_id' => $rule->id]);
 
         $this->expectException(\DomainException::class);
@@ -639,8 +659,7 @@ class PhaseFiveReminderTest extends TestCase
             $this->admin->id,
         );
         $rule = ReminderRule::query()->where('name', '可调整节日规则')->firstOrFail();
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(1, $scheduler->materialize());
+        $this->assertSame(1, $this->materializeAsSystem());
         $reminder = Reminder::query()->where('rule_id', $rule->id)->firstOrFail();
         $historical = $reminder->replicate();
         $historical->fill([
@@ -667,7 +686,7 @@ class PhaseFiveReminderTest extends TestCase
         $this->assertSame('2026-08-06 10:00', $reminder->due_at->format('Y-m-d H:i'));
         $this->assertSame('completed', $historical->refresh()->status);
         $this->assertSame('2026-08-04 09:00', $historical->due_at->format('Y-m-d H:i'));
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseHas('reminder_events', ['reminder_id' => $reminder->id, 'event' => 'rescheduled']);
     }
 
@@ -744,7 +763,8 @@ class PhaseFiveReminderTest extends TestCase
             'event_key' => 'reminder:'.$reminder->id,
         ]);
         Http::assertSent(fn ($request): bool => str_contains($request->url(), 'timestamp=') && str_contains($request->url(), 'sign='));
-        Http::assertSent(fn ($request): bool => str_contains((string) $request->data()['markdown']['text'], '고객:')
+        Http::assertSent(fn ($request): bool => str_contains((string) $request->data()['markdown']['text'], trans('permissions.notification_external', [], 'ko_KR'))
+            && ! str_contains((string) $request->data()['markdown']['text'], $this->customer->name)
             && str_contains((string) $request->data()['markdown']['text'], '@dt-owner-1')
             && $request->data()['at'] === ['atUserIds' => ['dt-owner-1'], 'isAtAll' => false]);
     }
@@ -1219,7 +1239,7 @@ class PhaseFiveReminderTest extends TestCase
             2,
             $this->admin->id,
         );
-        app(ReminderScheduler::class)->materialize();
+        $this->materializeAsSystem();
         $reminder = Reminder::query()->where('title', '生日关怀')->firstOrFail();
         $this->assertSame('2026-08-02 09:00', $reminder->due_at->format('Y-m-d H:i'));
 

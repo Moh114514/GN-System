@@ -2,6 +2,7 @@
 
 namespace App\Modules\Customer\Presentation\Livewire;
 
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Application\Services\DirectCustomerChannelManager;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
@@ -61,6 +62,8 @@ class DirectCustomerChannelConfiguration extends Component
 
     public function render(): View
     {
+        app(CustomerPermissionAccess::class)->authorize('config.direct_channels.manage');
+
         return view('livewire.customers.direct-customer-channel-configuration');
     }
 }

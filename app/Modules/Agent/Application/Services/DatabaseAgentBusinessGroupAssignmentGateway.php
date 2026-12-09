@@ -7,7 +7,9 @@ use App\Modules\Agent\Application\Contracts\AgentBusinessGroupAssignmentGateway;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupReferenceReader;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Database\QueryException;
@@ -24,7 +26,10 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
     /** @return array<int, array{id: int, code: string, name: string, status: string}> */
     public function agents(): array
     {
+        $groupIds = app(PermissionChecker::class)->managedGroupIds();
+
         return Agent::query()
+            ->when($groupIds !== null, fn ($q) => $q->whereIn('id', AgentBusinessGroupAssignment::query()->whereIn('business_group_id', $groupIds)->select('agent_id')))
             ->orderByDesc('cooperation_status')
             ->orderBy('name')
             ->get(['id', 'code', 'name', 'cooperation_status'])
@@ -44,6 +49,7 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
         $date = $this->clock->now();
 
         return AgentBusinessGroupAssignment::query()
+            ->whereIn('business_group_id', array_keys($groups->all()))
             ->with('agent')
             ->orderByDesc('effective_from')
             ->orderBy('id')
@@ -70,7 +76,10 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
     {
         $date = $this->parseDate($onDate ?? $this->clock->now()->toDateString())->toDateString();
 
+        $groupIds = app(PermissionChecker::class)->managedGroupIds();
+
         return Agent::query()
+            ->when($groupIds !== null, fn ($q) => $q->whereIn('id', AgentBusinessGroupAssignment::query()->whereIn('business_group_id', $groupIds)->select('agent_id')))
             ->where('cooperation_status', 'active')
             ->whereNotExists(function ($query) use ($date): void {
                 $query->selectRaw('1')
@@ -100,6 +109,7 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
         int $actorId,
         ?string $ipAddress,
     ): void {
+        app(PermissionChecker::class)->authorizeManagement('config.business_groups.agents.assign', $actorId, $businessGroupId);
         $from = $this->parseDate($effectiveFrom);
         $until = $effectiveUntil === null || trim($effectiveUntil) === '' ? null : $this->parseDate($effectiveUntil);
         $reason = trim($reason);
@@ -136,6 +146,7 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
                     'assigned_by' => $actorId,
                     'reason' => $reason,
                 ]);
+                app(AccessContextResolver::class)->recordScopeChange([$businessGroupId]);
                 $this->audit->record(
                     description: __('agents.audit.business_group_assignment_created'),
                     properties: [
@@ -172,10 +183,12 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
 
         DB::transaction(function () use ($assignmentId, $until, $reason, $actorId, $ipAddress): void {
             $assignment = AgentBusinessGroupAssignment::query()->lockForUpdate()->findOrFail($assignmentId);
+            app(PermissionChecker::class)->authorizeManagement('config.business_groups.agents.end', $actorId, (int) $assignment->business_group_id);
             if ($until->lt($assignment->effective_from)) {
                 throw new DomainException(__('agents.validation.business_group_date_order_invalid'));
             }
             $assignment->update(['effective_until' => $until->toDateString()]);
+            app(AccessContextResolver::class)->recordScopeChange([(int) $assignment->business_group_id]);
             $this->audit->record(
                 description: __('agents.audit.business_group_assignment_ended'),
                 properties: ['assignment_id' => $assignment->id, 'effective_until' => $until->toDateString(), 'reason' => $reason],

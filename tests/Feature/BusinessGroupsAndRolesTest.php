@@ -12,6 +12,7 @@ use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
 use App\Modules\Auth\Application\Contracts\BusinessGroupMembershipReader;
 use App\Modules\Auth\Application\Contracts\InternalUserReferenceReader;
+use App\Modules\Auth\Application\Contracts\UserManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
 use App\Modules\Config\Application\Services\ConfigurationUserCoordinator;
@@ -20,6 +21,7 @@ use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class BusinessGroupsAndRolesTest extends TestCase
@@ -37,9 +39,33 @@ class BusinessGroupsAndRolesTest extends TestCase
         $this->assertFalse($customerService->fresh()->canManageConfiguration());
     }
 
+    public function test_system_identity_changes_are_separate_and_preserve_the_director_management_exception(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $employee = User::factory()->create(['role' => UserRole::CustomerService]);
+        $users = app(UserManagementGateway::class);
+
+        $users->setSystemIdentity($employee->id, 'operations_director', $admin->id, null);
+
+        $this->assertSame('operations_director', $employee->fresh()->system_role);
+        $this->assertDatabaseMissing('user_business_roles', ['user_id' => $employee->id]);
+
+        $director = User::factory()->create(['role' => UserRole::OperationsDirector]);
+        try {
+            $users->setSystemIdentity($director->id, null, $director->id, null);
+            $this->fail('A non-super administrator must not modify their own system identity.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+
+        $users->setSystemIdentity($director->id, null, $employee->id, null);
+        $this->assertNull($director->fresh()->system_role);
+    }
+
     public function test_business_group_memberships_enforce_one_bd_per_group_and_one_group_per_user(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $firstBd = User::factory()->create(['role' => UserRole::BdManager]);
         $secondBd = User::factory()->create(['role' => UserRole::BdManager]);
         $group = app(BusinessGroupManagementGateway::class)->create('NORTH', '北区业务组', $admin->id, null);
@@ -78,6 +104,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_membership_role_is_derived_and_pending_invitation_can_be_preconfigured(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $pending = User::factory()->create([
             'name' => '待接受客服',
             'role' => UserRole::CustomerService,
@@ -91,8 +118,8 @@ class BusinessGroupsAndRolesTest extends TestCase
         $this->assertDatabaseHas('business_group_memberships', [
             'business_group_id' => $group['id'],
             'user_id' => $pending->id,
-            'member_role' => UserRole::CustomerService->value,
         ]);
+        $this->assertDatabaseHas('business_group_membership_roles', ['business_group_id' => $group['id'], 'role_key' => 'customer_service']);
         $this->assertEmpty(array_filter(
             app(InternalUserReferenceReader::class)->eligibleUsers(),
             static fn (array $user): bool => (int) $user['id'] === (int) $pending->id,
@@ -119,6 +146,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_membership_form_hides_redundant_user_role_control_and_shows_pending_configuration_candidate(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $pending = User::factory()->create([
             'name' => '待接受 BD',
             'role' => UserRole::BdManager,
@@ -139,6 +167,7 @@ class BusinessGroupsAndRolesTest extends TestCase
             'app.time_travel_enabled' => true,
         ]);
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $user = User::factory()->create(['name' => '当前组内客服']);
         $group = app(BusinessGroupManagementGateway::class)->create('NORTH', '北区业务组', $admin->id, null);
         app(BusinessGroupManagementGateway::class)->assignMember(
@@ -191,6 +220,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_configuration_can_end_open_membership_and_agent_assignment(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $user = User::factory()->create();
         $group = app(BusinessGroupManagementGateway::class)->create('NORTH', '北区业务组', $admin->id, null);
         app(BusinessGroupManagementGateway::class)->assignMember($group['id'], $user->id, '2026-08-01', null, '初始配置', $admin->id, null);
@@ -234,6 +264,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_agent_business_group_assignment_rejects_overlapping_periods_and_reports_unmapped_agents(): void
     {
         $admin = User::factory()->superAdmin()->create();
+        $this->actingAs($admin);
         $type = AgentTypeCode::query()->create(['code' => 'UAT', 'name' => 'UAT代理', 'is_system' => false, 'is_active' => true]);
         $agent = Agent::query()->create([
             'agent_type_code_id' => $type->id,
@@ -255,6 +286,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_business_group_can_be_renamed_viewed_and_have_bd_replaced_without_moving_other_members(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $oldBd = User::factory()->create(['name' => '原BD', 'role' => UserRole::BdManager]);
         $newBd = User::factory()->create(['name' => '新BD', 'role' => UserRole::BdManager]);
         $customerService = User::factory()->create(['name' => '组内客服', 'role' => UserRole::CustomerService]);
@@ -269,9 +301,10 @@ class BusinessGroupsAndRolesTest extends TestCase
 
         $this->assertDatabaseHas('business_groups', ['id' => $group['id'], 'code' => 'NORTH', 'name' => '北区重点业务组']);
         $this->assertDatabaseHas('business_group_memberships', ['business_group_id' => $group['id'], 'user_id' => $oldBd->id, 'effective_until' => '2026-08-31']);
-        $this->assertDatabaseHas('business_group_memberships', ['business_group_id' => $group['id'], 'user_id' => $newBd->id, 'effective_from' => '2026-09-01', 'member_role' => 'bd_manager']);
+        $this->assertDatabaseHas('business_group_memberships', ['business_group_id' => $group['id'], 'user_id' => $newBd->id, 'effective_from' => '2026-09-01']);
         $this->assertDatabaseHas('business_group_memberships', ['business_group_id' => $group['id'], 'user_id' => $customerService->id, 'effective_until' => null]);
 
+        $this->assertDatabaseHas('business_group_membership_roles', ['business_group_id' => $group['id'], 'role_key' => 'bd_manager', 'effective_from' => '2026-09-01']);
         $details = app(ConfigurationUserCoordinator::class)->businessGroupDetails($group['id']);
         $this->assertSame('北区重点业务组', $details['group']['name']);
         $this->assertCount(3, $details['memberships']);
@@ -288,6 +321,7 @@ class BusinessGroupsAndRolesTest extends TestCase
     public function test_business_group_deactivation_requires_agents_to_be_handled_and_preserves_history(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $group = app(BusinessGroupManagementGateway::class)->create('CLOSE', '待停用业务组', $admin->id, null);
         $customerService = User::factory()->create(['role' => UserRole::CustomerService]);
         app(BusinessGroupManagementGateway::class)->assignMember($group['id'], $customerService->id, '2026-08-01', null, '初始客服', $admin->id, null);

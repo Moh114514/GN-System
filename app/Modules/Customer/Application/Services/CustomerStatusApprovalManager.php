@@ -93,11 +93,8 @@ final readonly class CustomerStatusApprovalManager
             $customer = $this->lockedCustomer((int) $request->customer_id);
             $context = $this->access->forUser($actor);
             $this->assertVisible($customer, $context);
-            abort_unless(
-                ($context->isCustomerService() || $context->isDirectCustomerManager())
-                && (int) $request->requested_by === (int) $actor->id,
-                403,
-            );
+            app(CustomerAccessScope::class)->authorize($customer, 'customer_status.rollback.withdraw', $context);
+            abort_unless((int) $request->requested_by === (int) $actor->id, 403);
             $this->assertPending($request->status);
             $request->update(['status' => 'withdrawn', 'reviewed_by' => $actor->id, 'reviewed_at' => $this->clock->now()]);
             $this->audit->record(
@@ -212,17 +209,14 @@ final readonly class CustomerStatusApprovalManager
     private function assertOwnerCanRequest(Customer $customer, User $actor, AccessContext $context): void
     {
         $this->assertVisible($customer, $context);
-        abort_unless(
-            ($context->isCustomerService() || $context->isDirectCustomerManager())
-            && (int) $customer->owner_id === (int) $actor->id,
-            403,
-        );
+        app(CustomerAccessScope::class)->authorize($customer, 'customer_status.rollback.request', $context);
+        abort_unless((int) $customer->owner_id === (int) $actor->id, 403);
     }
 
     private function assertReviewer(Customer $customer, AccessContext $context): void
     {
         $this->assertVisible($customer, $context);
-        abort_unless($context->isSuperAdmin() || $context->isBdManager(), 403);
+        app(CustomerAccessScope::class)->authorize($customer, 'customer_status.rollback.review', $context);
     }
 
     private function assertPending(string $status): void

@@ -10,6 +10,8 @@ use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
 use App\Modules\Auth\Application\Contracts\BusinessGroupMembershipReader;
 use App\Modules\Auth\Application\Contracts\BusinessGroupReferenceReader;
 use App\Modules\Auth\Application\Contracts\InternalUserReferenceReader;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Application\Contracts\ReportUserReader;
 use App\Modules\Auth\Application\Contracts\UserManagementGateway;
 use App\Modules\Auth\Application\Services\DatabaseAccessContextResolver;
@@ -17,6 +19,8 @@ use App\Modules\Auth\Application\Services\DatabaseBusinessGroupBdAttributionRead
 use App\Modules\Auth\Application\Services\DatabaseBusinessGroupManagementGateway;
 use App\Modules\Auth\Application\Services\DatabaseBusinessGroupMembershipReader;
 use App\Modules\Auth\Application\Services\DatabaseInternalUserReferenceReader;
+use App\Modules\Auth\Application\Services\DatabasePermissionChecker;
+use App\Modules\Auth\Application\Services\DatabasePermissionManagementGateway;
 use App\Modules\Auth\Application\Services\DatabaseReportUserReader;
 use App\Modules\Auth\Application\Services\DatabaseUserManagementGateway;
 use App\Modules\Auth\Application\Services\UserImpersonationService;
@@ -25,15 +29,24 @@ use App\Modules\Auth\Console\DisableAdminCommand;
 use App\Modules\Auth\Console\EnableAdminCommand;
 use App\Modules\Auth\Console\ListAdminsCommand;
 use App\Modules\Auth\Console\ResetAdminPasswordCommand;
+use App\Modules\Auth\Http\Middleware\EnsureConfigurationAccess;
+use App\Modules\Auth\Http\Middleware\EnsurePermission;
+use App\Modules\Auth\Http\Middleware\EnsureSuperAdmin;
+use App\Modules\Auth\Http\Middleware\RequireTwoFactorForSuperAdmin;
+use App\Modules\Auth\Presentation\Livewire\RolePermissions;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 class AuthServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(PermissionManagementGateway::class, DatabasePermissionManagementGateway::class);
+        $this->app->bind(PermissionChecker::class, DatabasePermissionChecker::class);
         $this->app->bind(InternalUserReferenceReader::class, DatabaseInternalUserReferenceReader::class);
         $this->app->bind(BusinessGroupManagementGateway::class, DatabaseBusinessGroupManagementGateway::class);
         $this->app->bind(BusinessGroupBdAttributionReader::class, DatabaseBusinessGroupBdAttributionReader::class);
@@ -46,6 +59,14 @@ class AuthServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Livewire::addPersistentMiddleware([
+            EnsurePermission::class,
+            EnsureConfigurationAccess::class,
+            EnsureSuperAdmin::class,
+            RequireTwoFactorForSuperAdmin::class,
+        ]);
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa', 'permission:auth.roles.view,auth.roles.manage,auth.roles.assign,auth.permissions.assign,auth.scopes.assign,auth.changes.view'])
+            ->get('/admin/configuration/roles', RolePermissions::class)->name('configuration.roles');
         Event::listen(Login::class, function (Login $event): void {
             if ($event->user instanceof User && request()->hasSession()) {
                 app(UserImpersonationService::class)->clear();

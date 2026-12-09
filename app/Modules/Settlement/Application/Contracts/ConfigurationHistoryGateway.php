@@ -12,5 +12,5 @@ interface ConfigurationHistoryGateway
     /** @return array<string, array{changed: bool, target_count: int, current_count: int, target: array<int, array<string, mixed>>, current: array<int, array<string, mixed>>}> */
     public function diff(int $snapshotId): array;
 
-    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress): void;
+    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress, string $reason = ''): void;
 }

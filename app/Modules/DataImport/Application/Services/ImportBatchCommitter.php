@@ -5,6 +5,7 @@ namespace App\Modules\DataImport\Application\Services;
 use App\Modules\Agent\Application\Contracts\AgentImportGateway;
 use App\Modules\Agent\Application\Data\AgentImportData;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\CatalogImportGateway;
 use App\Modules\Customer\Application\Contracts\CustomerImportGateway;
 use App\Modules\Customer\Application\Data\CustomerImportData;
@@ -89,6 +90,7 @@ final readonly class ImportBatchCommitter
 
     public function commit(ImportBatch $batch): void
     {
+        app(AccessContextResolver::class)->forUserId($batch->created_by)->authorize('imports.historical.commit');
         try {
             if (($batch->kind ?? 'historical') !== 'historical' || $batch->status !== ImportBatchStatus::Validated) {
                 throw new RuntimeException('只有零错误、零待处理项的已验证批次可以正式导入。');

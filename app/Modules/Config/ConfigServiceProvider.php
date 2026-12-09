@@ -42,15 +42,15 @@ class ConfigServiceProvider extends ServiceProvider
         Route::middleware(['web', 'auth', 'verified', 'configuration.access', 'super-admin.2fa'])->group(function (): void {
             Route::get('/admin/configuration', ConfigurationCenter::class)->name('configuration.index');
             Route::get('/admin/configuration/catalog', CatalogConfiguration::class)
-                ->name('configuration.catalog');
+                ->name('configuration.catalog')->middleware('permission:config.institutions.manage,config.dictionaries.manage,config.parameters.manage');
             Route::get('/admin/configuration/users-and-notifications', UserAndNotificationSettings::class)
-                ->name('configuration.users-and-notifications');
+                ->name('configuration.users-and-notifications')->middleware('permission:config.users.view,config.notification_recipients.manage,config.business_groups.view');
             Route::get('/admin/configuration/users', fn () => redirect()->route('configuration.users-and-notifications', ['tab' => 'users']))
-                ->name('configuration.users');
+                ->name('configuration.users')->middleware('permission:config.users.view');
             Route::get('/admin/configuration/notifications', fn () => redirect()->route('configuration.users-and-notifications', ['tab' => 'notifications']))
-                ->name('configuration.notifications');
+                ->name('configuration.notifications')->middleware('permission:config.notification_recipients.manage');
             Route::get('/admin/configuration/history', ConfigurationHistory::class)
-                ->name('configuration.history');
+                ->name('configuration.history')->middleware('permission:config.customer.history.view,config.agent.history.view,config.settlement.history.view');
         });
 
         Route::middleware(['web', 'auth', 'verified', 'super-admin', 'super-admin.2fa'])->group(function (): void {

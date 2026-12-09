@@ -10,12 +10,7 @@ final class EnsureAgentReadAccess
 {
     public function handle(Request $request, Closure $next): Response
     {
-        abort_unless(
-            $request->user()?->isSuperAdmin()
-                || $request->user()?->isOperationsDirector()
-                || $request->user()?->isBdManager(),
-            403,
-        );
+        abort_unless($request->user()?->hasPermission('offline.agents.view'), 403);
 
         return $next($request);
     }

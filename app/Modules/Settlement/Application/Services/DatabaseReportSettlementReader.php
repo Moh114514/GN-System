@@ -17,6 +17,10 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
 
     public function directCommissionDashboard(int $ownerId, CarbonImmutable $from, CarbonImmutable $to): array
     {
+        $context = $this->access->current();
+        if (! $context->allows('direct.commissions.view') || (! $context->isSuperAdmin() && ! $context->hasScope('direct.commissions.view', 'organization_read') && ($context->userId !== $ownerId || ! $context->hasScope('direct.commissions.view', 'own')))) {
+            return ['commission_amount' => 0, 'order_count' => 0];
+        }
         $commissions = DirectOrderCommission::query()
             ->where('owner_id', $ownerId)
             ->where('status', 'active')
@@ -34,8 +38,9 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
         $commissions = $orderIds === []
             ? collect()
             : OrderCommission::query()->whereIn('order_id', $orderIds)->get();
-        if (! $this->access->current()->hasOrganizationWideReadAccess()) {
-            $commissions = $commissions->whereIn('agent_id', $this->access->current()->agentIds)->values();
+        $context = $this->access->current();
+        if (! $context->isSuperAdmin() && ! $context->hasScope('settlements.view', 'organization_read')) {
+            $commissions = $commissions->whereIn('agent_id', ($context->hasScope('settlements.view', 'group') ? $context->agentIds : []))->values();
         }
         $monthly = [];
         foreach ($commissions as $commission) {
@@ -53,14 +58,14 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
                 $query->where('settlement.confirmed_at', '<=', $asOf)
                     ->orWhere('settlement.settled_on', '<=', $asOf->toDateString());
             })
-            ->when(! $this->access->current()->hasOrganizationWideReadAccess(), fn ($query) => $query->whereIn('settlement.agent_id', $this->access->current()->agentIds))
+            ->when(! ($context->isSuperAdmin() || $context->hasScope('settlements.view', 'organization_read')), fn ($query) => $query->whereIn('settlement.agent_id', ($context->hasScope('settlements.view', 'group') ? $context->agentIds : [])))
             ->pluck('item.order_commission_id');
 
         return [
             'promotion_fee' => (int) $commissions->sum('amount_krw'),
             'pending_settlement' => (int) OrderCommission::query()
                 ->where('created_at', '<=', $asOf)
-                ->when(! $this->access->current()->hasOrganizationWideReadAccess(), fn ($query) => $query->whereIn('agent_id', $this->access->current()->agentIds))
+                ->when(! ($context->isSuperAdmin() || $context->hasScope('settlements.view', 'organization_read')), fn ($query) => $query->whereIn('agent_id', ($context->hasScope('settlements.view', 'group') ? $context->agentIds : [])))
                 ->whereNotIn('id', $settledCommissionIds)
                 ->sum('amount_krw'),
             'agent_ranking' => $commissions->groupBy('agent_id')
@@ -88,6 +93,7 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
      */
     private function progress(CarbonImmutable $asOf): array
     {
+        $context = $this->access->current();
         $run = SettlementRun::query()
             ->whereDate('period_end', '<=', $asOf->toDateString())
             ->latest('period_end')
@@ -105,7 +111,7 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
         }
 
         $settlements = Settlement::query()->where('settlement_run_id', $run->id)
-            ->when(! $this->access->current()->hasOrganizationWideReadAccess(), fn ($query) => $query->whereIn('agent_id', $this->access->current()->agentIds))
+            ->when(! ($context->isSuperAdmin() || $context->hasScope('settlements.view', 'organization_read')), fn ($query) => $query->whereIn('agent_id', ($context->hasScope('settlements.view', 'group') ? $context->agentIds : [])))
             ->get();
         $settledAmount = (int) $settlements
             ->whereIn('status', ['settled', 'paid'])

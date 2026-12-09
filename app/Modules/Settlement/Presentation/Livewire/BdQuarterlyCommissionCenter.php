@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Presentation\Livewire;
 
 use App\Models\User;
 use App\Modules\Settlement\Application\Services\BdQuarterlyCommissionService;
+use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Contracts\View\View;
@@ -116,13 +117,18 @@ class BdQuarterlyCommissionCenter extends Component
         });
     }
 
-    public function render(BdQuarterlyCommissionService $service): View
+    public function render(BdQuarterlyCommissionService $service, SettlementPermissionAccess $access): View
     {
+        $canFilterBd = $access->isSuperAdmin()
+            || $access->hasScope('bd_commissions.view', 'group')
+            || $access->hasScope('bd_commissions.view', 'organization_read');
+        $canManageRules = $access->allows('config.bd_commission_rules.manage');
+        $canPreview = $access->allows('bd_commissions.preview');
         $periods = $service->visiblePeriods();
         $fullDetail = $this->selectedPeriodId === null ? null : $service->visibleDetail($this->selectedPeriodId);
         $detail = $fullDetail;
         $selectedBdUserId = $this->selectedBdUserId === '' ? null : (int) $this->selectedBdUserId;
-        if ($fullDetail !== null && $selectedBdUserId !== null && auth()->user()?->is_super_admin) {
+        if ($fullDetail !== null && $selectedBdUserId !== null && $canFilterBd) {
             $detail = $service->visibleDetail($this->selectedPeriodId, $selectedBdUserId);
         }
         $availableBdUsers = $fullDetail === null ? [] : collect($fullDetail['items'])
@@ -165,12 +171,17 @@ class BdQuarterlyCommissionCenter extends Component
         return view('livewire.settlements.bd-quarterly-commission-center', [
             'periods' => $periods,
             'detail' => $detail,
-            'rules' => auth()->user()?->isSuperAdmin() ? $service->rules() : collect(),
-            'users' => auth()->user()?->isSuperAdmin() ? $service->eligibleBdUsers() : [],
+            'rules' => $canManageRules ? $service->rules() : collect(),
+            'users' => $canManageRules ? $service->eligibleBdUsers() : [],
             'availableBdUsers' => $availableBdUsers,
             'monthOptions' => $monthOptions,
             'visibleItems' => $visibleItems,
             'monthlyPerformance' => $monthlyPerformance,
+            'canFilterBd' => $canFilterBd,
+            'canManageRules' => $canManageRules,
+            'canManageQuarter' => $access->isSuperAdmin(),
+            'canPreview' => $canPreview,
+            'canExportBdCommissions' => $access->allows('bd_commissions.export'),
         ])->title(__('settlements.bd_commission.title'));
     }
 

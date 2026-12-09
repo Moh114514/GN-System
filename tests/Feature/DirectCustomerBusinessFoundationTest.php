@@ -82,12 +82,17 @@ class DirectCustomerBusinessFoundationTest extends TestCase
     public function test_customer_service_and_bd_contexts_use_their_respective_source_rules(): void
     {
         $customerService = User::factory()->create(['role' => UserRole::CustomerService]);
-        $customerContext = new AccessContext($customerService->id, UserRole::CustomerService->value, [], [], [], false);
+        $customerContext = new AccessContext($customerService->id, 'employee', [], [], [], false, '', [
+            'offline.customers.view' => [['scopes' => ['own'], 'source' => 'role:customer_service']],
+        ], ['customer_service']);
         $this->assertTrue($customerContext->canViewCustomer('agent', 1, $customerService->id));
-        $this->assertTrue($customerContext->canViewCustomer('direct', null, $customerService->id));
+        $this->assertFalse($customerContext->canViewCustomer('direct', null, $customerService->id));
         $this->assertFalse($customerContext->canViewCustomer('agent', 1, $customerService->id + 1));
 
-        $bdContext = new AccessContext(10, UserRole::BdManager->value, [1], [7], [10], false);
+        $bdContext = new AccessContext(10, 'employee', [1], [7], [10], false, '', [
+            'offline.customers.view' => [['scopes' => ['group'], 'source' => 'role:bd_manager']],
+            'offline.orders.view' => [['scopes' => ['group'], 'source' => 'role:bd_manager']],
+        ], ['bd_manager']);
         $this->assertTrue($bdContext->canViewCustomer('agent', 7, 99));
         $this->assertFalse($bdContext->canViewCustomer('direct', null, 10));
         $this->assertFalse($bdContext->canViewOrder('direct', null, 10));

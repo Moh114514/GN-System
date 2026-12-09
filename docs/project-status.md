@@ -1,5 +1,14 @@
 # GN-System 项目状态
 
+## 2026-11-19 按模块权限改造本机实现完成（未发布）
+
+- 本机实现已覆盖权限目录、多业务角色和角色模板、个人 grant/deny、逐权限数据范围、有限委托、业务组多岗位历史，以及客户、订单、代理商、报表、月结、提醒、配置、导入、审计、文件和异步任务入口。权限目录仍由代码维护，未知权限默认拒绝；无登录普通上下文拒绝访问，自动任务使用受限系统入口。
+- 本机完整门禁通过：`docker compose exec app composer ci:check`，660 项测试 / 5,715 条断言；包含文档检查（51 Markdown / 12 ADR）、Pint（687 个文件）、PHPStan（573 个路径）和模块边界测试。`docker compose exec vite npm run build` 成功，转换 597 个模块。
+- 迁移 `2026_11_13_000100_add_scoped_business_permissions.php` 和
+  `2026_11_13_000200_add_business_group_membership_roles.php` 尚未应用到开发数据库 `gn_system`；本轮自动化测试使用项目安全入口连接独立测试数据库。UAT 与 Production 未操作、未迁移、未部署，也未进行环境验收。
+- 发布前仍须在隔离环境演练用户/角色/覆盖/岗位迁移，核对直客负责人、当前及未来岗位和 BD 唯一性，备份数据库及私有文件，并按不可变 RC 流程验收队列、调度、导出下载、撤权和通知。
+- 新权限数据产生后不得直接回到旧单值 `users.role` 授权模型；迁移拒绝回滚是设计约束。恢复采用已验证备份并明确恢复点，或发布向前修复版本。设计边界见 [ADR-0012](adr/0012-scoped-rbac-and-system-execution.md)。
+
 ## 2026-10-31 v0.8.0-rc.3 已构建，UAT 部署待管理员认证
 
 - PR #67、#69 已合入 `develop`，PR #68 已合入 `main`。annotated `v0.8.0-rc.3` 指向

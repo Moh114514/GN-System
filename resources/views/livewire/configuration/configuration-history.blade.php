@@ -1,4 +1,5 @@
 <div>
+    <flux:textarea wire:model="reason" :label="__('permissions.reason')" />
     <x-page-back :href="route('configuration.index')" :label="__('config.back_to_configuration')" class="mb-4" />
     <section class="crm-section-header">
         <div>

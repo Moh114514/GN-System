@@ -11,6 +11,16 @@ use Illuminate\Database\Eloquent\Builder;
 
 final class DatabaseReportReminderReader implements ReportReminderReader
 {
+    public function canReceiveNotification(int $reminderId, int $userId): bool
+    {
+        $context = $this->access->forUserId($userId);
+        if (! $context->allows('reminders.view')) {
+            return false;
+        }
+
+        return $this->access->using($context, fn (): bool => $this->scopedReminders()->whereIn('customer_id', $this->customerIds())->whereKey($reminderId)->exists());
+    }
+
     public function __construct(private readonly AccessContextResolver $access) {}
 
     public function dashboard(CarbonImmutable $from, CarbonImmutable $to): array
@@ -104,24 +114,22 @@ final class DatabaseReportReminderReader implements ReportReminderReader
     {
         $query = Reminder::query();
         $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return $query;
+        if (! $context->allows('reminders.view')) {
+            return $query->whereRaw('1 = 0');
         }
-        if ($context->isCustomerService() || $context->isDirectCustomerManager()) {
-            $query->whereIn('customer_id', $this->customerIds());
-
-            return $query;
-        }
-        if ($context->isBdManager()) {
-            $ids = $this->customerIds();
-            $ids === [] ? $query->whereRaw('1 = 0') : $query->whereIn('customer_id', $ids);
-
+        if ($context->isSuperAdmin() || $context->hasScope('reminders.view', 'organization_read')) {
             return $query;
         }
 
-        $query->whereRaw('1 = 0');
-
-        return $query;
+        return $query->where(function ($scope) use ($context): void {
+            $scope->whereRaw('1 = 0');
+            if ($context->hasScope('reminders.view', 'own') && $context->userId !== null) {
+                $scope->orWhere('assigned_to', $context->userId)->orWhere('created_by', $context->userId);
+            }
+            if ($context->hasScope('reminders.view', 'group')) {
+                $scope->orWhereIn('customer_id', $this->customerIds());
+            }
+        });
     }
 
     /** @return list<int> */

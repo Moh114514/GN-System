@@ -5,6 +5,7 @@ namespace App\Modules\Order\Application\Services;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
@@ -106,9 +107,7 @@ final readonly class CustomerOrderRegistrationWorkspace
     {
         $customer = $this->customers->customerForOrder($customerId);
         $context = $this->access->current();
-        if ($context->isCustomerService() && (int) ($customer['owner_id'] ?? 0) !== (int) ($context->userId ?? 0)) {
-            abort(403);
-        }
+        $context->authorizeResource(AccessContext::businessPrefix((string) $customer['source_type']).'.orders.create', $customer['owner_id'], $customer['source_agent_id']);
         $visit = $this->appointments->currentAppointmentForRegistration($customerId);
         $canRegister = ($customer['current_status_key'] ?? null) === 'arrived'
             && ($visit['status'] ?? null) === 'arrived'
@@ -126,9 +125,7 @@ final readonly class CustomerOrderRegistrationWorkspace
     {
         $customer = $this->customers->customerForOrder($customerId);
         $context = $this->access->current();
-        if ($context->isCustomerService() && (int) ($customer['owner_id'] ?? 0) !== (int) ($context->userId ?? 0)) {
-            abort(403);
-        }
+        $context->authorizeResource(AccessContext::businessPrefix((string) $customer['source_type']).'.orders.draft.manage', $customer['owner_id'], $customer['source_agent_id']);
     }
 
     public function assertActiveInstitution(int $institutionId): void

@@ -579,6 +579,17 @@ class AccessScopeTest extends TestCase
         $this->assertSame([], app(ReminderWorkspace::class)->assigneeCandidates());
     }
 
+    public function test_customer_creation_can_resolve_only_agents_in_the_current_business_scope(): void
+    {
+        $this->actingAs($this->owner);
+
+        $agents = app(AgentReferenceReader::class)->activeAgents();
+
+        $this->assertArrayHasKey($this->groupACustomer->source_agent_id, $agents);
+        $this->assertArrayNotHasKey($this->groupBCustomer->source_agent_id, $agents);
+        $this->assertFalse(app(AccessContextResolver::class)->current()->allows('offline.agents.view'));
+    }
+
     public function test_permission_effective_dates_follow_business_clock(): void
     {
         $membership = BusinessGroupMembership::query()->where('user_id', $this->owner->id)->firstOrFail();

@@ -17,7 +17,7 @@ final readonly class OrderEvidenceFileController
     public function download(int $evidence): Response
     {
         $file = OrderEvidenceFile::query()->with('order')->findOrFail($evidence);
-        $this->access->authorizeCustomerDownload((int) $file->order->customer_id);
+        $this->access->authorizeCustomerDownload((int) $file->order->customer_id, ((string) $file->order->source_type === 'direct' ? 'direct' : 'offline').'.order_evidence.download');
         $contents = $this->storage->decrypt((string) $file->encrypted_path);
 
         return response($contents, 200, [

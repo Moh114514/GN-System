@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditLogReader;
 use App\Modules\Audit\Application\Data\AuditLogEntryData;
 use App\Modules\Audit\Application\Data\AuditLogFilterData;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -14,6 +15,16 @@ use Spatie\Activitylog\Models\Activity;
 
 final class DatabaseAuditLogReader implements AuditLogReader
 {
+    public function permissionChanges(int $page = 1): array
+    {
+        app(PermissionChecker::class)->authorize('auth.changes.view');
+
+        return Activity::query()->where('log_name', 'permissions')->orderByDesc('id')->forPage(max(1, $page), 50)->get()
+            ->map(fn (Activity $row): array => ['created_at' => $row->created_at?->format('Y-m-d H:i:s'),
+                'causer_id' => $row->causer_id, 'event' => $row->event,
+                'properties' => json_encode($row->properties->all(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)])->all();
+    }
+
     public function __construct(private readonly AuditMessageCatalog $messages) {}
 
     /** @var array<int, string> */
@@ -38,6 +49,8 @@ final class DatabaseAuditLogReader implements AuditLogReader
 
     public function paginate(AuditLogFilterData $filters, int $perPage): LengthAwarePaginator
     {
+        app(PermissionChecker::class)->authorize('audit.view');
+
         return Activity::query()
             ->with(['causer' => fn ($query) => $query->select('id', 'name')])
             ->when($filters->occurredOn !== null, function (Builder $query) use ($filters): void {
@@ -63,6 +76,8 @@ final class DatabaseAuditLogReader implements AuditLogReader
 
     public function filterOptions(): array
     {
+        app(PermissionChecker::class)->authorize('audit.view');
+
         return [
             'users' => User::query()->orderBy('name')->get(['id', 'name'])->map(fn (User $user): array => [
                 'id' => $user->id,

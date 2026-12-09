@@ -2,11 +2,13 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -19,6 +21,39 @@ final readonly class SettlementGenerator
 
     /** Generate the settlement represented by one run member. */
     public function generate(string $memberId, ?int $legacyAgentId = null): void
+    {
+        app(PermissionChecker::class)->authorize('settlements.generate');
+        $member = $this->resolveMember($memberId, $legacyAgentId, false);
+        $run = $member->run()->firstOrFail();
+        app(SettlementTaskAuthorization::class)->execute($run, fn () => $this->generateAuthorized($memberId, $legacyAgentId));
+    }
+
+    /** @param array<string, mixed>|null $authorization */
+    public function generateQueued(string $memberId, ?int $legacyAgentId, ?array $authorization): void
+    {
+        if ($authorization === null) {
+            throw new AuthorizationException('Legacy queue delivery has no authorization provenance.');
+        }
+        $member = $this->resolveMember($memberId, $legacyAgentId, false);
+        $run = $member->run()->firstOrFail();
+        app(SettlementTaskAuthorization::class)->execute($run, fn () => $this->generateAuthorized($memberId, $legacyAgentId), $authorization);
+    }
+
+    public function regenerate(int $settlementId): void
+    {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.generation.regenerate');
+        DB::transaction(function () use ($settlementId): void {
+            $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
+            if (! in_array($settlement->status, ['pending_review', 'rejected'], true)
+                || ! in_array($settlement->generation_status, ['pending', 'unverified'], true)
+                || $settlement->settlement_run_id === null) {
+                throw new DomainException(__('settlements.toasts.regeneration_unavailable'));
+            }
+            $this->generateAuthorized((string) $settlement->settlement_run_id, (int) $settlement->agent_id);
+        });
+    }
+
+    private function generateAuthorized(string $memberId, ?int $legacyAgentId = null): void
     {
         $member = $this->resolveMember($memberId, $legacyAgentId, false);
         if (in_array($member->outcome, ['generated', 'existing'], true)) {

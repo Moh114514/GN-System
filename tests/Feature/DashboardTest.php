@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
@@ -13,6 +14,7 @@ use App\Modules\Report\Application\Services\DashboardService;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class DashboardTest extends TestCase
@@ -104,7 +106,8 @@ class DashboardTest extends TestCase
             ->assertOk()->assertSee('看板新增直客')->assertDontSee('范围外旧直客')->assertDontSee('看板新增代理商客户');
         $this->actingAs($admin)->get(route('dashboard', ['date' => '2026-09-30']))
             ->assertOk()->assertSee(__('dashboard.metrics.new_customers'))
-            ->assertDontSee('aria-label="'.__('dashboard.metrics.new_customers').'"', false);
+            ->assertSee('href="'.e(route('customers.index', $filters)).'"', false)
+            ->assertSee('aria-label="'.__('dashboard.metrics.new_customers').'"', false);
         $this->assertSame(2, app(DashboardService::class)->snapshot($range)->toArray()['metrics']['new_customers']['value']);
     }
 
@@ -157,11 +160,43 @@ class DashboardTest extends TestCase
             ->assertDontSee('来源下钻直客');
     }
 
-    public function test_combined_customer_source_list_is_limited_to_organization_wide_readers(): void
+    public function test_employee_without_customer_read_permission_cannot_open_combined_source_list(): void
     {
         $customerService = User::factory()->create();
+        DB::table('user_business_roles')->where('user_id', $customerService->id)->delete();
 
         $this->actingAs($customerService)->get(route('customers.all'))->assertForbidden();
+    }
+
+    public function test_combined_customer_source_list_applies_the_employee_customer_scope(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $employee = User::factory()->create();
+        $other = User::factory()->create();
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(null, 'source_list_own_reader', '来源列表本人读取', '', [
+            'offline.customers.view' => ['own'],
+        ], '验证来源总表按本人范围过滤', $admin->id);
+        $permissions->assignRoles($employee->id, [$roleId], '仅授予本人客户读取', $admin->id);
+
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
+            'code' => 'SOURCE-LIST-SCOPE', 'name' => '来源列表范围代理商', 'cooperation_status' => 'active',
+        ]);
+        Customer::query()->create([
+            'code' => 'SOURCE-LIST-OWN', 'name' => '来源列表本人客户', 'source_type' => 'agent',
+            'source_agent_id' => $agent->id, 'owner_id' => $employee->id,
+        ]);
+        Customer::query()->create([
+            'code' => 'SOURCE-LIST-OTHER', 'name' => '来源列表他人客户', 'source_type' => 'agent',
+            'source_agent_id' => $agent->id, 'owner_id' => $other->id,
+        ]);
+
+        $this->actingAs($employee)->get(route('customers.all'))
+            ->assertOk()
+            ->assertSee('来源列表本人客户')
+            ->assertDontSee('来源列表他人客户');
     }
 
     public function test_super_admin_without_two_factor_is_redirected_to_security_settings(): void

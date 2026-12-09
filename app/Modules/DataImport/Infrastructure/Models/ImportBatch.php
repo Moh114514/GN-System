@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
 /**
+ * @property array<string, mixed>|null $permission_snapshot
  * @property string $id
  * @property int $created_by
  * @property int|null $committed_by
@@ -46,6 +47,7 @@ class ImportBatch extends Model
             'status' => ImportBatchStatus::class,
             'operation_mode' => ImportOperationMode::class,
             'summary' => 'array',
+            'permission_snapshot' => 'array',
             'completed_at' => 'datetime',
             'rollback_expires_at' => 'datetime',
             'rolled_back_at' => 'datetime',

@@ -5,10 +5,12 @@ namespace App\Modules\Auth\Application\Services;
 use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
-use App\Modules\Auth\Domain\UserRole;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
+use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembershipRole;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use DomainException;
@@ -26,6 +28,7 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
     public function businessGroups(): array
     {
         return BusinessGroup::query()
+            ->when($this->visibleGroupIds() !== null, fn ($q) => $q->whereIn('id', $this->visibleGroupIds()))
             ->orderByDesc('is_active')
             ->orderBy('code')
             ->get()
@@ -52,7 +55,8 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
         $date = $this->parseDate($onDate ?? $this->clock->now()->toDateString());
 
         return BusinessGroupMembership::query()
-            ->with(['businessGroup', 'user'])
+            ->when($this->visibleGroupIds() !== null, fn ($q) => $q->whereIn('business_group_id', $this->visibleGroupIds()))
+            ->with(['businessGroup', 'user', 'positions'])
             ->orderByDesc('effective_from')
             ->orderBy('id')
             ->get()
@@ -64,7 +68,8 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
                     'group_name' => (string) ($membership->businessGroup->name ?? ''),
                     'user_id' => (int) $membership->user_id,
                     'user_name' => (string) ($membership->user->name ?? ''),
-                    'member_role' => (string) $membership->member_role,
+                    'member_role' => $membership->positions->first()?->getAttribute('role_key') ?? '',
+                    'roles' => $membership->positions->filter(fn ($p): bool => $this->covers($p->effective_from, $p->effective_until, $date))->pluck('role_key')->all(),
                     'effective_from' => $membership->effective_from->format('Y-m-d'),
                     'effective_until' => $membership->effective_until?->format('Y-m-d'),
                     'reason' => (string) $membership->reason,
@@ -80,9 +85,10 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
         $date = $this->parseDate($onDate ?? $this->clock->now()->toDateString())->toDateString();
 
         return User::query()
+            ->when(app(PermissionChecker::class)->managedUserIds() !== null, fn ($q) => $q->whereIn('id', app(PermissionChecker::class)->managedUserIds()))
             ->where('is_active', true)
             ->where('is_super_admin', false)
-            ->whereIn('role', [UserRole::BdManager->value, UserRole::CustomerService->value])
+            ->whereNull('system_role')->whereExists(fn ($roles) => $roles->selectRaw('1')->from('user_business_roles')->whereColumn('user_id', 'users.id'))
             ->whereNotExists(function ($query) use ($date): void {
                 $query->selectRaw('1')
                     ->from('business_group_memberships')
@@ -117,9 +123,10 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
             ->keyBy('user_id');
 
         return User::query()
+            ->when(app(PermissionChecker::class)->managedUserIds() !== null, fn ($q) => $q->whereIn('id', app(PermissionChecker::class)->managedUserIds()))
             ->where('is_active', true)
             ->where('is_super_admin', false)
-            ->whereIn('role', [UserRole::BdManager->value, UserRole::CustomerService->value])
+            ->whereNull('system_role')->whereExists(fn ($roles) => $roles->selectRaw('1')->from('user_business_roles')->whereColumn('user_id', 'users.id'))
             ->orderBy('name')
             ->get(['id', 'name', 'email', 'role'])
             ->map(function (User $user) use ($currentMemberships): array {
@@ -141,6 +148,7 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
     /** @return array{id: int, code: string, name: string, is_active: bool} */
     public function create(string $code, string $name, int $actorId, ?string $ipAddress): array
     {
+        $this->authorize($actorId, 'config.business_groups.create');
         $code = strtoupper(trim($code));
         $name = trim($name);
         if (preg_match('/^[A-Z0-9][A-Z0-9_-]{1,31}$/D', $code) !== 1) {
@@ -180,6 +188,7 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
     /** @return array{id: int, code: string, name: string, is_active: bool} */
     public function updateName(int $businessGroupId, string $name, int $actorId, ?string $ipAddress): array
     {
+        $this->authorize($actorId, 'config.business_groups.update', $businessGroupId);
         $name = trim($name);
         if ($name === '') {
             throw new DomainException(__('auth.errors.business_group_name_required'));
@@ -211,100 +220,55 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
         });
     }
 
-    public function replaceBd(
-        int $businessGroupId,
-        int $newBdUserId,
-        string $effectiveFrom,
-        string $reason,
-        int $actorId,
-        ?string $ipAddress,
-    ): void {
+    public function replaceBd(int $businessGroupId, int $newBdUserId, string $effectiveFrom, string $reason, int $actorId, ?string $ipAddress): void
+    {
+        $this->authorize($actorId, 'config.business_groups.bd.replace', $businessGroupId, $newBdUserId);
         $from = $this->parseDate($effectiveFrom);
-        $reason = trim($reason);
-        if ($reason === '') {
+        if (trim($reason) === '') {
             throw new DomainException(__('auth.errors.business_group_reason_required'));
         }
-
-        try {
-            DB::transaction(function () use ($businessGroupId, $newBdUserId, $from, $reason, $actorId, $ipAddress): void {
-                $group = BusinessGroup::query()->lockForUpdate()->findOrFail($businessGroupId);
-                if (! $group->is_active) {
-                    throw new DomainException(__('auth.errors.business_group_inactive'));
-                }
-                $newBd = User::query()->lockForUpdate()->findOrFail($newBdUserId);
-                if (! $newBd->is_active || $newBd->roleValue() !== UserRole::BdManager) {
-                    throw new DomainException(__('auth.errors.business_group_bd_required'));
-                }
-
-                $oldMembership = BusinessGroupMembership::query()
-                    ->where('business_group_id', $group->id)
-                    ->where('member_role', UserRole::BdManager->value)
-                    ->whereDate('effective_from', '<=', $from->toDateString())
-                    ->where(function ($query) use ($from): void {
-                        $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString());
-                    })
-                    ->lockForUpdate()
-                    ->latest('effective_from')
-                    ->latest('id')
-                    ->first();
-                if ($oldMembership !== null && (int) $oldMembership->user_id === (int) $newBd->id) {
-                    throw new DomainException(__('auth.errors.business_group_bd_same'));
-                }
-                if ($oldMembership !== null && $oldMembership->effective_from->gte($from)) {
-                    throw new DomainException(__('auth.errors.business_group_bd_change_date_invalid'));
-                }
-
-                $newUserOverlap = BusinessGroupMembership::query()
-                    ->where('user_id', $newBd->id)
-                    ->whereDate('effective_from', '<=', $from->toDateString())
-                    ->where(function ($query) use ($from): void {
-                        $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString());
-                    })
-                    ->lockForUpdate()
-                    ->exists();
-                if ($newUserOverlap) {
-                    throw new DomainException(__('auth.errors.business_group_user_overlap'));
-                }
-
-                if ($oldMembership !== null) {
+        DB::transaction(function () use ($businessGroupId, $newBdUserId, $from, $reason, $actorId, $ipAddress): void {
+            $group = BusinessGroup::query()->lockForUpdate()->findOrFail($businessGroupId);
+            $newBd = User::query()->lockForUpdate()->findOrFail($newBdUserId);
+            if (! $group->is_active || ! $newBd->is_active || ! $newBd->isBdManager()) {
+                throw new DomainException(__('auth.errors.business_group_bd_required'));
+            }
+            $oldPosition = BusinessGroupMembershipRole::query()->where('business_group_id', $businessGroupId)->where('role_key', 'bd_manager')
+                ->whereDate('effective_from', '<=', $from->toDateString())
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString()))->lockForUpdate()->first();
+            $oldMembership = $oldPosition === null ? null : BusinessGroupMembership::query()->findOrFail($oldPosition->getAttribute('membership_id'));
+            if ($oldMembership !== null && (int) $oldMembership->user_id === $newBdUserId) {
+                throw new DomainException(__('auth.errors.business_group_bd_same'));
+            }
+            if ($oldPosition !== null && $oldPosition->getAttribute('effective_from')->gte($from)) {
+                throw new DomainException(__('auth.errors.business_group_bd_change_date_invalid'));
+            }
+            if ($oldPosition !== null) {
+                $oldPosition->update(['effective_until' => $from->subDay()->toDateString()]);
+                if (! $oldMembership->positions()->where('role_key', '!=', 'bd_manager')->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString()))->exists()) {
                     $oldMembership->update(['effective_until' => $from->subDay()->toDateString()]);
                 }
-                $newMembership = BusinessGroupMembership::query()->create([
-                    'business_group_id' => $group->id,
-                    'user_id' => $newBd->id,
-                    'member_role' => UserRole::BdManager->value,
-                    'effective_from' => $from->toDateString(),
-                    'effective_until' => null,
-                    'assigned_by' => $actorId,
-                    'reason' => $reason,
-                ]);
-                $this->audit->record(
-                    description: __('auth.audit.business_group_bd_replaced'),
-                    properties: [
-                        'business_group_id' => $group->id,
-                        'previous_user_id' => $oldMembership?->user_id,
-                        'new_user_id' => $newBd->id,
-                        'effective_from' => $from->toDateString(),
-                        'reason' => $reason,
-                    ],
-                    causerId: $actorId,
-                    subject: $newMembership,
-                    logName: 'auth-business-groups',
-                    event: 'bd_replaced',
-                    ipAddress: $ipAddress,
-                );
-            });
-        } catch (QueryException $exception) {
-            if ($this->isMembershipOverlapViolation($exception)) {
-                throw new DomainException(__('auth.errors.business_group_user_overlap'), previous: $exception);
             }
-
-            throw $exception;
-        }
+            $membership = BusinessGroupMembership::query()->where('user_id', $newBdUserId)
+                ->whereDate('effective_from', '<=', $from->toDateString())
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString()))->lockForUpdate()->first();
+            if ($membership !== null && (int) $membership->business_group_id !== $businessGroupId) {
+                throw new DomainException(__('auth.errors.business_group_user_overlap'));
+            }
+            $membership ??= BusinessGroupMembership::query()->create(['business_group_id' => $businessGroupId, 'user_id' => $newBdUserId,
+                'member_role' => null, 'effective_from' => $from->toDateString(), 'effective_until' => null, 'assigned_by' => $actorId, 'reason' => $reason]);
+            $membership->positions()->create(['business_group_id' => $businessGroupId, 'role_key' => 'bd_manager',
+                'effective_from' => $from->toDateString(), 'effective_until' => $membership->effective_until, 'assigned_by' => $actorId, 'reason' => $reason]);
+            app(AccessContextResolver::class)->recordScopeChange([$businessGroupId]);
+            $this->audit->record(__('auth.audit.business_group_bd_replaced'), ['previous_user_id' => $oldMembership?->user_id,
+                'new_user_id' => $newBdUserId, 'effective_from' => $from->toDateString(), 'reason' => $reason], $actorId,
+                $membership, 'auth-business-groups', 'bd_replaced', $ipAddress);
+        });
     }
 
     public function deactivate(int $businessGroupId, string $reason, int $actorId, ?string $ipAddress): void
     {
+        $this->authorize($actorId, 'config.business_groups.deactivate', $businessGroupId);
         $reason = trim($reason);
         if ($reason === '') {
             throw new DomainException(__('auth.errors.business_group_reason_required'));
@@ -325,9 +289,11 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
                 ->lockForUpdate()
                 ->get();
             foreach ($activeMemberships as $membership) {
+                $this->endPositions($membership, $effectiveUntil);
                 $membership->update(['effective_until' => $effectiveUntil]);
             }
             $group->update(['is_active' => false]);
+            app(AccessContextResolver::class)->recordScopeChange([$businessGroupId]);
             $this->audit->record(
                 description: __('auth.audit.business_group_deactivated'),
                 properties: [
@@ -345,104 +311,48 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
         });
     }
 
-    public function assignMember(
-        int $businessGroupId,
-        int $userId,
-        string $effectiveFrom,
-        ?string $effectiveUntil,
-        string $reason,
-        int $actorId,
-        ?string $ipAddress,
-    ): void {
+    public function assignMember(int $businessGroupId, int $userId, string $effectiveFrom, ?string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void
+    {
+        $this->authorize($actorId, 'config.business_groups.members.assign', $businessGroupId, $userId);
         $from = $this->parseDate($effectiveFrom);
         $until = $effectiveUntil === null || trim($effectiveUntil) === '' ? null : $this->parseDate($effectiveUntil);
-        $reason = trim($reason);
-        if ($until !== null && $until->lt($from)) {
+        if (($until !== null && $until->lt($from)) || trim($reason) === '') {
             throw new DomainException(__('auth.errors.business_group_date_order_invalid'));
         }
-        if ($reason === '') {
-            throw new DomainException(__('auth.errors.business_group_reason_required'));
-        }
-
         try {
             DB::transaction(function () use ($businessGroupId, $userId, $from, $until, $reason, $actorId, $ipAddress): void {
                 $group = BusinessGroup::query()->lockForUpdate()->findOrFail($businessGroupId);
-                if (! $group->is_active) {
-                    throw new DomainException(__('auth.errors.business_group_inactive'));
-                }
                 $user = User::query()->lockForUpdate()->findOrFail($userId);
                 if (! $user->is_active) {
                     throw new DomainException(__('auth.errors.business_group_user_inactive'));
                 }
-                $role = $user->roleValue();
-                if (! $role->isBusinessRole()) {
+                if (! $group->is_active || $user->system_role !== null || $user->businessRoleKeys() === []
+                    || in_array('direct_customer_manager', $user->businessRoleKeys(), true)) {
                     throw new DomainException(__('auth.errors.business_group_member_role_invalid'));
                 }
-
-                $overlap = BusinessGroupMembership::query()
-                    ->where(function ($query) use ($businessGroupId, $userId, $role): void {
-                        $query->where('user_id', $userId);
-                        if ($role === UserRole::BdManager) {
-                            $query->orWhere(function ($groupQuery) use ($businessGroupId, $role): void {
-                                $groupQuery->where('business_group_id', $businessGroupId)
-                                    ->where('member_role', $role->value);
-                            });
-                        }
-                    })
-                    ->whereDate('effective_from', '<=', $until?->toDateString() ?? '9999-12-31')
-                    ->where(function ($query) use ($from): void {
-                        $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $from->toDateString());
-                    })
-                    ->lockForUpdate()
-                    ->exists();
-                if ($overlap) {
-                    throw new DomainException($role === UserRole::BdManager
-                        ? __('auth.errors.business_group_bd_overlap')
-                        : __('auth.errors.business_group_user_overlap'));
+                $membership = BusinessGroupMembership::query()->create(['business_group_id' => $businessGroupId, 'user_id' => $userId,
+                    'member_role' => null, 'effective_from' => $from->toDateString(), 'effective_until' => $until?->toDateString(), 'assigned_by' => $actorId, 'reason' => $reason]);
+                foreach (array_intersect($user->businessRoleKeys(), ['bd_manager', 'customer_service']) as $key) {
+                    $membership->positions()->create(['business_group_id' => $businessGroupId, 'role_key' => $key,
+                        'effective_from' => $from->toDateString(), 'effective_until' => $until?->toDateString(), 'assigned_by' => $actorId, 'reason' => $reason]);
                 }
-
-                $membership = BusinessGroupMembership::query()->create([
-                    'business_group_id' => $group->id,
-                    'user_id' => $user->id,
-                    'member_role' => $role->value,
-                    'effective_from' => $from->toDateString(),
-                    'effective_until' => $until?->toDateString(),
-                    'assigned_by' => $actorId,
-                    'reason' => $reason,
-                ]);
-                $this->audit->record(
-                    description: __('auth.audit.business_group_member_assigned'),
-                    properties: [
-                        'business_group_id' => $group->id,
-                        'user_id' => $user->id,
-                        'member_role' => $role->value,
-                        'effective_from' => $from->toDateString(),
-                        'effective_until' => $until?->toDateString(),
-                        'reason' => $reason,
-                    ],
-                    causerId: $actorId,
-                    subject: $membership,
-                    logName: 'auth-business-groups',
-                    event: 'member_assigned',
-                    ipAddress: $ipAddress,
-                );
+                app(AccessContextResolver::class)->recordScopeChange([$businessGroupId]);
+                $this->audit->record(__('auth.audit.business_group_member_assigned'), ['user_id' => $userId, 'roles' => $user->businessRoleKeys(),
+                    'effective_from' => $from->toDateString(), 'effective_until' => $until?->toDateString(), 'reason' => $reason], $actorId,
+                    $membership, 'auth-business-groups', 'member_assigned', $ipAddress);
             });
         } catch (QueryException $exception) {
-            if ($this->isMembershipOverlapViolation($exception)) {
-                throw new DomainException(
-                    str_contains($exception->getMessage(), 'business_group_memberships_bd_overlap_exclude')
-                        ? __('auth.errors.business_group_bd_overlap')
-                        : __('auth.errors.business_group_user_overlap'),
-                    previous: $exception,
-                );
+            if ($exception->getCode() === '23P01') {
+                throw new DomainException(str_contains($exception->getMessage(), 'membership_roles_bd_exclude')
+                    ? __('auth.errors.business_group_bd_overlap') : __('auth.errors.business_group_user_overlap'), previous: $exception);
             }
-
             throw $exception;
         }
     }
 
     public function endMembership(int $membershipId, string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void
     {
+        $this->authorize($actorId, 'config.business_groups.members.end');
         $until = $this->parseDate($effectiveUntil);
         $reason = trim($reason);
         if ($reason === '') {
@@ -451,10 +361,13 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
 
         DB::transaction(function () use ($membershipId, $until, $reason, $actorId, $ipAddress): void {
             $membership = BusinessGroupMembership::query()->lockForUpdate()->findOrFail($membershipId);
+            $this->authorize($actorId, 'config.business_groups.members.end', (int) $membership->business_group_id, (int) $membership->user_id);
             if ($until->lt($membership->effective_from)) {
                 throw new DomainException(__('auth.errors.business_group_date_order_invalid'));
             }
+            $this->endPositions($membership, $until->toDateString());
             $membership->update(['effective_until' => $until->toDateString()]);
+            app(AccessContextResolver::class)->recordScopeChange([(int) $membership->business_group_id]);
             $this->audit->record(
                 description: __('auth.audit.business_group_member_ended'),
                 properties: ['membership_id' => $membership->id, 'effective_until' => $until->toDateString(), 'reason' => $reason],
@@ -465,6 +378,37 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
                 ipAddress: $ipAddress,
             );
         });
+    }
+
+    /** @return list<int>|null */
+    private function visibleGroupIds(): ?array
+    {
+        $context = app(AccessContextResolver::class)->current();
+        if ($context->isSuperAdmin() || $context->role === 'operations_director') {
+            return null;
+        }
+        if ($context->allows('config.business_groups.view')) {
+            return app(PermissionChecker::class)->managedGroupIds();
+        }
+        if ($context->allows('offline.team.view')) {
+            return $context->hasScope('offline.team.view', 'organization_read') ? null : $context->businessGroupIds;
+        }
+
+        return [];
+    }
+
+    private function authorize(int $actorId, string $permission, ?int $businessGroupId = null, ?int $targetUserId = null): void
+    {
+        app(PermissionChecker::class)->authorizeManagement($permission, $actorId, $businessGroupId, $targetUserId);
+    }
+
+    private function endPositions(BusinessGroupMembership $membership, string $until): void
+    {
+        if ($membership->positions()->whereDate('effective_from', '>', $until)->exists()) {
+            throw new DomainException('End future positions before ending membership.');
+        }
+        $membership->positions()->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>', $until))
+            ->update(['effective_until' => $until]);
     }
 
     private function parseDate(string $value): CarbonImmutable
@@ -485,11 +429,5 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
     private function covers(CarbonInterface $from, ?CarbonInterface $until, CarbonInterface $date): bool
     {
         return $from->lte($date) && ($until === null || $until->gte($date));
-    }
-
-    private function isMembershipOverlapViolation(QueryException $exception): bool
-    {
-        return $exception->getCode() === '23P01'
-            && str_contains($exception->getMessage(), 'business_group_memberships_');
     }
 }

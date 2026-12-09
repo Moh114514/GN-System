@@ -9,6 +9,7 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupMembershipReader;
 use App\Modules\Auth\Application\Contracts\InternalUserReferenceReader;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Customer\Application\Data\CustomerProfileData;
 use App\Modules\Customer\Application\Exceptions\CustomerCodeChanged;
 use App\Modules\Customer\Domain\BlindIndex;
@@ -83,7 +84,10 @@ final readonly class CustomerProfileManager
             }
         }
 
-        return array_values(array_unique($ids));
+        $visible = Customer::query()->whereKey(array_values(array_unique($ids)));
+        app(CustomerAccessScope::class)->apply($visible, 'sensitive.view');
+
+        return $visible->pluck('id')->map(fn ($id): int => (int) $id)->all();
     }
 
     public function create(
@@ -117,7 +121,7 @@ final readonly class CustomerProfileManager
             }
 
             if ($isDirect) {
-                abort_unless($context->isSuperAdmin() || $context->isDirectCustomerManager(), 403);
+                $context->authorize('direct.customers.create');
                 if ($sourceAgentId !== null || $directChannelId === null || ! DirectCustomerChannel::query()
                     ->whereKey($directChannelId)
                     ->where('is_active', true)
@@ -125,7 +129,8 @@ final readonly class CustomerProfileManager
                     throw ValidationException::withMessages(['directChannelId' => __('customers.form.validation.direct_channel_unavailable')]);
                 }
                 $sourceAgentId = null;
-                if ($context->isDirectCustomerManager()) {
+                if ($context->hasScope('direct.customers.create', 'own')
+                    && ! $context->hasScope('direct.customers.create', 'organization_read')) {
                     $ownerId = $actorId;
                 }
                 $directOwnerIds = array_column($this->users->eligibleDirectCustomerManagers(), 'id');
@@ -134,14 +139,14 @@ final readonly class CustomerProfileManager
                 }
                 [$prefix, $digits] = ['DC', 6];
             } else {
-                abort_unless($context->isSuperAdmin() || $context->isBdManager() || $context->isCustomerService(), 403);
+                $context->authorize('offline.customers.create');
                 if ($sourceAgentId === null || $directChannelId !== null) {
                     throw ValidationException::withMessages(['sourceId' => __('customers.form.validation.agent_unavailable')]);
                 }
-                if (! $context->isSuperAdmin() && ! $context->canViewAgent($sourceAgentId)) {
+                if (! $context->isSuperAdmin() && ! $context->canUseAgent($sourceAgentId)) {
                     throw ValidationException::withMessages(['sourceId' => __('customers.form.validation.agent_unavailable')]);
                 }
-                if ($context->isCustomerService()) {
+                if ($context->hasScope('offline.customers.create', 'own') && ! $context->hasScope('offline.customers.create', 'group')) {
                     $ownerId = $actorId;
                 }
                 if ($ownerId !== null && ! $context->isSuperAdmin() && ! in_array($ownerId, $context->groupUserIds, true)) {
@@ -156,7 +161,7 @@ final readonly class CustomerProfileManager
                         'ownerId' => __('customers.form.validation.owner_unavailable'),
                     ]);
                 }
-                [$prefix, $digits] = $this->prefixAndDigits((int) $sourceAgentId);
+                [$prefix, $digits] = $this->access->using($context, fn (): array => $this->prefixAndDigits((int) $sourceAgentId));
             }
             CustomerNumberSequence::query()->insertOrIgnore([
                 'prefix' => $prefix,
@@ -164,6 +169,7 @@ final readonly class CustomerProfileManager
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+            $context->authorizeResource(($isDirect ? 'direct' : 'offline').'.customers.create', $ownerId, $sourceAgentId);
             $sequence = CustomerNumberSequence::query()->where('prefix', $prefix)->lockForUpdate()->firstOrFail();
 
             $lastNumber = max((int) $sequence->last_number, $this->maxCustomerNumber($prefix));
@@ -273,16 +279,8 @@ final readonly class CustomerProfileManager
                 sourceAgentId: $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
                 ownerId: $customer->owner_id === null ? null : (int) $customer->owner_id,
             ), 404);
-            abort_unless(
-                $context->isSuperAdmin()
-                || $context->isBdManager()
-                || ($context->isCustomerService() && (int) $customer->owner_id === (int) $actorId)
-                || ($context->isDirectCustomerManager() && $isDirect && (int) $customer->owner_id === (int) $actorId),
-                403,
-            );
-            if ($isDirect) {
-                abort_unless($context->isSuperAdmin() || $context->isDirectCustomerManager(), 403);
-            } elseif (! $context->isSuperAdmin() && ! $context->canViewAgent($sourceAgentId)) {
+            app(CustomerAccessScope::class)->authorize($customer, 'customers.update', $context);
+            if (! $isDirect && ! $context->isSuperAdmin() && ! $context->canUseAgent($sourceAgentId)) {
                 throw ValidationException::withMessages(['sourceId' => __('customers.form.validation.agent_unavailable')]);
             }
             $contact = CustomerContact::query()->where('customer_id', $customerId)->where('is_primary', true)->first();
@@ -290,7 +288,7 @@ final readonly class CustomerProfileManager
             $sensitiveChanged = data_get($contact, 'value_encrypted', '') !== trim($profile->contactValue)
                 || data_get($document, 'number_encrypted', '') !== trim($profile->identityDocument);
 
-            if ($sensitiveChanged && ! $context->canDownloadSensitiveCustomerData($customer->owner_id === null ? null : (int) $customer->owner_id)) {
+            if ($sensitiveChanged && ! $context->canAccess(AccessContext::businessPrefix((string) $customer->source_type).'.customers.sensitive.view', $customer->owner_id === null ? null : (int) $customer->owner_id, $customer->source_agent_id === null ? null : (int) $customer->source_agent_id)) {
                 throw ValidationException::withMessages(['sensitiveConfirmation' => __('customers.form.validation.sensitive_confirmation_required')]);
             }
 

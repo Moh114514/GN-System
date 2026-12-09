@@ -15,19 +15,26 @@ final readonly class DatabaseBdCommissionOrderReader implements BdCommissionOrde
     public function completedBetween(CarbonImmutable $periodStart, CarbonImmutable $periodEnd): array
     {
         $context = $this->access->current();
+        $context->authorize('bd_commissions.view');
+        $organizationRead = $context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read');
+        $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
 
         return Order::query()
             ->where('status', 'completed')
             ->where('record_status', 'active')
             ->whereNotNull('occurred_on')
             ->whereBetween('occurred_on', [$periodStart->toDateString(), $periodEnd->toDateString()])
-            ->when(! $context->isSuperAdmin(), function ($query) use ($context): void {
-                if (! $context->isBdManager() || $context->userId === null) {
-                    $query->whereRaw('1 = 0');
+            ->when(! $organizationRead, function ($query) use ($groupIds): void {
+                $query->where(function ($scope) use ($groupIds): void {
+                    if ($groupIds === []) {
+                        $scope->whereRaw('1 = 0');
 
-                    return;
-                }
-                $query->whereJsonContains('business_attribution_snapshot->business_group->bd_manager->user_id', $context->userId);
+                        return;
+                    }
+                    foreach ($groupIds as $groupId) {
+                        $scope->orWhereJsonContains('business_attribution_snapshot->business_group->business_group_id', $groupId);
+                    }
+                });
             })
             ->orderBy('occurred_on')
             ->orderBy('id')

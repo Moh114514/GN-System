@@ -24,7 +24,8 @@ Route::middleware(['throttle:10,1'])->group(function (): void {
 });
 
 Route::middleware(['auth', 'verified', 'super-admin.2fa'])->group(function () {
-    Route::get('dashboard', Dashboard::class)->name('dashboard');
+    Route::view('access', 'access-index')->name('access.index');
+    Route::get('dashboard', Dashboard::class)->name('dashboard')->middleware('permission:dashboard.view');
 });
 
 Route::middleware(['auth', 'verified', 'super-admin.2fa'])->prefix('_test')->group(function (): void {

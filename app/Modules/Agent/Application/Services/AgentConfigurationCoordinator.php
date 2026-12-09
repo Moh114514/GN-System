@@ -7,6 +7,7 @@ use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Settlement\Application\Contracts\CommissionConfigurationGateway;
 use Carbon\CarbonImmutable;
@@ -25,27 +26,41 @@ final readonly class AgentConfigurationCoordinator
         string $ruleSort = 'effective_desc',
         string $overrideSort = 'effective_desc',
     ): array {
-        $systems = PolicySystem::query()->orderBy('name')->get()->toArray();
-        $grades = $this->grades($gradeSort);
-        $agents = array_values($this->agentReferences->agentsByIds(
+        $context = app(AccessContextResolver::class)->current();
+        abort_unless($context->allowsAny(['config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']), 403);
+        $canManageTypes = $context->allows('config.agent_types.manage');
+        $canManagePolicies = $context->allows('config.agent_policies.manage');
+        $canManageGrades = $context->allows('config.agent_grades.manage');
+        $canManageRates = $context->allows('config.agent_commission_rates.manage');
+        $canManageSpecialRates = $context->allows('config.agent_special_rates.manage');
+        $systems = $canManagePolicies || $canManageGrades
+            ? PolicySystem::query()->orderBy('name')->get()->toArray()
+            : [];
+        $grades = $canManageGrades || $canManageRates ? $this->grades($gradeSort) : [];
+        $agents = $canManageSpecialRates ? array_values($this->agentReferences->agentsByIds(
             Agent::query()->pluck('id')->map(fn ($id): int => (int) $id)->all(),
-        ));
-        $institutions = array_values($this->institutions->activeInstitutions());
-        $commissionConfiguration = $this->commissions->configuration();
+        )) : [];
+        $institutions = $canManageRates || $canManageSpecialRates ? array_values($this->institutions->activeInstitutions()) : [];
+        $commissionConfiguration = $canManageRates || $canManageSpecialRates ? $this->commissions->configuration() : ['rules' => [], 'overrides' => []];
 
         return [
-            'types' => AgentTypeCode::query()->orderBy('code')->get()->toArray(),
+            'can_manage_types' => $canManageTypes,
+            'can_manage_policies' => $canManagePolicies,
+            'can_manage_grades' => $canManageGrades,
+            'can_manage_rates' => $canManageRates,
+            'can_manage_special_rates' => $canManageSpecialRates,
+            'types' => $canManageTypes ? AgentTypeCode::query()->orderBy('code')->get()->toArray() : [],
             'systems' => $systems,
             'grades' => $grades,
             'agents' => $agents,
             'institutions' => $institutions,
-            'rules' => $this->sortRules(
+            'rules' => ! $canManageRates ? [] : $this->sortRules(
                 $commissionConfiguration['rules'],
                 $ruleSort,
                 $grades,
                 $institutions,
             ),
-            'overrides' => $this->sortOverrides(
+            'overrides' => ! $canManageSpecialRates ? [] : $this->sortOverrides(
                 $commissionConfiguration['overrides'],
                 $overrideSort,
                 $agents,

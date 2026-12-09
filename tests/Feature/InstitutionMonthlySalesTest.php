@@ -20,12 +20,12 @@ use App\Modules\Report\Application\Services\ReportExportManager;
 use App\Modules\Report\Presentation\Livewire\InstitutionMonthlySales;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\IOFactory;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -274,6 +274,19 @@ class InstitutionMonthlySalesTest extends TestCase
         $this->order($customerA, $this->institutionA, 1_000_000, '2026-08-10', 'completed', 'active', null, $this->agent);
         $this->order($customerB, $this->institutionA, 9_000_000, '2026-08-10', 'completed', 'active', null, $otherAgent);
 
+        foreach (['institutions.sales.view', 'institutions.sales.detail'] as $permission) {
+            DB::table('user_permission_overrides')->insert([
+                'user_id' => $bd->id,
+                'permission_key' => $permission,
+                'effect' => 'grant',
+                'scope_keys' => json_encode(['group'], JSON_THROW_ON_ERROR),
+                'reason' => 'Test the independently granted group scoped sales report.',
+                'granted_by' => $this->admin->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
         $this->actingAs($bd);
         $summary = app(InstitutionMonthlySalesService::class)->summary('2026-08');
         $this->assertSame(1_000_000, $summary->totalAmountKrw);
@@ -288,6 +301,20 @@ class InstitutionMonthlySalesTest extends TestCase
             CarbonImmutable::parse('2026-08-31'),
             $this->institutionA->id,
         ));
+
+        DB::table('user_permission_overrides')->insert([
+            'user_id' => $bd->id,
+            'permission_key' => 'offline.agents.view',
+            'effect' => 'deny',
+            'scope_keys' => json_encode([], JSON_THROW_ON_ERROR),
+            'reason' => 'Agent detail links require their own permission.',
+            'granted_by' => $this->admin->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->get(route('reports.institution-sales.show', ['institution' => $this->institutionA->id, 'month' => '2026-08']))
+            ->assertOk()
+            ->assertDontSee(route('agents.show', $this->agent->id), false);
         try {
             app(InstitutionMonthlySalesService::class)->summary('2026-08', $this->institutionB->id);
             $this->fail('An institution outside the current business scope must be rejected.');
@@ -295,7 +322,7 @@ class InstitutionMonthlySalesTest extends TestCase
             $this->assertSame('所选机构不在当前权限范围内或已停用。', $exception->getMessage());
         }
 
-        $this->get(route('reports.institution-sales'))->assertForbidden();
+        $this->get(route('reports.institution-sales'))->assertOk();
     }
 
     public function test_customer_service_cannot_open_or_export_institution_sales(): void
@@ -305,7 +332,7 @@ class InstitutionMonthlySalesTest extends TestCase
         $this->actingAs($customerService)->get(route('reports.institution-sales'))->assertForbidden();
         $this->get(route('reports.institution-sales.show', ['institution' => $this->institutionA->id]))->assertForbidden();
         $this->actingAs($customerService);
-        $this->expectException(HttpException::class);
+        $this->expectException(AuthorizationException::class);
         app(ReportExportManager::class)->startInstitutionMonthlySales($customerService, '2026-08');
     }
 
@@ -320,7 +347,7 @@ class InstitutionMonthlySalesTest extends TestCase
             'month' => '2026-08',
         ]))->assertForbidden();
 
-        $this->expectException(HttpException::class);
+        $this->expectException(AuthorizationException::class);
         app(ReportExportManager::class)->startInstitutionMonthlySales($manager, '2026-08');
     }
 

@@ -2,12 +2,11 @@
 
 namespace App\Modules\Customer\Presentation\Livewire;
 
-use App\Models\User;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Modules\Customer\Domain\CustomerSourceType;
 use Illuminate\Contracts\View\View;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -86,7 +85,6 @@ class CustomerSourceList extends Component
 
     private function authorizeOrganizationWideRead(): void
     {
-        $user = Auth::user();
-        abort_unless($user instanceof User && ($user->isSuperAdmin() || $user->isOperationsDirector()), 403);
+        abort_unless(app(CustomerPermissionAccess::class)->allowsAny(['direct.customers.view', 'offline.customers.view']), 403);
     }
 }

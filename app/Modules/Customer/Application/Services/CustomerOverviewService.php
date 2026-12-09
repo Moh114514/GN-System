@@ -4,6 +4,7 @@ namespace App\Modules\Customer\Application\Services;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\ReportAgentReader;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Auth\Application\Contracts\ReportUserReader;
 use App\Modules\Customer\Application\Contracts\ReportCustomerReader;
 use App\Modules\Reminder\Application\Contracts\ReportReminderReader;
@@ -22,6 +23,7 @@ final readonly class CustomerOverviewService
     /** @return array<string, mixed> */
     public function overview(): array
     {
+        app(PermissionChecker::class)->authorize('offline.customers.view');
         $now = $this->clock->now();
         $customer = $this->customers->overview($now);
         $reminder = $this->reminders->overview($now);

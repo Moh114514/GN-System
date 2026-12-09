@@ -65,33 +65,33 @@ class SettlementServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        Route::middleware(['web', 'auth', 'verified', 'settlement.read', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/settlements', SettlementCenter::class)->name('settlements.index');
-            Route::get('/settlements/{settlement}', SettlementDetail::class)->whereNumber('settlement')->name('settlements.show');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/settlements', SettlementCenter::class)->name('settlements.index')->middleware('permission:settlements.view');
+            Route::get('/settlements/{settlement}', SettlementDetail::class)->whereNumber('settlement')->name('settlements.show')->middleware('permission:settlements.detail.view');
             Route::get('/settlement-documents/{document}', [SettlementDocumentController::class, 'document'])
-                ->whereNumber('document')->name('settlements.documents.download');
+                ->whereNumber('document')->name('settlements.documents.download')->middleware('permission:settlements.documents.download');
         });
-        Route::middleware(['web', 'auth', 'verified', 'agent.read', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/bd-commissions', BdQuarterlyCommissionCenter::class)->name('bd-commissions.index');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/bd-commissions', BdQuarterlyCommissionCenter::class)->name('bd-commissions.index')->middleware('permission:bd_commissions.view');
             Route::get('/bd-commissions/{period}/users/{bdUserId}/document/{format}', [BdQuarterlyCommissionDocumentController::class, 'download'])
                 ->whereNumber('period')->whereNumber('bdUserId')->whereIn('format', ['xlsx', 'pdf'])
-                ->name('bd-commissions.documents.download');
+                ->name('bd-commissions.documents.download')->middleware('permission:bd_commissions.export');
         });
         Route::middleware(['web', 'auth', 'verified', 'configuration.access', 'super-admin.2fa'])->get(
             '/admin/configuration/direct-customer',
             DirectCustomerConfiguration::class,
-        )->name('configuration.direct-customer');
+        )->name('configuration.direct-customer')->middleware('permission:config.direct_commission_rates.manage');
         Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/direct-commissions', DirectCustomerCommissionCenter::class)->name('direct-commissions.index');
+            Route::get('/direct-commissions', DirectCustomerCommissionCenter::class)->name('direct-commissions.index')->middleware('permission:direct.commissions.view');
         });
-        Route::middleware(['web', 'auth', 'verified', 'super-admin', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/settlements/history', SettlementHistory::class)->name('settlements.history');
+        Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
+            Route::get('/settlements/history', SettlementHistory::class)->name('settlements.history')->middleware('permission:settlements.history.view');
             Route::get('/settlement-runs/{run}/archive', [SettlementDocumentController::class, 'archive'])
-                ->whereUuid('run')->name('settlements.archive');
+                ->whereUuid('run')->name('settlements.archive')->middleware('permission:settlements.archive.download');
             Route::get('/settlement-runs/{run}/failures', SettlementRunFailureDetail::class)
-                ->whereUuid('run')->name('settlements.runs.failures');
+                ->whereUuid('run')->name('settlements.runs.failures')->middleware('permission:settlements.exceptions.view');
             Route::get('/settlement-runs/{run}/failures/download', [SettlementRunFailureController::class, 'download'])
-                ->whereUuid('run')->name('settlements.runs.failures.download');
+                ->whereUuid('run')->name('settlements.runs.failures.download')->middleware('permission:settlements.exceptions.download');
         });
     }
 }

@@ -28,7 +28,7 @@ final class DatabaseInternalUserReferenceReader implements InternalUserReference
             ->where('is_active', true)
             ->where('invitation_status', 'accepted')
             ->where('is_super_admin', false)
-            ->where('role', 'direct_customer_manager')
+            ->businessRole('direct_customer_manager')
             ->orderBy('name')
             ->get(['id', 'name'])
             ->map(fn (User $user): array => [

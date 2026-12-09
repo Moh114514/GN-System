@@ -48,13 +48,7 @@ final readonly class CustomerStatusManager
                 sourceAgentId: $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
                 ownerId: $customer->owner_id === null ? null : (int) $customer->owner_id,
             ), 404);
-            abort_unless(
-                $context->isSuperAdmin()
-                || $context->isBdManager()
-                || ($context->isCustomerService() && (int) $customer->owner_id === (int) $actor->id)
-                || ($context->isDirectCustomerManager() && (string) $customer->source_type === 'direct' && (int) $customer->owner_id === (int) $actor->id),
-                403,
-            );
+            app(CustomerAccessScope::class)->authorize($customer, $approvedRollback ? 'customer_status.rollback.review' : 'customer_status.change', $context);
             $current = $customer->current_status_id === null
                 ? null
                 : CustomerStatus::query()->findOrFail($customer->current_status_id);
@@ -198,6 +192,7 @@ final readonly class CustomerStatusManager
      */
     public function saveConfiguration(array $stages, array $statuses, User $actor, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUser($actor)->authorize('config.customer_status.manage');
         DB::transaction(function () use ($stages, $statuses, $actor, $ipAddress): void {
             $expectedStatusKeys = ['booked', 'arrived', 'treatment_completed'];
             $stage = CustomerLifecycleStage::query()->where('key', 'customer_lifecycle')->first();

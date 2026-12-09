@@ -4,10 +4,10 @@ namespace App\Modules\Customer\Presentation\Livewire;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Customer\Application\Services\CustomerDirectory;
+use App\Modules\Customer\Application\Services\CustomerPermissionAccess;
 use App\Support\DateRange;
 use Illuminate\Contracts\View\View;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -46,10 +46,12 @@ class DirectCustomerList extends Component
         'perPage' => ['except' => 20],
     ];
 
-    public function mount(CustomerDirectory $directory): void
+    public function mount(CustomerDirectory $directory, CustomerPermissionAccess $access): void
     {
-        abort_unless(Auth::user()?->isSuperAdmin() || Auth::user()?->isOperationsDirector() || Auth::user()?->isDirectCustomerManager(), 403);
-        $this->options = $directory->directCustomerOptions(Auth::user()->isSuperAdmin() || Auth::user()->isOperationsDirector());
+        $access->authorize('direct.customers.view');
+        $this->options = $directory->directCustomerOptions(
+            $access->isSuperAdmin() || $access->hasScope('direct.customers.view', 'organization_read'),
+        );
     }
 
     public function updated(string $property): void
@@ -95,6 +97,14 @@ class DirectCustomerList extends Component
 
     public function render(CustomerDirectory $directory): View
     {
+        $access = app(CustomerPermissionAccess::class);
+        $access->authorize('direct.customers.view');
+        $this->options = $directory->directCustomerOptions(
+            $access->isSuperAdmin() || $access->hasScope('direct.customers.view', 'organization_read'),
+        );
+        if (! $access->allows('direct.followups.view')) {
+            $this->followupStatus = '';
+        }
         if (! in_array($this->followupStatus, ['', 'today', 'overdue', 'upcoming', 'none', 'pending'], true)) {
             $this->followupStatus = '';
         }
@@ -122,6 +132,9 @@ class DirectCustomerList extends Component
         return view('livewire.customers.direct-customer-list', [
             'customers' => $customers,
             'ownerCandidates' => $this->options['users'] ?? [],
+            'canCreateCustomer' => $access->allows('direct.customers.create'),
+            'canSelectOwner' => $access->isSuperAdmin() || $access->hasScope('direct.customers.view', 'organization_read'),
+            'canViewFollowups' => $access->allows('direct.followups.view'),
             'followupStats' => $directory->directFollowupStats($this->ownerId === '' ? null : (int) $this->ownerId),
         ])->title(__('customers.direct.title.list'));
     }
