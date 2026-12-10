@@ -182,7 +182,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
                 && $this->activeSuperAdminCountForUpdate() <= 1) {
                 throw new DomainException(__('auth.errors.last_super_admin_role'));
             }
-            if ($currentRole !== $newRole && DB::table('business_group_memberships')
+            if ($currentRole !== $newRole && DB::table('business_group_memberships')->whereNull('cancelled_at')
                 ->where('user_id', $user->id)
                 ->where(function ($query): void {
                     $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString());
@@ -232,7 +232,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
                 && $systemRole !== 'super_admin';
             abort_unless($actor->isSuperAdmin() || $directorManagingDirector, 403);
 
-            if ($user->system_role !== $systemRole && DB::table('business_group_memberships')
+            if ($user->system_role !== $systemRole && DB::table('business_group_memberships')->whereNull('cancelled_at')
                 ->where('user_id', $user->id)
                 ->where(function ($query): void {
                     $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString());
@@ -395,7 +395,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             abort_if($boundary === null, 403);
             $userIds = json_decode($boundary->user_ids, true, 512, JSON_THROW_ON_ERROR);
             $groupIds = json_decode($boundary->business_group_ids, true, 512, JSON_THROW_ON_ERROR);
-            $groups = DB::table('business_group_memberships')->where('user_id', $target->id)
+            $groups = DB::table('business_group_memberships')->whereNull('cancelled_at')->where('user_id', $target->id)
                 ->whereDate('effective_from', '<=', $this->clock->now()->toDateString())
                 ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString()))->pluck('business_group_id')->all();
             abort_unless(in_array((int) $target->id, $userIds, true) || ($groups !== [] && array_diff($groups, $groupIds) === []), 403);

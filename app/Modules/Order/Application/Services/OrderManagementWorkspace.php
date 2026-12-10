@@ -93,8 +93,8 @@ final readonly class OrderManagementWorkspace
      *     amount_krw: int,
      *     status: string,
      *     occurred_on: string|null,
+     *     settlement_date: array{date: string|null, state: 'confirmed'|'expected'|'unverified'}|null,
      *     completed_at: string|null,
-     *     completion_precision: string,
      *     created_at: string|null
      * }>
      */
@@ -127,7 +127,7 @@ final readonly class OrderManagementWorkspace
             $query->where('agent_id', $filters['agent_id']);
         }
         $dateField = (string) ($filters['date_field'] ?? 'created_at');
-        if (! in_array($dateField, ['created_at', 'completed_at', 'occurred_on'], true)) {
+        if (! in_array($dateField, ['created_at', 'occurred_on'], true)) {
             throw ValidationException::withMessages(['dateField' => __('orders.errors.invalid_date_field')]);
         }
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
@@ -165,7 +165,14 @@ final readonly class OrderManagementWorkspace
             $orders->pluck('institution_id')->map(fn ($id): int => (int) $id)->all(),
         );
 
-        $items = $orders->map(function (Order $order) use ($customerLabels, $agentLabels, $institutionLabels): array {
+        $settlementDates = $includeDeleted ? [] : $this->financials->settlementDates($orders
+            ->filter(static fn (Order $order): bool => $order->status === 'completed')
+            ->mapWithKeys(static fn (Order $order): array => [(int) $order->id => [
+                'occurred_on' => $order->occurred_on?->toDateString(),
+                'source_type' => (string) $order->source_type,
+            ]])->all());
+
+        $items = $orders->map(function (Order $order) use ($customerLabels, $agentLabels, $institutionLabels, $settlementDates): array {
             $customer = $customerLabels[(int) $order->customer_id] ?? null;
 
             return [
@@ -182,8 +189,8 @@ final readonly class OrderManagementWorkspace
                 'amount_krw' => (int) $order->amount_krw,
                 'status' => (string) $order->status,
                 'occurred_on' => $order->occurred_on?->format('Y-m-d'),
+                'settlement_date' => $settlementDates[(int) $order->id] ?? null,
                 'completed_at' => $order->completed_at?->format('Y-m-d H:i'),
-                'completion_precision' => (string) $order->completion_precision,
                 'created_at' => $order->created_at?->format('Y-m-d H:i'),
             ];
         });
@@ -239,6 +246,12 @@ final readonly class OrderManagementWorkspace
             ? []
             : $this->financials->forOrder((int) $order->id, (int) $order->customer_id, (int) $order->amount_krw);
         $settlement = $financial['settlement'] ?? null;
+        $settlementDate = $order->trashed() || $order->status !== 'completed' ? null : ($this->financials->settlementDates([
+            (int) $order->id => [
+                'occurred_on' => $order->occurred_on?->toDateString(),
+                'source_type' => (string) $order->source_type,
+            ],
+        ])[(int) $order->id] ?? null);
         $paidSettlement = is_array($settlement)
             && in_array((string) ($settlement['status'] ?? ''), ['settled', 'paid', 'reconciled'], true);
         $ownerId = $customer['owner_id'];
@@ -293,6 +306,7 @@ final readonly class OrderManagementWorkspace
             'can_delete' => $canDelete,
             'can_restore' => $canRestore,
             'financial' => $financial,
+            'settlement_date' => $settlementDate,
             'reminders' => $context->canAccess('reminders.view', $ownerId, $agentId) ? $this->reminders->forOrder((int) $order->id) : [],
             'audit' => array_map(fn ($entry): array => [
                 'description' => $entry->description,

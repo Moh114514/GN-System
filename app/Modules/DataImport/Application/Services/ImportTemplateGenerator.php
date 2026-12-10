@@ -92,12 +92,12 @@ final readonly class ImportTemplateGenerator
             '',
             '',
             '',
+            '模拟项目意向',
+            '',
+            $completedOn->format('Y-m-d'),
+            '',
             '模拟项目',
-            '',
-            '',
-            '',
-            '',
-            0,
+            1000000,
             '',
             '',
             '',
@@ -106,6 +106,9 @@ final readonly class ImportTemplateGenerator
             $today->format('Y-m-d'),
             'UAT',
             '可导入模拟数据',
+            $completedOn->format('Y-m-d'),
+            '10%',
+            100000,
         ]], null, 'A3');
         $this->formatSheet($customerSheet);
 
@@ -123,6 +126,7 @@ final readonly class ImportTemplateGenerator
             '',
             'UAT',
             '可导入模拟数据',
+            $completedOn->format('Y-m-d'),
         ]);
 
         $this->addSheet($spreadsheet, '代理商月结汇总', $this->settlementHeaders(), [
@@ -208,7 +212,7 @@ final readonly class ImportTemplateGenerator
             '项目意向', '护照号/登陆证', '预约到店日期', '翻译匹配', '施术项目明细', '消费金额（韩元）',
             '术后 1 天回访内容（恢复情况）', '术后 7 天回访内容（效果反馈/拍照）',
             '术后 30 天回访内容（最终效果+推荐意愿）', '客户满意度', '复购/转介绍意愿',
-            '跟进日期', '负责人', '备注',
+            '跟进日期', '负责人', '备注', '实际消费日期', '推广费比例', '推广费金额（韩元）',
         ];
     }
 
@@ -217,7 +221,7 @@ final readonly class ImportTemplateGenerator
     {
         return [
             '代理商名称', '客户编号', '姓名', '联系方式', '意向机构', '项目', '预约到院',
-            '消费金额（KRW 韩币）', '推广费比例', '推广费金额（KRW 韩币）', '翻译负责人', '负责人', '备注',
+            '消费金额（KRW 韩币）', '推广费比例', '推广费金额（KRW 韩币）', '翻译负责人', '负责人', '备注', '实际消费日期',
         ];
     }
 

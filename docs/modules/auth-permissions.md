@@ -1,5 +1,15 @@
 # Auth 与权限模块
 
+## 2026-12-10 业务组生命周期与归属软撤销：本机实现完成，尚未发布
+
+分支 `feature/crm-optimization-plan` 在多岗位 RBAC 基础上补齐业务组停用、成员/代理商归属软撤销、有效期编辑与一键跨组转移，UAT/Production 尚未部署或验收：
+
+- 新增迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php`，为 `business_group_memberships`、`business_group_membership_roles`、`agent_business_group_assignments` 增加 `cancelled_at`、`cancelled_by`、`cancellation_reason` 字段及索引；4 条 PostgreSQL GiST 排他约束改为仅约束 `cancelled_at IS NULL` 的有效记录，触发器 `gn_check_membership_role_period()` 排除已撤销子岗位并阻断已撤销父归属下挂有效子岗位。
+- 所有权限解析、归属查询与有效范围默认排除已撤销记录；管理界面列表保留已撤销记录的只读历史标识。
+- 立即停用业务组将此前生效的成员归属截断至昨天、当天生效成员走软撤销、未来成员需在停用影响预览（含 `blockers`）明确确认后软撤销；存在当前或未来代理商归属时阻止停用。
+- 常规将当前开放/未来结束归属截断至昨天只需 `config.business_groups.members.end` / `config.business_groups.agents.end` 权限；修改已结束历史记录、回溯修改开始日期或早于昨天的结束日期仅 `super_admin` 可执行，且通过 `Order\Application\Contracts\BusinessGroupOrderHistoryReader` 仅校验实际变更的历史日期子区间，命中历史订单归属快照时明确拦截，绝不自动改写历史订单快照。
+- 一键跨组转移在单事务内加锁完成旧归属截断/同日软撤销与新归属及岗位创建，并触发 `AccessContextResolver::recordScopeChange()` 使旧权限缓存/任务失效。产生已撤销记录后迁移 `down()` 拒绝回滚，恢复须依赖已验证备份或向前修复版本。
+
 ## 2026-11-19 按模块权限改造：本机实现完成，尚未发布
 
 当前工作区已实现用户确认的“多业务角色 RBAC + 角色权限模板 + 用户个人授权/撤销 + 独立数据范围 + 有边界委托”，

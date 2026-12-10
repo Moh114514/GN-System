@@ -5,7 +5,6 @@ namespace App\Modules\Config\Application\Services;
 use App\Modules\Agent\Application\Contracts\AgentBusinessGroupAssignmentGateway;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
 use App\Modules\Auth\Application\Contracts\UserManagementGateway;
-use DomainException;
 
 final readonly class ConfigurationUserCoordinator
 {
@@ -152,15 +151,35 @@ final readonly class ConfigurationUserCoordinator
         $this->businessGroups->replaceBd($businessGroupId, $newBdUserId, $effectiveFrom, $reason, $actorId, $ipAddress);
     }
 
-    public function deactivateBusinessGroup(int $businessGroupId, string $reason, int $actorId, ?string $ipAddress): void
+    /** @return array{bd_count: int, service_count: int, agent_count: int, future_memberships: list<array<string, mixed>>, future_assignments: list<array<string, mixed>>, blockers: list<array<string, mixed>>} */
+    public function deactivationPreview(int $businessGroupId, int $actorId): array
     {
-        $hasCurrentAgents = collect($this->agentAssignments->assignments())
-            ->contains(fn (array $assignment): bool => (int) $assignment['business_group_id'] === $businessGroupId && (bool) ($assignment['is_current'] ?? false));
-        if ($hasCurrentAgents) {
-            throw new DomainException(__('auth.errors.business_group_agents_must_be_reassigned'));
-        }
+        return $this->businessGroups->deactivationPreview($businessGroupId, $actorId);
+    }
 
-        $this->businessGroups->deactivate($businessGroupId, $reason, $actorId, $ipAddress);
+    public function deactivateBusinessGroup(int $businessGroupId, string $reason, int $actorId, ?string $ipAddress, bool $confirmCancelFutureMemberships = false): void
+    {
+        $this->businessGroups->deactivate($businessGroupId, $reason, $actorId, $ipAddress, $confirmCancelFutureMemberships);
+    }
+
+    public function updateMembershipPeriod(int $id, string $from, ?string $until, string $reason, int $actor, ?string $ip): void
+    {
+        $this->businessGroups->updateMembershipPeriod($id, $from, $until, $reason, $actor, $ip);
+    }
+
+    public function transferMember(int $id, int $target, string $from, string $reason, int $actor, ?string $ip): void
+    {
+        $this->businessGroups->transferMember($id, $target, $from, $reason, $actor, $ip);
+    }
+
+    public function cancelMembership(int $id, string $reason, int $actor, ?string $ip): void
+    {
+        $this->businessGroups->cancelMembership($id, $reason, $actor, $ip);
+    }
+
+    public function cancelAssignment(int $id, string $reason, int $actor, ?string $ip): void
+    {
+        $this->agentAssignments->cancelAssignment($id, $reason, $actor, $ip);
     }
 
     public function assignBusinessGroupMember(int $businessGroupId, int $userId, string $effectiveFrom, ?string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void

@@ -38,7 +38,7 @@
                     $canManageConfiguration = auth()->user()->canManageConfiguration();
                     $canAccessOnlineDirect = $navigationAccess->allowsAny(['direct.team.view', 'direct.customers.view', 'direct.orders.view', 'direct.commissions.view']);
                     $canAccessOfflineChannels = $navigationAccess->allowsAny(['offline.team.view', 'offline.customers.view', 'offline.orders.view', 'offline.agents.view', 'bd_commissions.view']);
-                    $canAccessInstitutions = $navigationAccess->allowsAny(['institutions.sales.view', 'institutions.returns.view']);
+                    $canAccessInstitutions = $navigationAccess->allows('institutions.sales.view');
                     $canManageOfflineChannels = $navigationAccess->allowsAny(['offline.team.view', 'offline.agents.view', 'bd_commissions.view']);
                     $onlineDirectNavigationActive = request()->routeIs('direct-customers.*', 'direct-commissions.*', 'direct-team-overview.*')
                         || (request()->routeIs('orders.*') && request()->query('sourceTypeFilter') === 'direct');
@@ -106,7 +106,7 @@
                 @endif
 
                 @php
-                    $institutionNavigationActive = request()->routeIs('reports.institution-sales', 'institution-returns.*');
+                    $institutionNavigationActive = request()->routeIs('reports.institution-sales');
                 @endphp
                 @if ($canAccessInstitutions)
                     <div class="crm-nav-group" x-data="{ open: @js($institutionNavigationActive) }" data-test="institution-nav-group">
@@ -116,12 +116,7 @@
                         </button>
                         <div id="institution-subnav" class="crm-subnav-collapse {{ $institutionNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $institutionNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $institutionNavigationActive) inert @endif x-bind:inert="!open" data-test="institution-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                @if ($navigationAccess->allowsAny(['institutions.sales.view']))
 <a href="{{ route('reports.institution-sales') }}" class="crm-subnav-item {{ request()->routeIs('reports.institution-sales') ? 'is-active' : '' }}" data-test="institution-monthly-sales" wire:navigate>{{ __('navigation.institution_sales') }}</a>
-@endif
-                                @if ($navigationAccess->allowsAny(['institutions.returns.view']))
-<a href="{{ route('institution-returns.index') }}" class="crm-subnav-item {{ request()->routeIs('institution-returns.*') ? 'is-active' : '' }}" data-test="institution-returns" wire:navigate>{{ __('navigation.institution_returns') }}</a>
-@endif
                             </div></div>
                         </div>
                     </div>

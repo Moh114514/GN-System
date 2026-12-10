@@ -1,5 +1,15 @@
 # GN-System 完整运维手册
 
+## 2026-12-10 客户管理系统综合优化改造：本机实现与门禁完成，尚未发布
+
+分支 `feature/crm-optimization-plan` 已完成客户管理系统综合优化改造并通过本机完整门禁。以下状态与升级约束优先于历史记录：
+
+- 本机执行 `docker-compose exec -T app composer ci:check` 通过 689 项测试 / 5,923 条断言（含文档检查、Pint 695 文件、PHPStan 0 errors、模块边界检查），`docker-compose exec -T vite npm run build` 构建成功。不得把本机结果当作 UAT 或 Production 已验收。
+- 新增 PostgreSQL 迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php`（软撤销字段、索引、重建 4 条排他约束及触发器），尚未应用到开发库 `gn_system`（仅在独立测试库 `gn_system_test` 验证）；UAT 与 Production 未操作、未迁移、未部署。
+- 上线前需先完成数据库和私有文件备份，按标准不可变 RC 流程执行迁移；上线后建议执行只读命令 `php artisan app:business-anomalies` 核查存量缺少推广费快照的已完成代理商订单（命令只读，不自动修复历史数据）。
+- 历史数据导入升级口径：客户跟进与月明细模板中生成已完成代理商订单的行必须提供独立「实际消费日期」和原始推广费比例/金额，旧预检结果需重新上传解析；看板缓存键已升至 `v11`，升级后旧 Redis 缓存自然过期无需手工清库。
+- 产生已撤销归属记录后，迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php` 的 `down()` 会明确拒绝回滚；若需恢复，必须使用部署前已验证备份并匹配应用版本，或发布向前修复版本。
+
 ## 2026-11-19 按模块权限改造：本机实现完成，尚未发布
 
 当前工作区已实现 scoped RBAC、个人权限覆盖、权限委托和业务组多岗位，并通过本机完整门禁。以下状态优先于历史发布记录：

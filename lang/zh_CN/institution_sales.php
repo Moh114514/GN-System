@@ -5,6 +5,13 @@ return [
     'description' => '按业务发生日期汇总当前权限范围内的有效已完成订单。',
     'scope_note' => '仅统计当前用户业务范围内的数据',
     'period' => '统计月份：:month',
+    'timeline' => [
+        'label' => '月份时间轴',
+        'previous' => '上一月',
+        'next' => '下一月',
+        'jump' => '跳转到其他月份',
+        'month_short' => ':month月',
+    ],
     'fields' => [
         'month' => '统计月份',
         'institution' => '机构',

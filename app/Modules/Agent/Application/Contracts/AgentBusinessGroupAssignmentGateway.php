@@ -23,5 +23,10 @@ interface AgentBusinessGroupAssignmentGateway
         ?string $ipAddress,
     ): void;
 
+    /** @return list<array{id: int, agent_name: string, effective_from: string, effective_until: string|null}> */
+    public function assignmentsEndingOnOrAfter(int $businessGroupId, string $date): array;
+
+    public function cancelAssignment(int $assignmentId, string $reason, int $actorId, ?string $ipAddress): void;
+
     public function endAssignment(int $assignmentId, string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void;
 }

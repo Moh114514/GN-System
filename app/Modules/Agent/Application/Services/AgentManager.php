@@ -14,6 +14,7 @@ use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Contracts\BusinessGroupReferenceReader;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Database\Eloquent\Model;
@@ -72,6 +73,9 @@ final readonly class AgentManager
             $context = app(AccessContextResolver::class)->forUserId($actorId);
             if (! $context->isSuperAdmin()) {
                 abort_unless($context->hasScope('offline.agents.create', 'group') && count($context->businessGroupIds) === 1, 403);
+                if (! app(BusinessGroupReferenceReader::class)->lockActiveForAssignment($context->businessGroupIds[0])) {
+                    throw new DomainException(__('agents.validation.business_group_inactive'));
+                }
                 AgentBusinessGroupAssignment::query()->create(['agent_id' => $agent->id, 'business_group_id' => $context->businessGroupIds[0], 'effective_from' => $this->clock->now()->toDateString(), 'effective_until' => null, 'assigned_by' => $actorId, 'reason' => '代理商建档归属']);
             }
 

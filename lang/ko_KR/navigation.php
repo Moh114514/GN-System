@@ -17,7 +17,6 @@ return [
     'partner_institutions' => '협력 기관',
     'online_orders' => '주문 관리',
     'offline_orders' => '주문 관리',
-    'institution_returns' => '기관 회신',
     'orders' => '주문',
     'reports' => '다차원 조회',
     'institution_sales' => '월간 매출 보고서',

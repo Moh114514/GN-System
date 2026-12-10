@@ -2,6 +2,14 @@
 
 return [
     'errors' => [
+        'business_group_confirm_future' => '请先确认撤销待生效的成员归属。',
+        'business_group_history_locked' => '该历史期间存在订单归属快照。请先复核历史订单及账单；系统不会重写历史归属。',
+        'business_group_history_requires_super_admin' => '修改已结束的历史归属、回溯开始日期或把结束日期改到昨天之前，需要超级管理员权限。',
+        'business_group_start_locked' => '已生效归属不能调整开始日期；待生效归属不得改为过去日期。',
+        'business_group_position_period' => '新有效期无法包含已有岗位，请先核对岗位的生效日期。',
+        'business_group_cancel_only_future' => '仅可撤销今天开始或待生效的归属。',
+        'business_group_transfer_invalid' => '请选择不同的有效业务组，转移日期须为今天或之后且在原归属有效期内。',
+        'business_group_conflict_detail' => '冲突归属：:user · :group · :roles（:from 至 :until）；最早可接续日期：:next。',
         'dingtalk_mention_type_invalid' => '钉钉提及类型仅支持 User ID 或手机号。',
         'dingtalk_mention_type_required' => '填写提及值时必须选择提及类型。',
         'dingtalk_mention_value_required' => '钉钉提及值不能为空。',
@@ -35,6 +43,10 @@ return [
         'business_group_agents_must_be_reassigned' => '该业务组仍有当前代理商归属，请先结束或转移代理商归属。',
     ],
     'audit' => [
+        'business_group_member_period_changed' => '修改成员归属有效期',
+        'business_group_member_transferred' => '转移业务组成员',
+        'business_group_member_cancelled' => '撤销成员归属',
+        'business_group_agent_cancelled' => '撤销代理商归属',
         'dingtalk_mention_updated' => '钉钉提及绑定已更新',
         'impersonation_started' => '开始模拟用户身份',
         'impersonation_stopped' => '结束模拟用户身份',

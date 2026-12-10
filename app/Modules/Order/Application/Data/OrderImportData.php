@@ -13,7 +13,7 @@ final readonly class OrderImportData
         public string $projectName,
         public int $amountKrw,
         public ?CarbonImmutable $scheduledAt,
-        public ?CarbonImmutable $completedOn,
+        public CarbonImmutable $completedOn,
         public ?string $translatorName,
         public ?string $notes,
         public ?string $importBatchId,

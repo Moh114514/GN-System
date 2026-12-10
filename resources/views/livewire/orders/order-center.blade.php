@@ -41,7 +41,6 @@
             @endif
             <flux:select class="w-36" wire:model.live="dateField" size="sm" :aria-label="__('orders.fields.date_field')">
                 <flux:select.option value="created_at">{{ __('orders.fields.created_date') }}</flux:select.option>
-                <flux:select.option value="completed_at">{{ __('orders.fields.completed_date') }}</flux:select.option>
                 <flux:select.option value="occurred_on">{{ __('orders.fields.business_date') }}</flux:select.option>
             </flux:select>
             <flux:input class="w-40" type="date" wire:model.live="dateFrom" size="sm" :aria-label="__('orders.fields.date_from')" />
@@ -89,18 +88,25 @@
                         <div class="min-w-0 flex-1">
                             <div class="text-xs font-medium text-zinc-600 dark:text-zinc-300">{{ $order['customer_code'] }}</div>
                             <div class="mt-1 line-clamp-2 break-words text-lg font-bold leading-6 text-teal-700 group-hover:underline" title="{{ $order['customer_name'] }}">{{ $order['customer_name'] }}</div>
-                            <div class="mt-1 flex min-w-0 items-start gap-1.5 text-sm font-medium text-teal-700 dark:text-teal-300">
-                                <flux:icon.building-office class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                                <span class="line-clamp-2 break-words">{{ $order['institution'] }}</span>
-                            </div>
                         </div>
                         <span class="crm-pill shrink-0 {{ $order['status'] === 'completed' ? 'tone-green' : ($order['status'] === 'cancelled' ? 'tone-red' : 'tone-amber') }}">{{ ['pending' => __('orders.statuses.pending'), 'completed' => __('orders.statuses.completed'), 'cancelled' => __('orders.statuses.cancelled')][$order['status']] ?? $order['status'] }}</span>
                     </div>
+                    <div class="mt-1 flex min-w-0 items-start justify-between gap-2">
+                        <div class="flex min-w-0 items-start gap-1.5 text-sm font-medium text-teal-700 dark:text-teal-300">
+                            <flux:icon.building-office class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                            <span class="line-clamp-2 break-words" title="{{ $order['institution'] }}">{{ $order['institution'] }}</span>
+                        </div>
+                        @if ($order['occurred_on'])
+                            <time datetime="{{ $order['occurred_on'] }}" class="shrink-0 text-right text-sm tabular-nums text-zinc-600 dark:text-zinc-300">
+                                <span class="sr-only">{{ __('orders.fields.occurred_on') }}</span>{{ $order['occurred_on'] }}
+                            </time>
+                        @endif
+                    </div>
+                    <div class="mt-1 break-words text-xs font-medium text-zinc-600 dark:text-zinc-300">{{ $order['source_type'] === 'direct' ? __('orders.sources.direct') : __('orders.sources.agent') }}{{ $order['source'] ? ' · '.$order['source'] : '' }}</div>
 
                     <div class="mt-3 border-t border-zinc-200 pt-3 dark:border-zinc-700">
                         <div class="text-xs text-zinc-500">{{ __('orders.fields.project_name') }}</div>
                         <div class="mt-1 line-clamp-2 break-words font-medium leading-5 text-zinc-900 dark:text-zinc-50" title="{{ $order['project_name'] }}">{{ $order['project_name'] }}</div>
-                        <div class="mt-1 truncate text-xs font-medium text-zinc-600 dark:text-zinc-300">{{ $order['source_type'] === 'direct' ? __('orders.sources.direct') : __('orders.sources.agent') }} · {{ $order['source'] }}</div>
                     </div>
 
                     <div class="mt-auto flex flex-wrap items-end justify-between gap-2 pt-3">
@@ -109,13 +115,9 @@
                             <div class="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">₩ {{ number_format($order['amount_krw']) }}</div>
                         </div>
                         <div class="text-right text-xs">
-                            @if ($order['occurred_on'])
-                                <div class="tabular-nums text-sm text-zinc-600 dark:text-zinc-300">{{ $order['occurred_on'] }}</div>
-                                <div class="mt-1 text-xs text-zinc-500">{{ __('orders.fields.settlement_period') }} · {{ substr($order['occurred_on'], 0, 7) }}</div>
-                            @endif
-                            @if ($order['status'] === 'completed' && $order['completion_precision'] === 'datetime' && $order['completed_at'])
-                                <div class="{{ $order['occurred_on'] ? 'mt-1' : '' }} text-xs text-zinc-500">{{ __('orders.fields.completed_time') }}</div>
-                                <div class="mt-0.5 tabular-nums">{{ $order['completed_at'] }}</div>
+                            @if ($order['settlement_date'])
+                                <div class="text-zinc-500 dark:text-zinc-400">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</div>
+                                <div class="mt-1 font-semibold tabular-nums text-red-700 dark:text-red-400">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</div>
                             @elseif ($order['status'] !== 'completed' && ! $order['occurred_on'] && $order['created_at'])
                                 <div class="text-xs text-zinc-500">{{ __('orders.fields.created_at') }}</div>
                                 <div class="mt-1 tabular-nums">{{ $order['created_at'] }}</div>

@@ -205,19 +205,7 @@ final readonly class ImportBatchCommitter
             $projectName = $this->nullableString($data['project_name'] ?? null);
             $institutionName = $this->nullableString($data['institution'] ?? null);
             if ($amountKrw > 0 && $projectName !== null && $institutionName !== null) {
-                $institutionId = $this->institutionId($institutionName);
-                $orderId = $this->orders->upsertOrder(new OrderImportData(
-                    customerId: $customerId,
-                    institutionId: $institutionId,
-                    agentId: $agentId,
-                    projectName: $projectName,
-                    amountKrw: $amountKrw,
-                    scheduledAt: $this->carbon($data['scheduled_on'] ?? null),
-                    completedOn: $this->carbon($data['scheduled_on'] ?? null),
-                    translatorName: $this->nullableString($data['translator_name'] ?? null),
-                    notes: $this->nullableString($data['notes'] ?? null),
-                    importBatchId: $batch->id,
-                ));
+                $orderId = $this->importCompletedOrder($batch, $row, $data, $customerId, $agentId);
             }
 
             foreach ([
@@ -269,33 +257,54 @@ final readonly class ImportBatchCommitter
                 ));
             }
 
-            $orderId = $this->orders->upsertOrder(new OrderImportData(
-                customerId: $customerId,
-                institutionId: $this->institutionId($this->requiredString($data, 'institution')),
-                agentId: $agentId,
-                projectName: $this->requiredString($data, 'project_name'),
-                amountKrw: (int) $data['amount_krw'],
-                scheduledAt: $this->carbon($data['scheduled_on'] ?? null),
-                completedOn: $this->carbon($data['scheduled_on'] ?? null),
-                translatorName: $this->nullableString($data['translator_name'] ?? null),
-                notes: $this->nullableString($data['notes'] ?? null),
-                importBatchId: $batch->id,
-            ));
-
-            $this->settlements->recordCommission(new CommissionImportData(
-                orderId: $orderId,
-                agentId: $agentId,
-                rateBps: (int) $data['rate_bps'],
-                amountKrw: (int) $data['commission_krw'],
-                ruleSnapshot: [
-                    'source' => 'historical_import',
-                    'institution' => $data['institution'],
-                    'rate_bps' => (int) $data['rate_bps'],
-                ],
-                overrideReason: '历史明细保留原比例',
-                importBatchId: $batch->id,
-            ));
+            $this->importCompletedOrder($batch, $row, $data, $customerId, $agentId);
         }
+    }
+
+    /** @param array<string, mixed> $data */
+    private function importCompletedOrder(ImportBatch $batch, ImportRow $row, array $data, int $customerId, int $agentId): int
+    {
+        $errors = HistoricalOrderFacts::errors($data);
+        if ($errors !== []) {
+            throw new RuntimeException(__('data_import.historical_order_error', ['row' => $row->source_row, 'errors' => implode(' ', $errors)]));
+        }
+
+        $institution = $this->requiredString($data, 'institution');
+        $orderAmount = (int) $data['amount_krw'];
+        $rateBps = (int) $data['rate_bps'];
+        $commissionAmount = (int) $data['commission_krw'];
+        $orderId = $this->orders->upsertOrder(new OrderImportData(
+            customerId: $customerId,
+            institutionId: $this->institutionId($institution),
+            agentId: $agentId,
+            projectName: $this->requiredString($data, 'project_name'),
+            amountKrw: $orderAmount,
+            scheduledAt: $this->carbon($data['scheduled_on'] ?? null),
+            completedOn: CarbonImmutable::parse($this->requiredString($data, 'occurred_on')),
+            translatorName: $this->nullableString($data['translator_name'] ?? null),
+            notes: $this->nullableString($data['notes'] ?? null),
+            importBatchId: $batch->id,
+        ));
+
+        $this->settlements->recordCommission(new CommissionImportData(
+            orderId: $orderId,
+            agentId: $agentId,
+            rateBps: $rateBps,
+            amountKrw: $commissionAmount,
+            ruleSnapshot: [
+                'source' => 'historical_import',
+                'profile' => $row->profile->value,
+                'source_row' => $row->source_row,
+                'institution' => $institution,
+                'rate_bps' => $rateBps,
+                'order_amount_krw' => $orderAmount,
+                'commission_amount_krw' => $commissionAmount,
+            ],
+            overrideReason: '历史导入保留原比例及金额',
+            importBatchId: $batch->id,
+        ));
+
+        return $orderId;
     }
 
     private function commitSettlements(ImportBatch $batch): void

@@ -741,6 +741,46 @@ class PhaseFiveSettlementTest extends TestCase
         app(AgentCommissionContextReader::class)->forMonth($this->agent->id, CarbonImmutable::parse('2026-07-01'));
     }
 
+    public function test_order_center_and_detail_use_linked_due_date_and_do_not_guess_historical_due_date(): void
+    {
+        $orderId = $this->createCompletedOrder(100000);
+        $run = app(SettlementRunManager::class)->start('manual', $this->admin->id);
+        $bill = Settlement::query()->where('settlement_run_id', $run->id)->firstOrFail();
+        $bill->update(['payment_due_on' => '2026-08-17']);
+
+        foreach ([route('orders.index'), route('orders.show', $orderId)] as $url) {
+            $this->actingAs($this->admin)->get($url)->assertOk()
+                ->assertSee(__('orders.fields.settlement_date'))
+                ->assertSee('2026-08-17')
+                ->assertDontSee(__('orders.fields.expected_settlement_date'));
+        }
+
+        $bill->update(['payment_due_on' => null]);
+        foreach ([route('orders.index'), route('orders.show', $orderId)] as $url) {
+            $this->get($url)->assertOk()
+                ->assertSee(__('orders.fields.unverified_settlement_date'))
+                ->assertDontSee('2026-08-10');
+        }
+        $this->get(route('orders.show', $orderId))->assertOk()
+            ->assertSee(__('orders.detail.promotion_and_settlement'))
+            ->assertSee(__('orders.fields.created_at'))
+            ->assertDontSee(__('orders.fields.completed_time'));
+    }
+
+    public function test_business_anomaly_command_reports_only_active_completed_agent_orders_missing_commission(): void
+    {
+        $missing = $this->createCompletedOrder(10000);
+        $deleted = $this->createCompletedOrder(20000);
+        $this->createCompletedOrder(30000);
+        DB::table('order_commissions')->whereIn('order_id', [$missing, $deleted])->delete();
+        DB::table('orders')->where('id', $deleted)->update(['deleted_at' => now()]);
+
+        $this->assertSame(0, Artisan::call('app:business-anomalies'));
+        $output = Artisan::output();
+        $this->assertMatchesRegularExpression('/已完成代理商订单缺少推广费快照\s*\|\s*1\s*\|\s*'.preg_quote((string) $missing, '/').'\s*\|/u', $output);
+        $this->assertDatabaseMissing('order_commissions', ['order_id' => $missing]);
+    }
+
     public function test_business_anomaly_command_reports_missing_due_date_without_mutating_it(): void
     {
         $settlement = Settlement::query()->create([
@@ -2704,6 +2744,74 @@ class PhaseFiveSettlementTest extends TestCase
         $settlement = Settlement::query()->where('settlement_run_id', $run->id)->firstOrFail();
         $this->assertSame(1000, DB::table('settlement_items')->where('settlement_id', $settlement->id)->count());
         $this->assertLessThan(300, $duration);
+    }
+
+    public function test_settlement_dates_pick_the_newest_settlement_and_flag_missing_due_dates(): void
+    {
+        $orderId = $this->createCompletedOrder(10005);
+        $commissionId = (int) DB::table('order_commissions')->where('order_id', $orderId)->value('id');
+        $insertSettlement = function (string $periodStart, string $periodEnd, ?string $dueOn, string $status) use ($commissionId): int {
+            $settlementId = (int) DB::table('settlements')->insertGetId([
+                'agent_id' => $this->agent->id,
+                'period_start' => $periodStart,
+                'period_end' => $periodEnd,
+                'status' => $status,
+                'payment_due_on' => $dueOn,
+                'total_consumption_krw' => 10005,
+                'total_commission_krw' => 1001,
+                'payout_amount_cny_fen' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            DB::table('settlement_items')->insert([
+                'settlement_id' => $settlementId,
+                'order_commission_id' => $commissionId,
+                'consumption_krw' => 10005,
+                'commission_krw' => 1001,
+                'rule_snapshot' => json_encode(['source' => 'test']),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return $settlementId;
+        };
+        $insertSettlement('2026-06-01', '2026-06-30', '2026-07-10', 'settled');
+        $insertSettlement('2026-07-01', '2026-07-31', '2026-08-10', 'settled');
+        $insertSettlement('2026-08-01', '2026-08-31', '2026-09-10', 'pending_review');
+
+        $dates = app(OrderFinancialReader::class)->settlementDates([
+            $orderId => ['occurred_on' => '2026-07-15', 'source_type' => 'agent'],
+        ]);
+        $this->assertSame(['date' => '2026-09-10', 'state' => 'confirmed'], $dates[$orderId]);
+
+        $unverifiedOrderId = $this->createCompletedOrder(20000);
+        $unverifiedCommissionId = (int) DB::table('order_commissions')->where('order_id', $unverifiedOrderId)->value('id');
+        $unverifiedSettlementId = (int) DB::table('settlements')->insertGetId([
+            'agent_id' => $this->agent->id,
+            'period_start' => '2026-09-01',
+            'period_end' => '2026-09-30',
+            'status' => 'settled',
+            'payment_due_on' => null,
+            'total_consumption_krw' => 20000,
+            'total_commission_krw' => 2000,
+            'payout_amount_cny_fen' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('settlement_items')->insert([
+            'settlement_id' => $unverifiedSettlementId,
+            'order_commission_id' => $unverifiedCommissionId,
+            'consumption_krw' => 20000,
+            'commission_krw' => 2000,
+            'rule_snapshot' => json_encode(['source' => 'test']),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $unverifiedDate = app(OrderFinancialReader::class)->settlementDates([
+            $unverifiedOrderId => ['occurred_on' => '2026-07-15', 'source_type' => 'agent'],
+        ]);
+        $this->assertSame(['date' => null, 'state' => 'unverified'], $unverifiedDate[$unverifiedOrderId]);
     }
 
     private function createCompletedOrder(int $amount): int

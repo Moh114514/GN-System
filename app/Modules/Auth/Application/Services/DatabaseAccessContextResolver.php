@@ -38,7 +38,7 @@ final class DatabaseAccessContextResolver implements AccessContextResolver
 
     public function recordScopeChange(array $businessGroupIds, array $userIds = []): void
     {
-        $members = DB::table('business_group_memberships')->whereIn('business_group_id', $businessGroupIds)->pluck('user_id')->map(fn ($id): int => (int) $id)->all();
+        $members = DB::table('business_group_memberships')->whereNull('cancelled_at')->whereIn('business_group_id', $businessGroupIds)->pluck('user_id')->map(fn ($id): int => (int) $id)->all();
         DB::table('users')->whereIn('id', array_values(array_unique([...$userIds, ...$members])))->increment('permission_version');
     }
 
@@ -54,10 +54,10 @@ final class DatabaseAccessContextResolver implements AccessContextResolver
         $roleKeys = $roles->pluck('key')->all();
         $date = $this->clock->now()->toDateString();
         $groupIds = DB::table('business_group_memberships as m')->join('business_groups as g', 'g.id', '=', 'm.business_group_id')
-            ->where('m.user_id', $user->id)->where('g.is_active', true)->whereDate('m.effective_from', '<=', $date)
+            ->whereNull('m.cancelled_at')->where('m.user_id', $user->id)->where('g.is_active', true)->whereDate('m.effective_from', '<=', $date)
             ->where(fn ($q) => $q->whereNull('m.effective_until')->orWhereDate('m.effective_until', '>=', $date))
             ->orderBy('g.id')->pluck('g.id')->map(fn ($id): int => (int) $id)->unique()->values()->all();
-        $groupUserIds = $groupIds === [] ? [] : DB::table('business_group_memberships')->whereIn('business_group_id', $groupIds)
+        $groupUserIds = $groupIds === [] ? [] : DB::table('business_group_memberships')->whereNull('cancelled_at')->whereIn('business_group_id', $groupIds)
             ->whereDate('effective_from', '<=', $date)->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date))
             ->orderBy('user_id')->pluck('user_id')->map(fn ($id): int => (int) $id)->unique()->values()->all();
         $agentIds = $this->agents->agentIdsForBusinessGroups($groupIds, $date);

@@ -46,9 +46,10 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
     public function assignments(): array
     {
         $groups = collect($this->groups->businessGroups())->keyBy('id');
-        $date = $this->clock->now();
+        $date = $this->clock->now()->startOfDay();
 
         return AgentBusinessGroupAssignment::query()
+            ->withoutGlobalScope('not_cancelled')
             ->whereIn('business_group_id', array_keys($groups->all()))
             ->with('agent')
             ->orderByDesc('effective_from')
@@ -65,7 +66,10 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
                 'effective_from' => $assignment->effective_from->format('Y-m-d'),
                 'effective_until' => $assignment->effective_until?->format('Y-m-d'),
                 'reason' => (string) $assignment->reason,
-                'is_current' => $assignment->effective_from->lte($date)
+                'cancelled_at' => $assignment->getAttribute('cancelled_at'),
+                'cancellation_reason' => $assignment->getAttribute('cancellation_reason'),
+                'is_future' => $assignment->getAttribute('cancelled_at') === null && $assignment->effective_from->gt($date),
+                'is_current' => $assignment->getAttribute('cancelled_at') === null && $assignment->effective_from->lte($date)
                     && ($assignment->effective_until === null || $assignment->effective_until->gte($date)),
             ])
             ->all();
@@ -84,6 +88,7 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
             ->whereNotExists(function ($query) use ($date): void {
                 $query->selectRaw('1')
                     ->from('agent_business_group_assignments')
+                    ->whereNull('agent_business_group_assignments.cancelled_at')
                     ->whereColumn('agent_business_group_assignments.agent_id', 'agents.id')
                     ->whereDate('effective_from', '<=', $date)
                     ->where(function ($range) use ($date): void {
@@ -122,7 +127,7 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
 
         try {
             DB::transaction(function () use ($agentId, $businessGroupId, $from, $until, $reason, $actorId, $ipAddress): void {
-                if (! $this->groups->exists($businessGroupId)) {
+                if (! $this->groups->lockActiveForAssignment($businessGroupId)) {
                     throw new DomainException(__('agents.validation.business_group_inactive'));
                 }
                 $agent = Agent::query()->lockForUpdate()->findOrFail($agentId);
@@ -173,6 +178,38 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
         }
     }
 
+    public function assignmentsEndingOnOrAfter(int $businessGroupId, string $date): array
+    {
+        return AgentBusinessGroupAssignment::query()->where('business_group_id', $businessGroupId)
+            ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date))
+            ->with('agent')->orderBy('effective_from')->orderBy('id')->get()
+            ->map(fn (AgentBusinessGroupAssignment $assignment): array => [
+                'id' => $assignment->id,
+                'agent_name' => (string) $assignment->agent?->name,
+                'effective_from' => $assignment->effective_from->toDateString(),
+                'effective_until' => $assignment->effective_until?->toDateString(),
+            ])->all();
+    }
+
+    public function cancelAssignment(int $assignmentId, string $reason, int $actorId, ?string $ipAddress): void
+    {
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new DomainException(__('agents.validation.business_group_reason_required'));
+        }
+        DB::transaction(function () use ($assignmentId, $reason, $actorId, $ipAddress): void {
+            $assignment = AgentBusinessGroupAssignment::query()->lockForUpdate()->findOrFail($assignmentId);
+            app(PermissionChecker::class)->authorizeManagement('config.business_groups.agents.end', $actorId, $assignment->business_group_id);
+            if ($assignment->effective_from->toDateString() < $this->clock->now()->toDateString()) {
+                throw new DomainException(__('auth.errors.business_group_cancel_only_future'));
+            }
+            $assignment->update(['cancelled_at' => $this->clock->realNow(), 'cancelled_by' => $actorId, 'cancellation_reason' => $reason]);
+            app(AccessContextResolver::class)->recordScopeChange([$assignment->business_group_id]);
+            $this->audit->record(__('auth.audit.business_group_agent_cancelled'), ['reason' => $reason], $actorId,
+                $assignment, 'agent-business-groups', 'cancelled', $ipAddress);
+        });
+    }
+
     public function endAssignment(int $assignmentId, string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void
     {
         $until = $this->parseDate($effectiveUntil);
@@ -181,24 +218,43 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
             throw new DomainException(__('agents.validation.business_group_reason_required'));
         }
 
-        DB::transaction(function () use ($assignmentId, $until, $reason, $actorId, $ipAddress): void {
-            $assignment = AgentBusinessGroupAssignment::query()->lockForUpdate()->findOrFail($assignmentId);
-            app(PermissionChecker::class)->authorizeManagement('config.business_groups.agents.end', $actorId, (int) $assignment->business_group_id);
-            if ($until->lt($assignment->effective_from)) {
-                throw new DomainException(__('agents.validation.business_group_date_order_invalid'));
+        try {
+            DB::transaction(function () use ($assignmentId, $until, $reason, $actorId, $ipAddress): void {
+                $assignment = AgentBusinessGroupAssignment::query()->lockForUpdate()->findOrFail($assignmentId);
+                app(PermissionChecker::class)->authorizeManagement('config.business_groups.agents.end', $actorId, (int) $assignment->business_group_id);
+                if ($until->lt($assignment->effective_from)) {
+                    throw new DomainException(__('agents.validation.business_group_date_order_invalid'));
+                }
+                $today = $this->clock->now()->toDateString();
+                $yesterday = $this->clock->now()->subDay()->toDateString();
+                $oldUntil = $assignment->effective_until?->toDateString();
+                $newUntil = $until->toDateString();
+                $routineTruncation = ($oldUntil === null || $oldUntil >= $today) && $newUntil === $yesterday;
+                $historical = ($oldUntil !== null && $oldUntil < $today) || $newUntil < $yesterday;
+                if (! $routineTruncation && $historical
+                    && ! app(AccessContextResolver::class)->forUserId($actorId)->isSuperAdmin()) {
+                    throw new DomainException(__('auth.errors.business_group_history_requires_super_admin'));
+                }
+                $assignment->update(['effective_until' => $newUntil]);
+                app(AccessContextResolver::class)->recordScopeChange([(int) $assignment->business_group_id]);
+                $this->audit->record(
+                    description: __('agents.audit.business_group_assignment_ended'),
+                    properties: ['assignment_id' => $assignment->id, 'effective_until' => $newUntil, 'reason' => $reason],
+                    causerId: $actorId,
+                    subject: $assignment,
+                    logName: 'agent-business-groups',
+                    event: 'ended',
+                    ipAddress: $ipAddress,
+                );
+            });
+        } catch (QueryException $exception) {
+            if ($exception->getCode() === '23P01'
+                && str_contains($exception->getMessage(), 'agent_business_group_assignments_overlap_exclude')) {
+                throw new DomainException(__('agents.validation.business_group_assignment_overlap'), previous: $exception);
             }
-            $assignment->update(['effective_until' => $until->toDateString()]);
-            app(AccessContextResolver::class)->recordScopeChange([(int) $assignment->business_group_id]);
-            $this->audit->record(
-                description: __('agents.audit.business_group_assignment_ended'),
-                properties: ['assignment_id' => $assignment->id, 'effective_until' => $until->toDateString(), 'reason' => $reason],
-                causerId: $actorId,
-                subject: $assignment,
-                logName: 'agent-business-groups',
-                event: 'ended',
-                ipAddress: $ipAddress,
-            );
-        });
+
+            throw $exception;
+        }
     }
 
     private function parseDate(string $value): CarbonImmutable

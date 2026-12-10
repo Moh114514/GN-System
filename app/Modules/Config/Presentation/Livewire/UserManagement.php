@@ -45,6 +45,23 @@ class UserManagement extends Component
 
     public string $businessGroupDeactivateReason = '';
 
+    public bool $confirmCancelFutureMemberships = false;
+
+    public ?int $lifecycleId = null;
+
+    public string $lifecycleAction = '';
+
+    public string $lifecycleFrom = '';
+
+    public string $lifecycleUntil = '';
+
+    public string $lifecycleTarget = '';
+
+    public string $lifecycleReason = '';
+
+    /** @var array<string, mixed> */
+    public array $lifecycleContext = [];
+
     public string $membershipGroupId = '';
 
     public string $membershipUserId = '';
@@ -195,6 +212,7 @@ class UserManagement extends Component
         if ($group === null) {
             return;
         }
+        $this->closePanels();
         $this->editingBusinessGroupId = $id;
         $this->businessGroupCode = (string) $group['code'];
         $this->businessGroupName = (string) $group['name'];
@@ -237,6 +255,7 @@ class UserManagement extends Component
 
     public function beginReplaceBusinessGroupBd(int $id): void
     {
+        $this->closePanels();
         $this->replacingBusinessGroupId = $id;
         $this->replacementBdUserId = '';
         $this->replacementEffectiveFrom = app(BusinessClock::class)->now()->toDateString();
@@ -273,14 +292,18 @@ class UserManagement extends Component
 
     public function beginBusinessGroupDeactivation(int $id): void
     {
+        abort_unless(auth()->user()->hasPermission('config.business_groups.deactivate'), 403);
+        $this->closePanels();
         $this->deactivatingBusinessGroupId = $id;
         $this->businessGroupDeactivateReason = '';
+        $this->confirmCancelFutureMemberships = false;
     }
 
     public function cancelBusinessGroupDeactivation(): void
     {
         $this->deactivatingBusinessGroupId = null;
         $this->businessGroupDeactivateReason = '';
+        $this->confirmCancelFutureMemberships = false;
     }
 
     public function deactivateBusinessGroup(ConfigurationUserCoordinator $users): void
@@ -295,6 +318,7 @@ class UserManagement extends Component
                 $this->businessGroupDeactivateReason,
                 (int) Auth::id(),
                 request()->ip(),
+                $this->confirmCancelFutureMemberships,
             );
             if ($this->selectedBusinessGroupId === $this->deactivatingBusinessGroupId) {
                 $this->selectedBusinessGroupId = null;
@@ -328,6 +352,7 @@ class UserManagement extends Component
 
     public function beginMembershipEnd(int $membershipId): void
     {
+        $this->closePanels();
         $this->endingMembershipId = $membershipId;
         $this->membershipEndDate = '';
         $this->membershipEndReason = '';
@@ -384,6 +409,7 @@ class UserManagement extends Component
 
     public function beginAssignmentEnd(int $assignmentId): void
     {
+        $this->closePanels();
         $this->endingAssignmentId = $assignmentId;
         $this->assignmentEndDate = '';
         $this->assignmentEndReason = '';
@@ -415,6 +441,78 @@ class UserManagement extends Component
         }, __('config.user_management.toast.agent_assignment_ended'));
     }
 
+    public function beginLifecycle(string $action, int $id, ConfigurationUserCoordinator $users): void
+    {
+        abort_unless(in_array($action, ['edit', 'transfer', 'cancel_member', 'cancel_agent'], true), 422);
+        $member = $action !== 'cancel_agent';
+        abort_unless(auth()->user()->hasPermission('config.business_groups.view')
+            && auth()->user()->hasPermission($member ? 'config.business_groups.members.end' : 'config.business_groups.agents.end'), 403);
+        $rows = $member ? $users->memberships() : $users->agentAssignments();
+        $row = collect($rows)->firstWhere('id', $id);
+        abort_if($row === null || $row['cancelled_at'] !== null, 404);
+        $this->closePanels();
+        $this->lifecycleId = $id;
+        $this->lifecycleAction = $action;
+        $this->lifecycleFrom = $action === 'transfer' ? app(BusinessClock::class)->now()->toDateString() : $row['effective_from'];
+        $this->lifecycleUntil = $row['effective_until'] ?? '';
+        $this->lifecycleContext = [
+            'subject' => (string) ($row['user_name'] ?? $row['agent_name'] ?? ''),
+            'roles' => $member ? implode(' / ', array_map(
+                static fn (string $key): string => __('config.user_management.roles.'.$key),
+                $row['position_roles'] ?? [],
+            )) : '',
+            'group' => trim((string) (($row['group_code'] ?? '').' · '.($row['group_name'] ?? '')), ' ·'),
+            'period' => $row['effective_from'].' — '.($row['effective_until'] ?? __('config.user_management.open_ended')),
+            'is_current' => (bool) ($row['is_current'] ?? false),
+        ];
+    }
+
+    public function closeLifecycle(): void
+    {
+        $this->reset('lifecycleId', 'lifecycleAction', 'lifecycleFrom', 'lifecycleUntil', 'lifecycleTarget', 'lifecycleReason', 'lifecycleContext');
+        $this->resetValidation(['lifecycleFrom', 'lifecycleUntil', 'lifecycleTarget', 'lifecycleReason']);
+    }
+
+    /** Closes every inline panel so only one administrative action is open at a time. */
+    private function closePanels(): void
+    {
+        $this->reset(
+            'editingBusinessGroupId', 'businessGroupCode', 'businessGroupName',
+            'replacingBusinessGroupId', 'replacementBdUserId', 'replacementReason',
+            'deactivatingBusinessGroupId', 'businessGroupDeactivateReason', 'confirmCancelFutureMemberships',
+            'endingMembershipId', 'membershipEndDate', 'membershipEndReason',
+            'endingAssignmentId', 'assignmentEndDate', 'assignmentEndReason',
+        );
+        $this->closeLifecycle();
+        $this->resetValidation();
+    }
+
+    public function saveLifecycle(ConfigurationUserCoordinator $users): void
+    {
+        $this->validate([
+            'lifecycleId' => ['required', 'integer', 'min:1'],
+            'lifecycleAction' => ['required', 'in:edit,transfer,cancel_member,cancel_agent'],
+            'lifecycleFrom' => ['required_if:lifecycleAction,edit,transfer', 'nullable', 'date_format:Y-m-d'],
+            'lifecycleUntil' => ['nullable', 'date_format:Y-m-d'],
+            'lifecycleTarget' => ['required_if:lifecycleAction,transfer', 'nullable', 'integer', 'min:1'],
+            'lifecycleReason' => ['required', 'string', 'max:2000'],
+        ]);
+        $this->run(function () use ($users): void {
+            $id = (int) $this->lifecycleId;
+            $reason = $this->lifecycleReason;
+            $actor = (int) Auth::id();
+            $ip = request()->ip();
+            match ($this->lifecycleAction) {
+                'edit' => $users->updateMembershipPeriod($id, $this->lifecycleFrom, $this->lifecycleUntil ?: null, $reason, $actor, $ip),
+                'transfer' => $users->transferMember($id, (int) $this->lifecycleTarget, $this->lifecycleFrom, $reason, $actor, $ip),
+                'cancel_member' => $users->cancelMembership($id, $reason, $actor, $ip),
+                'cancel_agent' => $users->cancelAssignment($id, $reason, $actor, $ip),
+                default => abort(422),
+            };
+            $this->closeLifecycle();
+        }, __('config.user_management.lifecycle.saved'));
+    }
+
     public function render(ConfigurationUserCoordinator $users): View
     {
         abort_unless(auth()->user()->hasPermission('config.users.view') || auth()->user()->hasPermission('config.business_groups.view'), 403);
@@ -430,6 +528,8 @@ class UserManagement extends Component
 
         return view('livewire.configuration.user-management', [
             'users' => $records,
+            'businessDate' => app(BusinessClock::class)->now()->toDateString(),
+            'deactivationPreview' => ! $canViewGroups || $this->deactivatingBusinessGroupId === null ? null : $users->deactivationPreview($this->deactivatingBusinessGroupId, (int) Auth::id()),
             'businessGroups' => $canViewGroups ? $users->businessGroups() : [],
             'businessGroupSummaries' => $canViewGroups ? $users->businessGroupSummaries() : [],
             'businessGroupDetails' => ! $canViewGroups || $this->selectedBusinessGroupId === null ? null : $users->businessGroupDetails($this->selectedBusinessGroupId),

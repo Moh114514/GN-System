@@ -425,8 +425,11 @@ class DirectCustomerOrderCommissionTest extends TestCase
         $this->assertSame(3000, $adminDetail['financial']['commission']['amount_krw']);
         $this->get(route('orders.show', $orderId))
             ->assertOk()
-            ->assertSee(__('orders.detail.direct_commission_title'))
-            ->assertSee('3,000');
+            ->assertDontSee('<h3 class="font-semibold">'.__('orders.detail.direct_commission_title').'</h3>', false)
+            ->assertDontSee('3,000')
+            ->assertDontSee(__('orders.values.unknown_agent'))
+            ->assertSee(__('orders.fields.expected_settlement_date'))
+            ->assertSee('2026-10-10');
         $this->assertDatabaseHas('direct_order_commissions', [
             'order_id' => $orderId,
             'owner_id' => $this->manager->id,

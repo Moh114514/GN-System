@@ -157,7 +157,6 @@ class ConfigurationNavigationTest extends TestCase
             'offline-channel-customers',
             'offline-channel-orders',
             'institution-monthly-sales',
-            'institution-returns',
             'auxiliary-nav-group',
             'auxiliary-reminders',
             'auxiliary-reports',
@@ -210,8 +209,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringNotContainsString('data-test="offline-channel-agents"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="offline-channel-bd-commissions"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="offline-channel-team-overview"', $customerServiceNavigation);
-        $this->assertStringContainsString('data-test="institution-nav-group"', $customerServiceNavigation);
-        $this->assertStringContainsString('data-test="institution-returns"', $customerServiceNavigation);
+        $this->assertStringNotContainsString('data-test="institution-nav-group"', $customerServiceNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $customerServiceNavigation);
 
@@ -223,8 +222,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringContainsString('data-test="offline-channel-team-overview"', $bdNavigation);
         $this->assertStringContainsString('data-test="offline-channel-agents"', $bdNavigation);
         $this->assertStringContainsString('data-test="offline-channel-bd-commissions"', $bdNavigation);
-        $this->assertStringContainsString('data-test="institution-nav-group"', $bdNavigation);
-        $this->assertStringContainsString('data-test="institution-returns"', $bdNavigation);
+        $this->assertStringNotContainsString('data-test="institution-nav-group"', $bdNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="online-direct-nav-group"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $bdNavigation);
@@ -238,8 +237,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringContainsString('data-test="online-direct-team-overview"', $directNavigation);
         $this->assertStringContainsString('data-test="auxiliary-reminders"', $directNavigation);
         $this->assertStringContainsString('data-test="auxiliary-reports"', $directNavigation);
-        $this->assertStringContainsString('data-test="institution-nav-group"', $directNavigation);
-        $this->assertStringContainsString('data-test="institution-returns"', $directNavigation);
+        $this->assertStringNotContainsString('data-test="institution-nav-group"', $directNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $directNavigation);
         $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $directNavigation);
         $this->assertStringNotContainsString('data-test="offline-channel-nav-group"', $directNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $directNavigation);
@@ -263,7 +262,6 @@ class ConfigurationNavigationTest extends TestCase
             'offline-channel-agents',
             'offline-channel-customers',
             'institution-monthly-sales',
-            'institution-returns',
             'configuration-subnav-employees',
             'configuration-subnav-institutions',
             'configuration-subnav-commissions',

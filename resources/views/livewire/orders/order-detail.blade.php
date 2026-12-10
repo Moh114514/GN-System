@@ -72,31 +72,44 @@
                 </div>
                 <dl class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.customer') }}</dt><dd class="mt-1 font-semibold"><a class="text-teal-700 hover:underline" href="{{ route('customers.show', $order['customer']['id']) }}" wire:navigate>{{ $order['customer']['name'] }}</a><span class="ml-1 text-xs font-normal text-zinc-500">{{ $order['customer']['code'] }}</span></dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.institution') }}</dt><dd class="mt-1 font-medium">{{ $order['institution']['name'] ?? __('orders.values.unknown_institution') }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.agent') }}</dt><dd class="mt-1 font-medium">{{ $order['agent']['name'] ?? __('orders.values.unknown_agent') }}</dd></div>
+                    <div class="flex min-w-0 items-start justify-between gap-3 sm:col-span-2">
+                        <div class="min-w-0">
+                            <dt class="text-xs text-zinc-500">{{ __('orders.fields.institution') }}</dt>
+                            <dd class="mt-1 break-words font-medium">{{ $order['institution']['name'] ?? __('orders.values.unknown_institution') }}</dd>
+                            <dd class="mt-1 break-words text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                                @if ($order['source_type'] === 'direct')
+                                    {{ __('orders.sources.direct') }}{{ $order['customer']['direct_channel_name'] ? ' · '.$order['customer']['direct_channel_name'] : '' }}
+                                @else
+                                    {{ __('orders.sources.agent') }} · {{ $order['agent']['name'] ?? __('orders.values.unknown_agent') }}
+                                @endif
+                            </dd>
+                        </div>
+                        <div class="shrink-0 text-right">
+                            <dt class="text-xs text-zinc-500">{{ __('orders.fields.occurred_on') }}</dt>
+                            <dd class="mt-1 tabular-nums">{{ $order['occurred_on'] ?? __('orders.values.empty') }}</dd>
+                        </div>
+                    </div>
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.transaction_amount') }}</dt><dd class="mt-1 font-semibold">₩ {{ number_format($order['amount_krw']) }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.occurred_on') }}</dt><dd class="mt-1">{{ $order['occurred_on'] ?? __('orders.values.empty') }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.completed_time') }}</dt><dd class="mt-1">{{ $order['completion_precision'] === 'datetime' ? ($order['completed_at'] ?? __('orders.values.empty')) : __('orders.values.date_only') }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.settlement_period') }}</dt><dd class="mt-1">{{ $order['occurred_on'] ? substr($order['occurred_on'], 0, 7) : __('orders.values.empty') }}</dd></div>
+                    @if ($order['settlement_date'])
+                        <div><dt class="text-xs text-zinc-500">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</dt><dd class="mt-1 tabular-nums">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</dd></div>
+                    @endif
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.created_at') }}</dt><dd class="mt-1">{{ $order['created_at'] ?? __('orders.values.empty') }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.translation') }}</dt><dd class="mt-1">{{ $order['translator_name'] ?: __('orders.values.empty') }}{{ $order['translator_language'] ? ' · '.$order['translator_language'] : '' }}</dd></div>
                     <div class="sm:col-span-2"><dt class="text-xs text-zinc-500">{{ __('orders.fields.notes') }}</dt><dd class="mt-1 whitespace-pre-wrap">{{ $order['notes'] ?: __('orders.values.empty') }}</dd></div>
                 </dl>
             </section>
 
-            @if ($order['status'] === 'completed' && ($order['source_type'] !== 'direct' || ($order['financial']['commission_visible'] ?? true)))
+            @if ($order['status'] === 'completed' && $order['source_type'] === 'agent' && ! $order['deleted_at'])
                 <section class="crm-card">
-                    <h3 class="font-semibold">{{ $order['source_type'] === 'direct' ? __('orders.detail.direct_commission_title') : __('orders.detail.promotion_and_settlement') }}</h3>
+                    <h3 class="font-semibold">{{ __('orders.detail.promotion_and_settlement') }}</h3>
                     @if ($order['financial']['commission'])
-                        <dl class="mt-4 grid gap-4 {{ $order['source_type'] === 'direct' ? 'sm:grid-cols-2' : 'sm:grid-cols-3' }}">
-                            <div><dt class="text-xs text-zinc-500">{{ $order['source_type'] === 'direct' ? __('orders.fields.direct_commission') : __('orders.fields.promotion_fee') }}</dt><dd class="mt-1 font-semibold">₩ {{ number_format($order['financial']['commission']['amount_krw']) }}</dd></div>
+                        <dl class="mt-4 grid gap-4 sm:grid-cols-3">
+                            <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.promotion_fee') }}</dt><dd class="mt-1 font-semibold">₩ {{ number_format($order['financial']['commission']['amount_krw']) }}</dd></div>
                             <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.commission_rate') }}</dt><dd class="mt-1">{{ number_format($order['financial']['commission']['rate_bps'] / 100, 2) }}%</dd></div>
-                            @if ($order['source_type'] !== 'direct')
-                                <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.settlement_status') }}</dt><dd class="mt-1">{{ $order['financial']['settlement'] ? $order['financial']['settlement']['status'] : __('orders.detail.settlement_pending') }}</dd></div>
-                            @endif
+                            <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.settlement_status') }}</dt><dd class="mt-1">{{ $order['financial']['settlement'] ? $order['financial']['settlement']['status'] : __('orders.detail.settlement_pending') }}</dd></div>
                         </dl>
-                        <p class="mt-4 text-xs text-zinc-500">{{ $order['source_type'] === 'direct' ? __('orders.detail.direct_commission_description') : __('orders.detail.promotion_snapshot_description') }}</p>
-                        @if ($order['source_type'] !== 'direct' && ($order['financial']['corrections'] ?? []) !== [])
+                        <p class="mt-4 text-xs text-zinc-500">{{ __('orders.detail.promotion_snapshot_description') }}</p>
+                        @if (($order['financial']['corrections'] ?? []) !== [])
                             <div class="mt-5 border-t border-zinc-200 pt-4 dark:border-zinc-700">
                                 <h4 class="text-sm font-semibold">{{ __('orders.detail.correction_history') }}</h4>
                                 <ol class="mt-3 space-y-3">
@@ -112,7 +125,7 @@
                             </div>
                         @endif
                     @else
-                        <p class="mt-4 text-sm text-zinc-500">{{ $order['source_type'] === 'direct' ? __('orders.detail.no_direct_commission_snapshot') : __('orders.detail.no_promotion_snapshot') }}</p>
+                        <p class="mt-4 text-sm text-zinc-500">{{ __('orders.detail.no_promotion_snapshot') }}</p>
                     @endif
                 </section>
             @endif

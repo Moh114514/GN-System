@@ -973,21 +973,6 @@ select:focus[data-flux-control] {
     color: var(--crm-red);
 }
 
-.crm-metric-calendar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    margin-top: 4px;
-    color: var(--crm-muted);
-    font-size: 11px;
-}
-
-.crm-metric-calendar b {
-    color: var(--crm-ink);
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-}
-
 .crm-delta {
     display: inline-flex;
     align-items: center;

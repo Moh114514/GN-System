@@ -154,12 +154,6 @@
                                 {{ number_format($metric['value']) }}
                             @endif
                         </strong>
-                        @if ($key === 'new_customers')
-                            <div class="crm-metric-calendar" aria-label="{{ __('dashboard.metrics.calendar_new_customers') }}">
-                                <span>{{ __('dashboard.metrics.month_new_customers') }} <b>{{ number_format($snapshot['panels']['calendar_new_customers']['month'] ?? 0) }}</b></span>
-                                <span>{{ __('dashboard.metrics.quarter_new_customers') }} <b>{{ number_format($snapshot['panels']['calendar_new_customers']['quarter'] ?? 0) }}</b></span>
-                            </div>
-                        @endif
                         <span class="crm-delta {{ $metric['change'] === null ? '' : ($metric['change'] >= 0 ? 'is-positive' : 'is-negative') }}">
                             {{ __('dashboard.metrics.period_change') }}
                             @if ($metric['change'] === null)
@@ -194,8 +188,8 @@
                                 aria-label="{{ __('dashboard.panels.customer_channel_share') }}: {{ $sourceChartTooltip }}"
                                 title="{{ $sourceChartTooltip }}"
                             >
-                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_total') }} {{ number_format($customerChannelShare['total']) }} {{ __('dashboard.panels.customer_unit') }}">
-                                    <strong>{{ number_format($customerChannelShare['total']) }}</strong>
+                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_total') }} {{ number_format($customerChannelShare['total_customers']) }} {{ __('dashboard.panels.customer_unit') }}">
+                                    <strong>{{ number_format($customerChannelShare['total_customers']) }}</strong>
                                     <span>{{ __('dashboard.panels.customer_count_center') }}</span>
                                 </a>
                             </div>

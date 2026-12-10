@@ -65,7 +65,7 @@ final class DatabaseTreatmentReminderGateway implements TreatmentReminderGateway
     ): void {
         foreach (self::SCHEDULE as $days) {
             $dueAt = $completedAt->addDays($days)->setTime(9, 0);
-            if ($dueAt->isBefore($this->clock->now()->startOfDay())) {
+            if ($dueAt->isBefore($this->clock->now())) {
                 continue;
             }
 

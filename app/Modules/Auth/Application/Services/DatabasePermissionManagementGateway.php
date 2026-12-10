@@ -142,6 +142,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
             }
             if (DB::table('business_group_membership_roles as p')->join('business_group_memberships as m', 'm.id', '=', 'p.membership_id')
                 ->where('m.user_id', $userId)->whereIn('p.role_key', $removed)
+                ->whereNull('m.cancelled_at')->whereNull('p.cancelled_at')
                 ->where(fn ($q) => $q->whereNull('p.effective_until')->orWhereDate('p.effective_until', '>=', $this->clock->now()->toDateString()))->exists()) {
                 throw new DomainException(__('auth.errors.user_role_has_active_membership'));
             }
@@ -360,7 +361,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
         abort_if($writing && (int) $target->id === $actor->userId, 403);
         abort_if($target->system_role !== null, 403);
         $boundary = $this->boundary($actor);
-        $groups = DB::table('business_group_memberships')->where('user_id', $target->id)
+        $groups = DB::table('business_group_memberships')->whereNull('cancelled_at')->where('user_id', $target->id)
             ->whereDate('effective_from', '<=', $this->clock->now()->toDateString())
             ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString()))->pluck('business_group_id')->map(fn ($id): int => (int) $id)->all();
         abort_unless(in_array((int) $target->id, $boundary['user_ids'], true)

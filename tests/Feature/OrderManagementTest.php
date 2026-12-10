@@ -27,6 +27,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -83,7 +84,7 @@ class OrderManagementTest extends TestCase
             ->assertSee('#'.$order->id);
     }
 
-    public function test_order_center_filters_by_creation_or_completion_date_in_application_timezone(): void
+    public function test_order_center_filters_by_creation_or_consumption_date_in_application_timezone(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $user = User::factory()->create();
@@ -130,14 +131,10 @@ class OrderManagementTest extends TestCase
             ->set('dateTo', '2026-09-02')
             ->assertSee('#'.$inside->id)
             ->assertDontSee('#'.$outside->id);
-        $component
-            ->set('dateTo', '')
-            ->set('dateFrom', '')
-            ->set('dateField', 'completed_at')
-            ->set('dateFrom', '2026-09-02')
-            ->set('dateTo', '2026-09-02')
-            ->assertSee('#'.$inside->id)
-            ->assertDontSee('#'.$outside->id);
+        $component->assertDontSee(__('orders.fields.completed_date'));
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage(__('orders.errors.invalid_date_field'));
+        app(OrderManagementWorkspace::class)->paginate(['date_field' => 'completed_at'], 20);
     }
 
     public function test_direct_order_owner_filter_drills_down_without_exposing_other_managers_orders(): void
@@ -202,7 +199,7 @@ class OrderManagementTest extends TestCase
             ->assertDontSee('#'.$orderB->id);
     }
 
-    public function test_completed_order_card_shows_business_date_and_completion_time_separately(): void
+    public function test_completed_order_card_shows_consumption_and_expected_settlement_without_first_registration_time(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $user = User::factory()->create();
@@ -225,8 +222,10 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($user)->test(OrderCenter::class)
             ->assertSee('消费日期')
             ->assertSee('2026-09-22')
-            ->assertSee('首次登记时间')
-            ->assertSee('2026-09-23 14:05')
+            ->assertDontSee('首次登记时间')
+            ->assertDontSee('2026-09-23 14:05')
+            ->assertSee('预计结算日期')
+            ->assertSee('2026-10-10')
             ->assertSee('#'.$order->id);
         $this->assertSame('agent', app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['source_type']);
     }
@@ -252,14 +251,14 @@ class OrderManagementTest extends TestCase
         ]);
 
         Livewire::actingAs($user)->test(OrderCenter::class)
-            ->assertSee('完成日期')
+            ->assertSee('消费日期')
             ->assertSee('2026-09-22')
             ->assertDontSee('2026-09-22 00:00')
             ->assertSee(__('orders.sources.agent').' · '.$agent->name)
             ->assertSee('→')
             ->assertDontSee(__('orders.center.view_details'));
 
-        $this->assertSame('date', app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['completion_precision']);
+        $this->assertSame('date', $order->refresh()->completion_precision);
         $this->assertSame((int) $order->id, (int) app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['id']);
     }
 
@@ -551,6 +550,7 @@ class OrderManagementTest extends TestCase
 
     public function test_order_edit_rejects_a_stale_optimistic_lock(): void
     {
+        $this->freezeSecond();
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $owner = User::factory()->create();
@@ -569,11 +569,12 @@ class OrderManagementTest extends TestCase
         $first = Livewire::actingAs($admin)->test(OrderEdit::class, ['order' => $order->id]);
         $stale = Livewire::actingAs($admin)->test(OrderEdit::class, ['order' => $order->id]);
 
+        $this->travel(1)->seconds();
         $first->set('notes', '第一次保存')
             ->set('reason', '先提交的更正')
             ->call('save')
-            ->assertHasNoErrors();
-        $order->newQuery()->whereKey($order->id)->update(['updated_at' => now()->addSecond()]);
+            ->assertHasNoErrors()
+            ->assertRedirect(route('orders.show', $order->id));
         $stale->set('translatorName', '不应保存')
             ->set('reason', '使用过期页面提交')
             ->call('save');

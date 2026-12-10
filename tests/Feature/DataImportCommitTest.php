@@ -14,8 +14,11 @@ use App\Modules\DataImport\Infrastructure\Models\ImportBatch;
 use App\Modules\DataImport\Infrastructure\Models\ImportFile;
 use App\Modules\DataImport\Infrastructure\Models\ImportRow;
 use App\Modules\DataImport\Presentation\Livewire\ImportManager;
+use App\Modules\Order\Infrastructure\Models\Appointment;
+use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Settlement\Application\Contracts\SettlementImportGateway;
 use App\Modules\Settlement\Application\Data\SettlementImportData;
+use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
@@ -79,6 +82,70 @@ class DataImportCommitTest extends TestCase
         $this->assertDatabaseMissing('customers', ['code' => 'SZ-JG-0001']);
         $this->assertDatabaseCount('orders', 0);
         $this->assertDatabaseCount('order_commissions', 0);
+    }
+
+    public function test_customer_followup_import_preserves_original_commission_and_distinct_consumption_date(): void
+    {
+        [, $batch, $file] = $this->batch();
+        $this->agentRow($batch, $file);
+        $this->customerOrderRow($batch, $file);
+
+        $committer = app(ImportBatchCommitter::class);
+        $committer->dryRun($batch);
+        $committer->commit($batch);
+
+        $order = Order::query()->sole();
+        $this->assertSame('2026-07-01', $order->occurred_on->toDateString());
+        $this->assertSame('2026-07-01', $order->completed_on->toDateString());
+        $this->assertSame('2026-06-30', Appointment::query()->findOrFail($order->appointment_id)->scheduled_at->toDateString());
+        $commission = OrderCommission::query()->sole();
+        $this->assertSame($order->id, $commission->order_id);
+        $this->assertSame(1125, $commission->rate_bps);
+        $this->assertSame(1350000, $commission->amount_krw);
+        $this->assertSame('historical_import', $commission->rule_snapshot['source']);
+        $this->assertSame(1350000, $commission->rule_snapshot['commission_amount_krw']);
+    }
+
+    public function test_commit_revalidates_customer_followup_even_if_previous_dry_run_passed(): void
+    {
+        [, $batch, $file] = $this->batch();
+        $this->agentRow($batch, $file);
+        $this->customerOrderRow($batch, $file, ['occurred_on' => null, 'commission_krw' => null]);
+        $batch->update(['summary' => ['stages' => ['dry_run' => ['status' => 'passed']]]]);
+
+        try {
+            app(ImportBatchCommitter::class)->commit($batch);
+            $this->fail('Expected the old normalized row to be rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString(__('data_import.actual_consumption_required'), $exception->getMessage());
+            $this->assertStringContainsString(__('data_import.historical_commission_required'), $exception->getMessage());
+        }
+        $this->assertSame(ImportBatchStatus::Failed, $batch->fresh()->status);
+        $this->assertDatabaseCount('customers', 0);
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('order_commissions', 0);
+    }
+
+    private function customerOrderRow(ImportBatch $batch, ImportFile $file, array $overrides = []): void
+    {
+        ImportRow::query()->create([
+            'import_batch_id' => $batch->id,
+            'import_file_id' => $file->id,
+            'source_row' => 3,
+            'profile' => ImportProfile::CustomerFollowup,
+            'status' => ImportRowStatus::Valid,
+            'normalized_data' => array_replace([
+                'code' => 'SZ-JG-0001',
+                'name' => '历史消费客户',
+                'institution' => 'DOD',
+                'project_name' => '历史项目',
+                'scheduled_on' => '2026-06-30',
+                'occurred_on' => '2026-07-01',
+                'amount_krw' => 12000000,
+                'rate_bps' => 1125,
+                'commission_krw' => 1350000,
+            ], $overrides),
+        ]);
     }
 
     public function test_failure_in_later_row_leaves_no_partial_business_data(): void
@@ -233,6 +300,7 @@ class DataImportCommitTest extends TestCase
                 'rate_bps' => 1125,
                 'commission_krw' => 1350000,
                 'scheduled_on' => $scheduledOn,
+                'occurred_on' => '2026-07-16',
             ],
         ]);
     }

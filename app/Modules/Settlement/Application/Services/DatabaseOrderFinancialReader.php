@@ -6,11 +6,13 @@ use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\ReportOrderReader;
 use App\Modules\Settlement\Application\Contracts\OrderFinancialReader;
+use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\DirectOrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -108,6 +110,48 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'after' => data_get($adjustment->snapshot, 'after', []),
             ])->all(),
         ];
+    }
+
+    public function settlementDates(array $orders): array
+    {
+        if ($orders === []) {
+            return [];
+        }
+
+        $visible = array_intersect_key($orders, array_flip(app(ReportOrderReader::class)->visibleOrderIds(array_keys($orders))));
+        $agentOrderIds = array_keys(array_filter($visible, static fn (array $order): bool => $order['source_type'] === 'agent'));
+        // settlement_items is unique per (settlement, commission), so one order may belong to more than one
+        // settlement. Order deterministically and keep the newest one; settlements has no voided status
+        // (draft / pending_review / settled), so period + id ordering is the authoritative selection.
+        $dueDates = [];
+        if ($agentOrderIds !== []) {
+            $settlementRows = DB::table('order_commissions')
+                ->join('settlement_items', 'settlement_items.order_commission_id', '=', 'order_commissions.id')
+                ->join('settlements', 'settlements.id', '=', 'settlement_items.settlement_id')
+                ->whereIn('order_commissions.order_id', $agentOrderIds)
+                ->orderBy('settlements.period_start')
+                ->orderBy('settlements.id')
+                ->get(['order_commissions.order_id', 'settlements.payment_due_on']);
+            foreach ($settlementRows as $settlementRow) {
+                $dueDates[(int) $settlementRow->order_id] = $settlementRow->payment_due_on;
+            }
+        }
+
+        $dates = [];
+        foreach ($visible as $id => $order) {
+            if (array_key_exists($id, $dueDates)) {
+                $dates[$id] = $dueDates[$id] === null
+                    ? ['date' => null, 'state' => 'unverified']
+                    : ['date' => (string) $dueDates[$id], 'state' => 'confirmed'];
+            } elseif ($order['occurred_on'] !== null) {
+                $dates[$id] = [
+                    'date' => SettlementDueDate::forConsumptionMonth(CarbonImmutable::parse($order['occurred_on'])),
+                    'state' => 'expected',
+                ];
+            }
+        }
+
+        return $dates;
     }
 
     /**

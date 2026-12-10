@@ -1,5 +1,16 @@
 # GN-System 项目状态
 
+## 2026-12-10 客户管理系统综合优化改造本机实现完成（未发布）
+
+- 分支 `feature/crm-optimization-plan` 已完成客户管理系统综合优化改造：
+  - 订单详情隐藏直客提成卡片（保留底层 `direct_order_commissions` 与直客提成管理页）、移除「首次登记时间」展示并保留「创建时间」；订单卡片调整消费日期至机构同行右侧、来源移至机构下方、右下角以红色展示结算日期（已联账单取 `settlements.payment_due_on`、历史空值显示「待核实」、未联账单及直客按消费月次月 10 日标注预计），订单管理页日期筛选移除 `completed_at`；
+  - 修复历史导入路径缺口：`CustomerFollowup` 与 `MonthlyDetail` 正式已完成代理商订单均须提供独立「实际消费日期」及原始推广费比例/金额，缺失或异常记为行级错误并阻断提交（不以当前费率反推历史金额、不以预约日期替代消费日期）；只读诊断 `app:business-anomalies` 的缺快照检查收归 Settlement 模块并排除已软删订单；
+  - 客户看板拆分区间新建（`period_total`）与截至区间结束日累计总客户数（`total_customers`），客户来源占比随选定月份/时间轴变化、环形中心显示累计总客户数，移除基于系统自然日期的「本月新增/本季度新增」误导行，「客户数」更名为「总客户数」，缓存键升级至 `v11`（注：`customers.all` 下钻列表目前仅支持 `createdTo`，历史月份来源下钻明细与区间占比的口径对齐留作后续批次）；
+  - 直客术后提醒过期判断收紧为完整时刻比较（`isBefore(now())`），核实所有正式完成入口均传递真实消费日期并补齐回归测试；机构月销售报表原生月份输入框替换为支持跨年的 12 个月滑动时间轴；移除侧栏「合作机构 → 机构回传」子菜单并收紧分组权限至 `institutions.sales.view`（保留路由、后端能力及订单管理页/客户订单页快捷入口）；
+  - 业务组生命周期与成员归属管理新增迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php`（为 `business_group_memberships`、`business_group_membership_roles`、`agent_business_group_assignments` 增加软撤销字段及索引，重建 4 条带 `WHERE (cancelled_at IS NULL)` 的 PostgreSQL 排他约束并更新 `gn_check_membership_role_period()` 触发器），实现立即停用（此前生效截断至昨天、当天生效软撤销、未来成员预览确认后软撤销、当前/未来代理商归属阻断停用）、成员归属有效期编辑、未来归属软撤销、一键跨组转移与事务回滚、停用影响预览（含 `blockers`）和冲突详情提示，并通过新增只读契约 `Order\Application\Contracts\BusinessGroupOrderHistoryReader` 保护涉及历史订单归属快照的已变更历史区间，不改写历史快照。
+- 本机完整门禁通过：`docker-compose exec -T app composer ci:check` 通过 689 项测试 / 5,923 条断言，含文档检查、Pint（695 文件）、PHPStan（0 errors）和模块边界检查；`docker-compose exec -T vite npm run build` 构建成功。
+- 迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php` 尚未应用到开发数据库 `gn_system`（自动化测试仅连接独立测试库 `gn_system_test`）；UAT 与 Production 未操作、未迁移、未部署，也未进行目标环境验收。产生已撤销归属记录后该迁移拒绝直接回滚，恢复须依赖已验证备份或向前修复版本；历史导入模板旧预检结果需按新必填列重新解析。
+
 ## 2026-11-19 按模块权限改造本机实现完成（未发布）
 
 - 本机实现已覆盖权限目录、多业务角色和角色模板、个人 grant/deny、逐权限数据范围、有限委托、业务组多岗位历史，以及客户、订单、代理商、报表、月结、提醒、配置、导入、审计、文件和异步任务入口。权限目录仍由代码维护，未知权限默认拒绝；无登录普通上下文拒绝访问，自动任务使用受限系统入口。

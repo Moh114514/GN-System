@@ -87,7 +87,7 @@ class SpreadsheetImportParserTest extends TestCase
             'status' => ImportBatchStatus::Uploaded,
         ]);
 
-        $this->attach($batch, '月明细.csv', "代理商名称,客户编号,姓名,联系方式,意向机构,项目,预约到院,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）,翻译负责人,负责人,备注\n张先生（个体户）,ZH-GT-0001,测试客户,,DOD,测试项目,2026-07-10,1000000,10%,100000,,,\n");
+        $this->attach($batch, '月明细.csv', "代理商名称,客户编号,姓名,联系方式,意向机构,项目,实际消费日期,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）,翻译负责人,负责人,备注\n张先生（个体户）,ZH-GT-0001,测试客户,,DOD,测试项目,2026-07-10,1000000,10%,100000,,,\n");
         $this->attach($batch, '月结汇总.csv', "代理商编号,代理商名称,代理商等级,结算周期,月客户总数,消费总额（KRW),推广费总额（KRW),结算日期,结算汇率,推广费总额（RMB 元）,结算状态,备注\nZH-GT,张先生（个体户）,黄金代理,2026-07,1,1000000,100000,2026-08-10,200,500,已对账,\n");
 
         app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
@@ -98,6 +98,58 @@ class SpreadsheetImportParserTest extends TestCase
         $this->assertSame('ZH-GT', $summary->normalized_data['agent_code']);
         $this->assertSame('2026-07', $summary->normalized_data['settlement_period']);
         $this->assertSame(ImportRowStatus::Valid, $summary->status);
+    }
+
+    public function test_customer_followup_with_commission_columns_stays_in_its_profile_and_requires_source_facts(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        Agent::query()->create(['agent_type_code_id' => $type->id, 'code' => 'SZ-JG', 'name' => '来源代理商']);
+        $batch = ImportBatch::query()->create([
+            'created_by' => User::factory()->superAdmin()->withTwoFactor()->create()->id,
+            'status' => ImportBatchStatus::Uploaded,
+        ]);
+        $this->attach($batch, 'DOD客户跟进表.csv', "DOD · 客户跟进表\n客户编号,客户姓名,当前阶段,预约到店日期,实际消费日期,施术项目明细,消费金额（韩元）,推广费比例,推广费金额（韩元）\n"
+            ."SZ-JG-0001,测试客户甲,已消费,2026-06-30,2026-07-01,测试项目,100000,0%,0\n"
+            ."SZ-JG-0002,测试客户乙,已消费,2026-06-30,,测试项目,100000,10%,10000\n"
+            ."SZ-JG-0003,测试客户丙,已消费,2026-06-30,2026-07-01,测试项目,100000,10%,\n");
+
+        app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+
+        [$valid, $missingDate, $missingFee] = $batch->rows()->where('profile', ImportProfile::CustomerFollowup)->orderBy('source_row')->get()->all();
+        $this->assertSame(ImportRowStatus::Valid, $valid->status);
+        $this->assertSame('2026-06-30', $valid->normalized_data['scheduled_on']);
+        $this->assertSame('2026-07-01', $valid->normalized_data['occurred_on']);
+        $this->assertSame(0, $valid->normalized_data['rate_bps']);
+        $this->assertSame(0, $valid->normalized_data['commission_krw']);
+        $this->assertSame(ImportRowStatus::Error, $missingDate->status);
+        $this->assertContains(__('data_import.actual_consumption_required'), $missingDate->errors);
+        $this->assertSame(ImportRowStatus::Error, $missingFee->status);
+        $this->assertContains(__('data_import.historical_commission_required'), $missingFee->errors);
+    }
+
+    public function test_malformed_actual_consumption_date_becomes_a_row_error_instead_of_failing_the_file(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        Agent::query()->create(['agent_type_code_id' => $type->id, 'code' => 'SZ-JG', 'name' => '来源代理商']);
+        $batch = ImportBatch::query()->create([
+            'created_by' => User::factory()->superAdmin()->withTwoFactor()->create()->id,
+            'status' => ImportBatchStatus::Uploaded,
+        ]);
+        $this->attach($batch, 'DOD客户跟进表.csv', "DOD · 客户跟进表\n客户编号,客户姓名,当前阶段,预约到店日期,实际消费日期,施术项目明细,消费金额（韩元）,推广费比例,推广费金额（韩元）\n"
+            ."SZ-JG-0001,畸形日期客户,已消费,2026-06-30,不是日期,测试项目,100000,10%,10000\n"
+            ."SZ-JG-0002,正常日期客户,已消费,2026-06-30,2026-07-01,测试项目,100000,10%,10000\n");
+
+        app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+
+        $file = $batch->fresh('files')->files->firstOrFail();
+        $this->assertSame('parsed', $file->status);
+        [$broken, $valid] = $batch->rows()->where('profile', ImportProfile::CustomerFollowup)->orderBy('source_row')->get()->all();
+        $this->assertSame(ImportRowStatus::Error, $broken->status);
+        $this->assertContains(__('data_import.actual_consumption_required'), $broken->errors);
+        $this->assertSame(ImportRowStatus::Valid, $valid->status);
+        $this->assertSame('2026-07-01', $valid->normalized_data['occurred_on']);
     }
 
     public function test_unknown_historical_settlement_status_is_rejected_instead_of_becoming_a_draft(): void
@@ -181,7 +233,7 @@ KR-BJ,朴社长（釜山·在韩合伙人）,旅行社,朴社长,01033334444,在
 CSV;
 
         $details = <<<'CSV'
-代理商名称,客户编号,姓名,联系方式,意向机构,项目,预约到院,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）,翻译负责人,负责人,备注
+代理商名称,客户编号,姓名,联系方式,意向机构,项目,实际消费日期,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）,翻译负责人,负责人,备注
 神州国际旅行社,SZ-JG-0001,王女士,13800138000,dod 皮肤科,抗衰,2026-07-25,"3,500,000",12%,"420,000",金老师,小李,
 神州国际旅行社,SZ-JG-0002,陈女士,13800138001,dod 皮肤科,干细胞,2026-07-28,"5,000,000",12%,"600,000",金老师,小李,
 神州国际旅行社,SZ-JG-0003,赵先生,13800138002,Blanche 齿科,牙贴片,2026-07-30,"2,000,000",6%,"120,000",朴老师,小王,
@@ -291,7 +343,7 @@ CSV;
         $this->attach(
             $batch,
             '代理商月明细.csv',
-            "代理商名称,客户编号,姓名,联系方式,意向机构,项目,预约到院,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）\n"
+            "代理商名称,客户编号,姓名,联系方式,意向机构,项目,实际消费日期,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）\n"
             ."SZ-JG,SZ-JG-0001,测试客户,,DOD,测试项目,2026-07-25,1000000,10%,99999\n",
         );
         $this->attach(
@@ -328,7 +380,7 @@ CSV;
         $this->attach(
             $batch,
             '代理商月明细.csv',
-            "代理商名称,客户编号,姓名,联系方式,意向机构,项目,预约到院,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）\n"
+            "代理商名称,客户编号,姓名,联系方式,意向机构,项目,实际消费日期,消费金额（KRW 韩币）,推广费比例,推广费金额（KRW 韩币）\n"
             ."SZ-JG,SZ-JG-0001,测试客户,,DOD,测试项目,2026-06-25,1000000,10%,100000\n",
         );
         $this->attach(

@@ -15,14 +15,77 @@
     </section>
 
     <section class="mb-5 rounded-xl border border-zinc-200 bg-white p-4 shadow-none dark:border-zinc-700 dark:bg-zinc-900">
-        <div class="grid gap-3 md:grid-cols-2">
-            <flux:input wire:model.live="month" type="month" :label="__('institution_sales.fields.month')" />
-            <flux:select searchable wire:model.live="institutionId" :label="__('institution_sales.fields.institution')">
-                <flux:select.option value="">{{ __('institution_sales.fields.all_institutions') }}</flux:select.option>
-                @foreach ($institutions as $institution)
-                    <flux:select.option value="{{ $institution['id'] }}">{{ $institution['name'] }}</flux:select.option>
+        <div class="flex flex-col gap-4">
+            <div class="flex flex-wrap items-end justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <flux:button
+                        wire:click="previousMonth"
+                        wire:loading.attr="disabled"
+                        wire:target="previousMonth"
+                        variant="ghost"
+                        size="sm"
+                        icon="chevron-left"
+                        data-test="institution-sales-previous-month"
+                    >
+                        {{ __('institution_sales.timeline.previous') }}
+                    </flux:button>
+                    <p
+                        class="min-w-24 rounded-lg bg-zinc-100 px-3 py-1.5 text-center text-sm font-semibold tabular-nums text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+                        aria-live="polite"
+                        data-test="institution-sales-selected-month"
+                    >{{ $summary['month'] }}</p>
+                    <flux:button
+                        wire:click="nextMonth"
+                        wire:loading.attr="disabled"
+                        wire:target="nextMonth"
+                        variant="ghost"
+                        size="sm"
+                        icon-trailing="chevron-right"
+                        data-test="institution-sales-next-month"
+                    >
+                        {{ __('institution_sales.timeline.next') }}
+                    </flux:button>
+                </div>
+                <flux:input
+                    wire:model.live="month"
+                    type="month"
+                    :label="__('institution_sales.timeline.jump')"
+                    class="w-full sm:w-44"
+                />
+            </div>
+
+            <div
+                class="flex flex-wrap gap-2"
+                role="group"
+                aria-label="{{ __('institution_sales.timeline.label') }}"
+                data-test="institution-sales-timeline"
+            >
+                @foreach ($timelineMonths as $option)
+                    <button
+                        type="button"
+                        wire:click="selectMonth('{{ $option['value'] }}')"
+                        wire:loading.attr="disabled"
+                        wire:target="selectMonth"
+                        data-test="institution-sales-month-{{ $option['value'] }}"
+                        @if ($option['selected']) aria-current="true" @endif
+                        class="inline-flex min-w-14 flex-col items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-60 {{ $option['selected'] ? 'border-teal-600 bg-teal-600 text-white' : 'border-zinc-200 text-zinc-600 hover:border-teal-300 hover:text-teal-700 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-teal-600 dark:hover:text-teal-300' }}"
+                    >
+                        <span class="tabular-nums">{{ __('institution_sales.timeline.month_short', ['month' => $option['month']]) }}</span>
+                        @if ($option['show_year'])
+                            <span class="text-[10px] tabular-nums {{ $option['selected'] ? 'text-white/80' : 'text-zinc-400 dark:text-zinc-500' }}">{{ $option['year'] }}</span>
+                        @endif
+                    </button>
                 @endforeach
-            </flux:select>
+            </div>
+
+            <div class="max-w-sm">
+                <flux:select searchable wire:model.live="institutionId" :label="__('institution_sales.fields.institution')">
+                    <flux:select.option value="">{{ __('institution_sales.fields.all_institutions') }}</flux:select.option>
+                    @foreach ($institutions as $institution)
+                        <flux:select.option value="{{ $institution['id'] }}">{{ $institution['name'] }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+            </div>
         </div>
         @error('month')
             <p class="mt-2 text-sm text-red-600">{{ $message }}</p>

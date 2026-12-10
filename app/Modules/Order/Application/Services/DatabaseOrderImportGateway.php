@@ -47,10 +47,8 @@ final class DatabaseOrderImportGateway implements OrderImportGateway
                 'project_name' => $data->projectName,
                 'treatment_project_snapshot' => $data->projectName,
                 'translator_name' => $data->translatorName,
-                'status' => $data->completedOn === null ? 'pending' : 'completed',
-                'completed_at' => $data->completedOn === null
-                    ? null
-                    : CarbonImmutable::parse($data->completedOn->toDateString().' 00:00:00', 'Asia/Shanghai'),
+                'status' => 'completed',
+                'completed_at' => CarbonImmutable::parse($data->completedOn->toDateString().' 00:00:00', 'Asia/Shanghai'),
                 'completion_precision' => 'date',
                 'notes' => $data->notes,
                 'import_batch_id' => $data->importBatchId,

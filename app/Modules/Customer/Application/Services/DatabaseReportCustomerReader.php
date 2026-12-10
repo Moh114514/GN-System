@@ -131,13 +131,12 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
 
     public function dashboard(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $newCustomersQuery = $this->scoped(Customer::query())->whereBetween('created_at', [$from, $to]);
-        $newCustomers = $newCustomersQuery->count();
-        $activeCustomers = $this->scoped(Customer::query())
+        $periodTotal = $this->scoped(Customer::query())->whereBetween('created_at', [$from, $to])->count();
+        $totalCustomers = $this->scoped(Customer::query())
             ->where('created_at', '<=', $to)
             ->count();
         $rawCustomerSourceCounts = $this->scoped(Customer::query())
-            ->where('customers.created_at', '<=', $to)
+            ->whereBetween('customers.created_at', [$from, $to])
             ->select('customers.source_type')
             ->selectRaw('COUNT(customers.id)::int AS value')
             ->groupBy('customers.source_type')
@@ -171,25 +170,11 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
             ->all();
 
         return [
-            'new_customers' => $newCustomers,
-            'active_customers' => $activeCustomers,
-            'total_customers' => $activeCustomers,
+            'period_total' => $periodTotal,
+            'total_customers' => $totalCustomers,
+            'active_customers' => $totalCustomers,
             'customer_source_counts' => $customerSourceCounts,
             'source_distribution' => $sourceDistribution,
-        ];
-    }
-
-    public function calendarNewCustomers(CarbonImmutable $asOf): array
-    {
-        $base = $this->scoped(Customer::query());
-
-        return [
-            'month' => (clone $base)
-                ->whereBetween('customers.created_at', [$asOf->startOfMonth(), $asOf])
-                ->count(),
-            'quarter' => (clone $base)
-                ->whereBetween('customers.created_at', [$asOf->startOfQuarter(), $asOf])
-                ->count(),
         ];
     }
 

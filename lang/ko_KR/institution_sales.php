@@ -5,6 +5,13 @@ return [
     'description' => '업무 발생일을 기준으로 현재 권한 범위의 유효한 완료 주문을 집계합니다.',
     'scope_note' => '현재 사용자의 업무 범위 내 데이터만 집계합니다',
     'period' => '집계 월: :month',
+    'timeline' => [
+        'label' => '월 타임라인',
+        'previous' => '이전 달',
+        'next' => '다음 달',
+        'jump' => '다른 달로 이동',
+        'month_short' => ':month월',
+    ],
     'fields' => [
         'month' => '집계 월',
         'institution' => '기관',

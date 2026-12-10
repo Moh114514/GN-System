@@ -33,6 +33,7 @@ final class DatabaseBusinessGroupMembershipReader implements BusinessGroupMember
                     ->from('business_group_memberships')->join('business_group_membership_roles as p', 'p.membership_id', '=', 'business_group_memberships.id')
                     ->whereIn('business_group_memberships.business_group_id', $businessGroupIds)
                     ->where('p.role_key', 'customer_service')
+                    ->whereNull('business_group_memberships.cancelled_at')->whereNull('p.cancelled_at')
                     ->whereDate('business_group_memberships.effective_from', '<=', $date)
                     ->where(fn ($q) => $q->whereNull('business_group_memberships.effective_until')->orWhereDate('business_group_memberships.effective_until', '>=', $date))
                     ->whereDate('p.effective_from', '<=', $date)

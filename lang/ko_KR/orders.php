@@ -168,6 +168,9 @@ return [
         'occurred_on' => '소비 날짜',
         'business_date' => '소비 날짜',
         'settlement_period' => '프로모션 비용 월',
+        'settlement_date' => '정산 날짜',
+        'expected_settlement_date' => '예상 정산 날짜',
+        'unverified_settlement_date' => '확인 필요',
     ],
     'statuses' => [
         'pending' => '미완료',

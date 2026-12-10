@@ -17,7 +17,6 @@ return [
     'partner_institutions' => '合作机构',
     'online_orders' => '订单管理',
     'offline_orders' => '订单管理',
-    'institution_returns' => '机构回传',
     'orders' => '订单',
     'reports' => '多维查询',
     'institution_sales' => '月销售报表',
