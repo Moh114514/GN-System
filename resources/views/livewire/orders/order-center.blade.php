@@ -109,12 +109,12 @@
                         <div class="mt-1 line-clamp-2 break-words font-medium leading-5 text-zinc-900 dark:text-zinc-50" title="{{ $order['project_name'] }}">{{ $order['project_name'] }}</div>
                     </div>
 
-                    <div class="mt-auto flex flex-wrap items-end justify-between gap-2 pt-3">
+                    <div class="mt-auto flex items-end justify-between gap-2 pt-3">
                         <div class="min-w-0">
                             <div class="text-xs text-zinc-500">{{ __('orders.fields.transaction_amount') }}</div>
-                            <div class="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">₩ {{ number_format($order['amount_krw']) }}</div>
+                            <div class="mt-1 whitespace-nowrap text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">₩ {{ number_format($order['amount_krw']) }}</div>
                         </div>
-                        <div class="text-right text-xs">
+                        <div class="shrink-0 whitespace-nowrap text-right text-xs">
                             @if ($order['settlement_date'])
                                 <div class="text-zinc-500 dark:text-zinc-400">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</div>
                                 <div class="mt-1 font-semibold tabular-nums text-red-700 dark:text-red-400">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</div>

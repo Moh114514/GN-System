@@ -127,6 +127,8 @@ return [
         'monthly_summary_without_matching_details' => '대리점 :agent_code의 :period 월별 정산을 확인할 수 없습니다. 해당 소비 월의 유효한 상세 내역이 없습니다.',
         'monthly_summary_mismatch' => '대리점 :agent_code의 :period 월별 정산과 상세 내역이 일치하지 않습니다. 입력: :filled, 계산: :calculated, 차액: :difference, 상세 행: :rows.',
         'commission_amount_mismatch' => '프로모션 수수료 금액이 일치하지 않습니다. 예상 금액: :expected KRW.',
+        'actual_consumption_required' => '유효한 실제 소비 날짜를 입력하세요. 예약 날짜는 소비 날짜로 사용할 수 없습니다.',
+        'historical_commission_required' => '원본 프로모션 요율과 금액을 입력하세요. 요율이나 금액이 0인 경우에도 명시해야 합니다.',
         'invalid_customer_code' => '고객 번호가 올바르지 않습니다: :source_code. 고객 번호는 “대리점 번호-4자리 일련번호” 형식이어야 합니다.',
         'customer_code_missing' => '고객 번호가 없습니다. 고객 예: SZ-JG-0001.',
         'institution_unidentified' => '워크시트 이름이나 제목에서 기관을 식별할 수 없습니다.',

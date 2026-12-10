@@ -766,4 +766,30 @@ class BusinessGroupsAndRolesTest extends TestCase
             ->assertSee('매핑 무결성 검사')
             ->assertSee('슈퍼 관리자');
     }
+
+    public function test_member_candidates_exclude_direct_customer_managers_and_assignment_explains_reason(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
+        $groups = app(BusinessGroupManagementGateway::class);
+        $permissions = app(PermissionManagementGateway::class);
+
+        $groupId = $groups->create('EXCL', '互斥校验业务组', $admin->id, null)['id'];
+        $hybrid = User::factory()->withTwoFactor()->create(['name' => '双角色员工']);
+        $csRoleId = (int) DB::table('business_roles')->where('key', 'customer_service')->value('id');
+        $dcRoleId = (int) DB::table('business_roles')->where('key', 'direct_customer_manager')->value('id');
+        $permissions->assignRoles($hybrid->id, [$csRoleId, $dcRoleId], '测试双角色', $admin->id);
+
+        $candidateIds = collect($groups->memberCandidates())->pluck('id')->all();
+        $unassignedIds = collect($groups->unassignedUsers())->pluck('id')->all();
+        $this->assertNotContains($hybrid->id, $candidateIds);
+        $this->assertNotContains($hybrid->id, $unassignedIds);
+
+        try {
+            $groups->assignMember($groupId, $hybrid->id, '2026-12-10', null, '测试拦截', $admin->id, null);
+            $this->fail('Expected direct customer manager exclusion exception.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('auth.errors.business_group_member_direct_manager_excluded'), $exception->getMessage());
+        }
+    }
 }

@@ -29,6 +29,7 @@ return [
         'business_group_name_too_long' => '业务组名称不能超过 255 个字符。',
         'business_group_code_duplicate' => '业务组编码已经存在。',
         'business_group_member_role_invalid' => '业务组成员角色无效。',
+        'business_group_member_direct_manager_excluded' => '包含直客负责人角色的员工不可加入线下代理商业务组。',
         'business_group_date_invalid' => '生效日期格式无效。',
         'business_group_date_order_invalid' => '结束日期不能早于生效日期。',
         'business_group_reason_required' => '业务组归属变更必须填写原因。',

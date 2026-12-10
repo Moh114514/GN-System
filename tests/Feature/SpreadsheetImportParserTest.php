@@ -503,6 +503,30 @@ CSV;
         app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
     }
 
+    public function test_missing_historical_order_facts_record_specific_localized_issue_keys(): void
+    {
+        Storage::fake('local');
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+        $batch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Uploaded,
+        ]);
+        $this->attach(
+            $batch,
+            'DOD皮肤科客户跟进.csv',
+            "客户编号,客户姓名,预约到店日期,实际消费日期,消费项目,消费金额（KRW）,推广费比例,推广费金额（KRW）\n"
+            ."SZ-JG-0001,缺项客户,2026-11-18,,水光针,2000000,,\n",
+        );
+
+        app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+
+        $keys = $batch->fresh()->issues()->pluck('message_key')->all();
+        $this->assertContains('imports.errors.actual_consumption_required', $keys);
+        $this->assertContains('imports.errors.historical_commission_required', $keys);
+        $this->assertNotContains('imports.errors.field_validation_failed', $keys);
+    }
+
     private function attach(ImportBatch $batch, string $name, string $contents): void
     {
         $upload = UploadedFile::fake()->createWithContent($name, $contents);

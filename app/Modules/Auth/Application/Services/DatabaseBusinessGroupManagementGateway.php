@@ -108,7 +108,15 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
             ->when(app(PermissionChecker::class)->managedUserIds() !== null, fn ($q) => $q->whereIn('id', app(PermissionChecker::class)->managedUserIds()))
             ->where('is_active', true)
             ->where('is_super_admin', false)
-            ->whereNull('system_role')->whereExists(fn ($roles) => $roles->selectRaw('1')->from('user_business_roles')->whereColumn('user_id', 'users.id'))
+            ->whereNull('system_role')
+            ->whereExists(fn ($roles) => $roles->selectRaw('1')
+                ->from('user_business_roles')
+                ->whereColumn('user_id', 'users.id'))
+            ->whereNotExists(fn ($roles) => $roles->selectRaw('1')
+                ->from('user_business_roles as ubr')
+                ->join('business_roles as br', 'br.id', '=', 'ubr.role_id')
+                ->whereColumn('ubr.user_id', 'users.id')
+                ->where('br.key', 'direct_customer_manager'))
             ->whereNotExists(function ($query) use ($date): void {
                 $query->selectRaw('1')
                     ->from('business_group_memberships')
@@ -147,7 +155,15 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
             ->when(app(PermissionChecker::class)->managedUserIds() !== null, fn ($q) => $q->whereIn('id', app(PermissionChecker::class)->managedUserIds()))
             ->where('is_active', true)
             ->where('is_super_admin', false)
-            ->whereNull('system_role')->whereExists(fn ($roles) => $roles->selectRaw('1')->from('user_business_roles')->whereColumn('user_id', 'users.id'))
+            ->whereNull('system_role')
+            ->whereExists(fn ($roles) => $roles->selectRaw('1')
+                ->from('user_business_roles')
+                ->whereColumn('user_id', 'users.id'))
+            ->whereNotExists(fn ($roles) => $roles->selectRaw('1')
+                ->from('user_business_roles as ubr')
+                ->join('business_roles as br', 'br.id', '=', 'ubr.role_id')
+                ->whereColumn('ubr.user_id', 'users.id')
+                ->where('br.key', 'direct_customer_manager'))
             ->orderBy('name')
             ->get(['id', 'name', 'email', 'role'])
             ->map(function (User $user) use ($currentMemberships): array {
@@ -363,8 +379,10 @@ final readonly class DatabaseBusinessGroupManagementGateway implements BusinessG
                 if (! $user->is_active) {
                     throw new DomainException(__('auth.errors.business_group_user_inactive'));
                 }
-                if (! $group->is_active || $user->system_role !== null || $user->businessRoleKeys() === []
-                    || in_array('direct_customer_manager', $user->businessRoleKeys(), true)) {
+                if (in_array('direct_customer_manager', $user->businessRoleKeys(), true)) {
+                    throw new DomainException(__('auth.errors.business_group_member_direct_manager_excluded'));
+                }
+                if (! $group->is_active || $user->system_role !== null || $user->businessRoleKeys() === []) {
                     throw new DomainException(__('auth.errors.business_group_member_role_invalid'));
                 }
                 $this->assertUserPeriodAvailable($userId, $from->toDateString(), $until?->toDateString());

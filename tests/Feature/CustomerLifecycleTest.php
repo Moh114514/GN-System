@@ -858,6 +858,45 @@ class CustomerLifecycleTest extends TestCase
         $this->assertDatabaseCount('activity_log', 0);
     }
 
+    public function test_changing_status_to_arrived_supports_historical_arrived_at_and_rejects_future_time(): void
+    {
+        $customerId = $this->createCustomer('历史到院客户');
+        $arrived = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+        $this->actingAs($this->user);
+
+        try {
+            app(CustomerStatusManager::class)->change(
+                customerId: $customerId,
+                targetStatusId: $arrived->id,
+                reason: '未来时间测试',
+                actor: $this->user,
+                ipAddress: null,
+                arrivedAt: CarbonImmutable::now()->addDay(),
+            );
+            $this->fail('Expected future arrived_at validation error.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('statusArrivedAt', $exception->errors());
+        }
+
+        $historicalArrival = CarbonImmutable::now()->subDays(3)->setTime(14, 30);
+        app(CustomerStatusManager::class)->change(
+            customerId: $customerId,
+            targetStatusId: $arrived->id,
+            reason: '补录历史到院时间',
+            actor: $this->user,
+            ipAddress: null,
+            arrivedAt: $historicalArrival,
+        );
+
+        $customer = Customer::query()->findOrFail($customerId);
+        $this->assertSame($historicalArrival->format('Y-m-d H:i'), $customer->arrived_at?->format('Y-m-d H:i'));
+        $this->assertDatabaseHas('appointments', [
+            'customer_id' => $customerId,
+            'status' => 'arrived',
+            'arrived_at' => $historicalArrival->format('Y-m-d H:i:s'),
+        ]);
+    }
+
     private function createCustomer(string $name = '测试客户'): int
     {
         $previousActor = auth()->user();

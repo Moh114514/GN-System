@@ -156,8 +156,9 @@
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.status.heading') }}</h3>
                 @if ($canChangeStatus)
+                    @php($selectedTargetStatus = collect($options['statuses'])->firstWhere('id', (int) $targetStatusId))
                     <form wire:submit="changeStatus" class="mt-4 space-y-3">
-                        <flux:select wire:model="targetStatusId" :label="__('customers.detail.status.target')" required>
+                        <flux:select wire:model.live="targetStatusId" :label="__('customers.detail.status.target')" required>
                             <flux:select.option value="">{{ __('customers.form.select') }}</flux:select.option>
                             @foreach ($options['statuses'] as $status)
                                 @if ($status['key'] !== 'treatment_completed')
@@ -165,6 +166,12 @@
                                 @endif
                             @endforeach
                         </flux:select>
+                        @if (($selectedTargetStatus['key'] ?? null) === 'arrived')
+                            <div>
+                                <flux:input wire:model="statusArrivedAt" type="datetime-local" :label="__('customers.detail.status.arrived_at')" />
+                                <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{{ __('customers.detail.status.arrived_at_hint') }}</p>
+                            </div>
+                        @endif
                         <flux:textarea wire:model="statusReason" :label="__('customers.detail.status.reason')" rows="3" required />
                         <flux:button type="submit" variant="primary" class="w-full">{{ __('customers.detail.status.submit') }}</flux:button>
                     </form>

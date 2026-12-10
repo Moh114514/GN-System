@@ -29,6 +29,7 @@ return [
         'business_group_name_too_long' => '업무 그룹 이름은 255자를 초과할 수 없습니다.',
         'business_group_code_duplicate' => '업무 그룹 코드가 이미 존재합니다.',
         'business_group_member_role_invalid' => '업무 그룹 구성원 역할이 올바르지 않습니다.',
+        'business_group_member_direct_manager_excluded' => '직접 고객 담당자 역할이 포함된 직원은 오프라인 에이전트 업무 그룹에 배정할 수 없습니다.',
         'business_group_date_invalid' => '적용일 형식이 올바르지 않습니다.',
         'business_group_date_order_invalid' => '종료일은 적용 시작일보다 빠를 수 없습니다.',
         'business_group_reason_required' => '업무 그룹 소속 변경 사유를 입력하세요.',

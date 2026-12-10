@@ -237,12 +237,13 @@
                                 @if ($membership['cancelled_at'])<div class="text-xs text-zinc-500 dark:text-zinc-400">{{ __('config.user_management.lifecycle.cancelled') }} · {{ $membership['cancellation_reason'] }}</div>@endif
                             </td>
                             <td>
+                                <div class="flex flex-wrap items-center gap-1">
                                 @if (! $membership['cancelled_at'] && auth()->user()->hasPermission('config.business_groups.members.end'))
                                     @if ($membership['effective_from'] >= $businessDate)
                                         <flux:button wire:click="beginLifecycle('cancel_member', {{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.cancel_member') }}</flux:button>
                                     @endif
-                                    {{-- Open-ended current rows use the dedicated end-membership form, so the period editor is only offered when it adds something. --}}
-                                    @if (($membership['is_current'] && $membership['effective_until'] !== null) || $membership['is_future'] || auth()->user()->isSuperAdmin())
+                                    {{-- Open-ended current rows use the dedicated end-membership form, so the period editor is only offered for bounded, future, or ended history rows. --}}
+                                    @if (($membership['is_current'] && $membership['effective_until'] !== null) || $membership['is_future'] || (! $membership['is_current'] && ! $membership['is_future'] && auth()->user()->isSuperAdmin()))
                                         <flux:button wire:click="beginLifecycle('edit', {{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.edit') }}</flux:button>
                                     @endif
                                     @if ($membership['is_current'] && auth()->user()->hasPermission('config.business_groups.members.assign'))
@@ -263,6 +264,7 @@
                                         <flux:button wire:click="beginMembershipEnd({{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.end_membership') }}</flux:button>
                                     @endif
                                 @endif
+                                </div>
                             </td>
                         </tr>
                     @empty
