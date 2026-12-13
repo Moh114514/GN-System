@@ -1086,6 +1086,45 @@ class OrderManagementTest extends TestCase
         return [$order, $commission];
     }
 
+    public function test_order_center_hides_institution_returns_button_without_permission_and_detail_highlights_settlement_date(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->create(['role' => UserRole::CustomerService]);
+        $institution = Institution::query()->firstOrFail();
+        $agent = $this->agent();
+        $customer = $this->customer($agent, $user->id);
+
+        app(PermissionManagementGateway::class)->setOverride(
+            userId: $user->id,
+            permission: 'institutions.returns.view',
+            effect: 'deny',
+            scopes: [],
+            reason: 'Verify order center button respects institutions.returns.view permission',
+            actorId: User::factory()->superAdmin()->withTwoFactor()->create()->id,
+            expectedVersion: (int) $user->fresh()->permission_version,
+        );
+
+        $this->actingAs($user->fresh())->get(route('orders.index'))
+            ->assertOk()
+            ->assertDontSee(route('institution-returns.index'), false);
+
+        $order = Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institution->id,
+            'agent_id' => $agent->id,
+            'project_name' => '结算高亮订单',
+            'amount_krw' => 150000,
+            'status' => 'completed',
+            'occurred_on' => '2026-08-03',
+            'completed_on' => '2026-08-03',
+            'owner_id' => $user->id,
+        ]);
+
+        $this->actingAs($user)->get(route('orders.show', $order))
+            ->assertOk()
+            ->assertSee('text-red-600', false);
+    }
+
     private function customer(Agent $agent, int $ownerId): Customer
     {
         $this->scope($agent, $ownerId);

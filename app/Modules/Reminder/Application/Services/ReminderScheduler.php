@@ -62,7 +62,12 @@ final readonly class ReminderScheduler
                     $orderByCustomer->get($customer->id),
                     $now,
                 );
-                if ($dueAt === null || $dueAt->isBefore($now->subDay()) || $dueAt->isAfter($now->addDays(200))) {
+                $isPostProcedure = $rule->trigger_type === 'date_offset' && ($rule->trigger_config['field'] ?? null) === 'completed_on';
+                if (
+                    $dueAt === null
+                    || ($isPostProcedure ? $dueAt->isBefore($now) : $dueAt->isBefore($now->subDay()))
+                    || $dueAt->isAfter($now->addDays(200))
+                ) {
                     continue;
                 }
                 $created += $this->create(

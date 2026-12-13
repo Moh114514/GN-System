@@ -15,8 +15,6 @@ use Livewire\Component;
 #[Layout('layouts.app')]
 class InstitutionMonthlySales extends Component
 {
-    private const TIMELINE_MONTHS = 12;
-
     public string $month = '';
 
     public string $institutionId = '';
@@ -74,6 +72,16 @@ class InstitutionMonthlySales extends Component
         $this->updatedMonth($sales);
     }
 
+    public function previousYear(InstitutionMonthlySalesService $sales): void
+    {
+        $this->shiftMonth(-12, $sales);
+    }
+
+    public function nextYear(InstitutionMonthlySalesService $sales): void
+    {
+        $this->shiftMonth(12, $sales);
+    }
+
     public function previousMonth(InstitutionMonthlySalesService $sales): void
     {
         $this->shiftMonth(-1, $sales);
@@ -106,6 +114,7 @@ class InstitutionMonthlySales extends Component
             'summary' => $this->snapshot,
             'institutions' => $sales->institutionOptions(),
             'timelineMonths' => $this->timelineMonths($sales),
+            'selectedYear' => $this->monthDate($this->normalizedMonth($sales))->format('Y'),
         ])->title(__('institution_sales.title'));
     }
 
@@ -137,7 +146,7 @@ class InstitutionMonthlySales extends Component
     }
 
     /**
-     * Consecutive month window ending at the selected month; it may span two years.
+     * Fixed calendar-year months (Jan to Dec) for the selected year.
      *
      * @return list<array{value: string, month: int, year: string, show_year: bool, selected: bool}>
      */
@@ -145,20 +154,18 @@ class InstitutionMonthlySales extends Component
     {
         $selected = $this->normalizedMonth($sales);
         $last = $this->monthDate($selected);
+        $year = (int) $last->format('Y');
+        $yearString = (string) $year;
         $months = [];
-        $previousYear = null;
-        for ($offset = self::TIMELINE_MONTHS - 1; $offset >= 0; $offset--) {
-            $date = $last->subMonthsNoOverflow($offset);
-            $value = $date->format('Y-m');
-            $year = $date->format('Y');
+        for ($monthNumber = 1; $monthNumber <= 12; $monthNumber++) {
+            $value = sprintf('%04d-%02d', $year, $monthNumber);
             $months[] = [
                 'value' => $value,
-                'month' => (int) $date->format('n'),
-                'year' => $year,
-                'show_year' => $previousYear !== $year,
+                'month' => $monthNumber,
+                'year' => $yearString,
+                'show_year' => $monthNumber === 1,
                 'selected' => $value === $selected,
             ];
-            $previousYear = $year;
         }
 
         return $months;

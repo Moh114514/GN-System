@@ -70,6 +70,7 @@ final class AuditMessageCatalog
         'settlements.audit.generation_recovered',
         'settlements.audit.recovery_batch_created',
         'settlements.refresh.audit',
+        'permissions.audit.changed',
     ];
 
     /** @var array<string, string>|null */

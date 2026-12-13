@@ -1,5 +1,11 @@
 # GN-System 完整运维手册
 
+## 2026-12-13 权限配置中心整合与用户确认基线迁移（本机，未发布）
+
+- 新增幂等数据库迁移 `2026_12_13_000100_update_customer_service_group_view_template.php`：将库内 `customer_service` 预置角色的 `offline.customers.view` 从 `["own"]` 升级为 `["group","own"]`，并递增该角色版本及现有持有者的 `permission_version`。迁移尚未应用到本地开发库 `gn_system`；UAT 与 Production 均未执行迁移、部署或验收。
+- 固定系统身份（`super_admin`、`operations_director`）的创建、变更和停用收紧为仅 `super_admin` 可执行，UAT/Production 发布前需由超级管理员核对运营总监账号状态；`/_test/impersonation` 路由在 `production` 环境（及未开启模拟开关的非测试环境）下完全不注册，模拟态下禁止调用 `PermissionManagementGateway` 写入口。
+- 本机完整门禁通过：`docker-compose exec -T app composer ci:check` 通过 750 项测试 / 8,061 条断言（含文档检查 52 Markdown / 12 ADRs、Pint 708 文件、PHPStan 585 路径 0 errors 及模块边界检查），`docker-compose exec -T vite npm run build` 构建成功（597 个模块）；不得把本机门禁通过当作 UAT 或 Production 已验收。
+
 ## 2026-12-12 权限与归属检查、授权编辑保护（本机，未发布）
 
 - 本机开发库查到 2026-11-13 两项和 2026-12-10 软撤销迁移，已无待执行迁移；此前“未应用”是历史状态。本次无新迁移、服务、环境变量或调度。未连接、部署或验收 UAT/Production。

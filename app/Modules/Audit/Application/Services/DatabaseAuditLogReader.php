@@ -19,10 +19,19 @@ final class DatabaseAuditLogReader implements AuditLogReader
     {
         app(PermissionChecker::class)->authorize('auth.changes.view');
 
-        return Activity::query()->where('log_name', 'permissions')->orderByDesc('id')->forPage(max(1, $page), 50)->get()
-            ->map(fn (Activity $row): array => ['created_at' => $row->created_at?->format('Y-m-d H:i:s'),
-                'causer_id' => $row->causer_id, 'event' => $row->event,
-                'properties' => json_encode($row->properties->all(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)])->all();
+        return Activity::query()
+            ->with(['causer' => fn ($query) => $query->select('id', 'name')])
+            ->where('log_name', 'permissions')
+            ->orderByDesc('id')
+            ->forPage(max(1, $page), 50)
+            ->get()
+            ->map(fn (Activity $row): array => [
+                'created_at' => $row->created_at?->format('Y-m-d H:i:s'),
+                'causer_id' => $row->causer_id,
+                'causer_name' => $row->causer instanceof User ? $row->causer->name : null,
+                'event' => $row->event,
+                'properties' => json_encode($row->properties->all(), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            ])->all();
     }
 
     public function __construct(private readonly AuditMessageCatalog $messages) {}

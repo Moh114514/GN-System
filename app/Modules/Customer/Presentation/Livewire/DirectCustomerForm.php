@@ -90,7 +90,7 @@ class DirectCustomerForm extends Component
             return;
         }
 
-        $profile = $directory->profile($customer);
+        $profile = $directory->profile($customer, 'update');
         abort_unless(($profile['source_type'] ?? null) === 'direct', 404);
         $this->name = (string) $profile['name'];
         $this->gender = (string) ($profile['gender'] ?? '');

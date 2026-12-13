@@ -27,7 +27,7 @@ docker compose exec -T app php artisan app:business-group-diagnostics
 | `super_admin` | `users.system_role`，已知键特殊判定 | 190 | 不给超管写入模拟范围；仍检查账号状态、环境和业务约束 |
 | `operations_director` | 固定代码模板 | 67 | 客户、订单公司级读；配置用 `none`；不默认管理角色 |
 | `bd_manager` | 库内业务角色 | 52 | 线下客户、订单及 BD 提成本组；部分敏感下载仅本人 |
-| `customer_service` | 库内业务角色 | 42 | 线下客户查看和编辑均为本人。**与 D01 本组可见不一致** |
+| `customer_service` | 库内业务角色 | 42 | `offline.customers.view` 为 `["own","group"]`（本组只读可见、本人优先；修改与敏感仍限本人） |
 | `direct_customer_manager` | 库内业务角色 | 45 | 直客、订单及直客提成本人 |
 
 [权限迁移](../../database/migrations/2026_11_13_000100_add_scoped_business_permissions.php)按旧 `users.role` 初始化系统身份和普通角色关系。`business_roles`、`user_business_roles`、`role_permissions(permission_key, scope_keys)` 已存在，不按候选表名重复建表。普通员工合并启用且未软删角色与个人 `grant`，`user_permission_overrides.deny` 优先，恢复继承删除覆盖。固定身份与普通角色互斥；总监不接受个人禁止。新建用户仍有旧角色为空时初始化客服的兼容路径，不能仅凭旧字段判断存量授权。
@@ -63,8 +63,8 @@ docker compose exec -T app php artisan app:business-group-diagnostics
 
 | 编号 | 需确认的选择；未确认前不改变现状 |
 | --- | --- |
-| Q1 | 是否收紧为仅超管维护固定身份？目前总监管理其他总监存在例外。固定模板是否仍由代码维护？ |
-| Q2 | 客服查看是否从本人改为本组、编辑仍限本人？预置和使用中角色当前均不能停用或删除，未使用自定义角色支持软删。 |
+| Q1 | **已确认（2026-12-13）**：收紧为仅超管维护固定系统身份（`super_admin` / `operations_director`），移除总监管理其他总监例外；固定模板继续由代码维护。 |
+| Q2 | **已确认（2026-12-13）**：`customer_service` 查看改为本组及本人（`offline.customers.view` = `["own","group"]`），编辑与敏感仍限本人；预置及使用中角色禁止停用/删除，未使用自定义角色支持停用/软删。 |
 | Q3 | 明确受托人、员工/组/角色目标、普通权限与范围上限；恢复继承也要核对实际变化。 |
 | Q4 | 是否保留单组、同组可兼任 BD 和客服、每组最多一名有效 BD？ |
 | Q5 | 是否保留按业务日含尾交接？业务时区取 `APP_TIMEZONE`（默认 `Asia/Shanghai`），是否确需日内交接？ |

@@ -55,13 +55,14 @@ final class LegacyPermissionTemplates
             ], ['group']);
         } elseif ($role === 'customer_service') {
             $grant([
-                'dashboard.view', 'search.global.use', 'offline.customers.view', 'offline.customers.update', 'offline.followups.view', 'offline.followups.create',
+                'dashboard.view', 'search.global.use', 'offline.customers.update', 'offline.followups.view', 'offline.followups.create',
                 'offline.customer_status.change', 'offline.transfers.request', 'offline.transfers.withdraw', 'offline.orders.view', 'offline.orders.create',
                 'offline.orders.draft.manage', 'offline.appointments.view', 'offline.appointments.reschedule', 'offline.order_evidence.upload',
                 'reminders.view', 'reminders.create', 'reminders.complete', 'reminders.snooze', 'reminders.transfer', 'reminders.cancel', 'reminders.history.view',
                 'reports.query', 'reports.saved_queries.create', 'reports.saved_queries.update', 'reports.saved_queries.delete',
                 'reports.export.create', 'reports.export.retry', 'reports.export.download',
             ], ['own']);
+            $grant(['offline.customers.view'], ['own', 'group']);
         } else {
             $grant([
                 'dashboard.view', 'search.global.use', 'direct.customers.view', 'direct.customers.create', 'direct.customers.update',

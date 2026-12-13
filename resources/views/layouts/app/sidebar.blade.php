@@ -122,13 +122,10 @@
                     </div>
                 @endif
 
-                @if ($navigationAccess->allowsAny(['auth.roles.view', 'auth.roles.manage', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))
-                    <a href="{{ route('configuration.roles') }}" class="crm-nav-item" wire:navigate>{{ __('permissions.title') }}</a>
-                @endif
-
                 @if ($canManageConfiguration)
                     @php
                         $configurationEmployeesActive = request()->routeIs('configuration.users-and-notifications', 'configuration.users', 'configuration.notifications');
+                        $configurationRolesActive = request()->routeIs('configuration.roles');
                         $configurationInstitutionsActive = request()->routeIs('configuration.catalog');
                         $configurationCommissionsActive = request()->routeIs('configuration.direct-customer', 'agent-configuration.*');
                         $configurationBasicsActive = request()->routeIs('customer-statuses.*', 'reminder-configuration.*');
@@ -181,12 +178,23 @@
                         >
                             <div class="crm-subnav-collapse-inner">
                                 <div class="crm-subnav">
-                                    @if ($navigationAccess->allowsAny(['config.users.view', 'config.users.invite', 'config.business_groups.view', 'config.notification_recipients.manage', 'auth.roles.view', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))<a
-                                        href="{{ route('configuration.index') }}#configuration-employees"
+                                    @if ($navigationAccess->allowsAny(['config.users.view', 'config.users.invite', 'config.business_groups.view', 'config.notification_recipients.manage']))<a
+                                        href="{{ route('configuration.users-and-notifications') }}"
                                         class="crm-subnav-item {{ $configurationEmployeesActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-employees"
+                                        wire:navigate
                                     >
-                                        {{ __('config.center.groups.employees') }}
+                                        {{ __('navigation.employees_and_groups') }}
+                                    </a>
+                                    @endif
+
+                                    @if ($navigationAccess->allowsAny(['auth.roles.view', 'auth.roles.manage', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))<a
+                                        href="{{ route('configuration.roles') }}"
+                                        class="crm-subnav-item {{ $configurationRolesActive ? 'is-active' : '' }}"
+                                        data-test="configuration-subnav-roles"
+                                        wire:navigate
+                                    >
+                                        {{ __('permissions.title') }}
                                     </a>
                                     @endif
 

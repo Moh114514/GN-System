@@ -17,6 +17,7 @@ use App\Modules\Config\Infrastructure\Models\NotificationRecipientConfig;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
+use App\Modules\Order\Application\Contracts\ReminderSourceReader;
 use App\Modules\Order\Application\Data\CompletedOrderItemData;
 use App\Modules\Order\Application\Data\CompletedOrderRegistrationData;
 use App\Modules\Order\Application\Services\CompletedOrderRegistrar;
@@ -1469,5 +1470,62 @@ class PhaseFiveReminderTest extends TestCase
         );
         $this->assertSame('生日关怀', $reminder->refresh()->title);
         $this->assertDatabaseHas('activity_log', ['log_name' => 'reminder-configuration', 'subject_id' => $rule->id]);
+    }
+
+    public function test_post_procedure_rule_prefers_occurred_on_and_skips_past_due_backfill(): void
+    {
+        $this->useDirectCustomer();
+        $institutionId = Institution::query()->firstOrFail()->id;
+
+        // Order occurred on 2026-08-01 (now is 2026-08-01 08:00), completed_on is earlier (2026-07-10).
+        Order::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => $institutionId,
+            'agent_id' => null,
+            'source_type' => 'direct',
+            'project_name' => '发生日优先项目',
+            'amount_krw' => 20000,
+            'occurred_on' => '2026-08-01',
+            'completed_on' => '2026-07-10',
+            'owner_id' => $this->user->id,
+            'status' => 'completed',
+        ]);
+
+        $sourceOrders = app(ReminderSourceReader::class)->completedOrders();
+        $this->assertCount(1, $sourceOrders);
+        $this->assertSame('2026-08-01', $sourceOrders[0]->completedOn->toDateString());
+
+        $rules = app(ReminderRuleManager::class);
+        // Same day at 07:00 is already before current time 08:00 -> must NOT backfill.
+        $rules->saveRule(
+            null,
+            '过期术后规则',
+            'date_offset',
+            ['field' => 'completed_on', 'offset_days' => 0, 'time' => '07:00'],
+            'all_customers',
+            [],
+            '不应补发术后提醒',
+            null,
+            2,
+            $this->admin->id,
+        );
+        // Future day (+3 days) -> must schedule.
+        $rules->saveRule(
+            null,
+            '未来术后规则',
+            'date_offset',
+            ['field' => 'completed_on', 'offset_days' => 3, 'time' => '09:00'],
+            'all_customers',
+            [],
+            '未来术后回访',
+            null,
+            2,
+            $this->admin->id,
+        );
+
+        $this->materializeAsSystem();
+
+        $this->assertDatabaseMissing('reminders', ['title' => '不应补发术后提醒']);
+        $this->assertDatabaseHas('reminders', ['title' => '未来术后回访']);
     }
 }

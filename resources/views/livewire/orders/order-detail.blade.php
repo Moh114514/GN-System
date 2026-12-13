@@ -91,7 +91,7 @@
                     </div>
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.transaction_amount') }}</dt><dd class="mt-1 font-semibold">₩ {{ number_format($order['amount_krw']) }}</dd></div>
                     @if ($order['settlement_date'])
-                        <div><dt class="text-xs text-zinc-500">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</dt><dd class="mt-1 tabular-nums">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</dd></div>
+                        <div><dt class="text-xs text-zinc-500 dark:text-zinc-300">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</dt><dd class="mt-1 font-medium tabular-nums text-red-600 dark:text-red-400">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</dd></div>
                     @endif
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.created_at') }}</dt><dd class="mt-1">{{ $order['created_at'] ?? __('orders.values.empty') }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('orders.fields.translation') }}</dt><dd class="mt-1">{{ $order['translator_name'] ?: __('orders.values.empty') }}{{ $order['translator_language'] ? ' · '.$order['translator_language'] : '' }}</dd></div>

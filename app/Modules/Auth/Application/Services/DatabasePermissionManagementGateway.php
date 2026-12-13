@@ -13,6 +13,7 @@ use App\Modules\Auth\Infrastructure\Models\BusinessRole;
 use App\Modules\Customer\Application\Contracts\DirectCustomerOwnershipReader;
 use DomainException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -40,7 +41,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
             'auth.scopes.assign',
         ]), 403);
 
-        return PermissionCatalog::all();
+        return PermissionCatalog::localized();
     }
 
     public function roleSelectionScopes(?int $id, ?int $expectedVersion): array
@@ -95,6 +96,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function saveRole(?int $id, string $key, string $name, string $description, array $permissions, string $reason, int $actorId, ?int $expectedVersion = null, ?string $expectedPreview = null): int
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         if (in_array($key, ['super_admin', 'operations_director', 'employee', 'system', 'unauthorized'], true)) {
             throw new DomainException('System identity keys cannot be used for business roles.');
         }
@@ -108,7 +110,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
             $before = $this->editablePermissions($id);
             if ($id !== null) {
                 if ($key !== $role->getAttribute('key') || ($role->getAttribute('is_builtin') && $name !== $role->getAttribute('name'))) {
-                    throw new DomainException('预置名称和角色标识不可修改 / 기본 역할 이름과 키는 변경할 수 없습니다.');
+                    throw new DomainException(__('permissions.errors.builtin_immutable'));
                 }
             }
             $permissions = $expectedPreview === null ? $this->validateGrants($permissions) : $this->previewGrants($permissions);
@@ -135,6 +137,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function copyRole(int $id, string $key, string $name, string $reason, int $actorId): int
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         $actor = $this->actor($actorId, 'auth.roles.manage');
         $this->assertRoleBoundary($actor, $id);
 
@@ -143,11 +146,12 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function retireRole(int $id, bool $delete, string $reason, int $actorId, int $expectedVersion): void
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         $this->reason($reason);
         DB::transaction(function () use ($id, $delete, $reason, $actorId, $expectedVersion): void {
             [$actor, $role] = $this->roleForEdit($actorId, $id, $expectedVersion);
             if ($role->getAttribute('is_builtin') || DB::table('user_business_roles')->where('role_id', $id)->exists()) {
-                throw new DomainException('预置角色或使用中的角色不能停用或删除 / 기본 역할 또는 사용 중인 역할은 삭제할 수 없습니다.');
+                throw new DomainException(__('permissions.errors.role_in_use_or_builtin'));
             }
             $this->assertGrantChanges($actor, $this->rolePermissions($id), []);
             $role->update(['is_active' => false, 'version' => (int) $role->getAttribute('version') + 1]);
@@ -160,6 +164,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function assignRoles(int $userId, array $roleIds, string $reason, int $actorId, int $expectedVersion): void
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         $this->reason($reason);
         DB::transaction(function () use ($userId, $roleIds, $reason, $actorId, $expectedVersion): void {
             $target = $this->lockEmployeeForEdit($actorId, $userId);
@@ -167,12 +172,12 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
             $this->assertTargets($actor, [$target]);
             $this->assertVersion((int) $target->permission_version, $expectedVersion);
             if ($target->system_role !== null) {
-                throw new DomainException('系统身份不能组合业务角色 / 시스템 역할은 업무 역할과 결합할 수 없습니다.');
+                throw new DomainException(__('permissions.errors.system_identity_no_business_roles'));
             }
             $roleIds = array_values(array_unique(array_map('intval', $roleIds)));
             $roles = BusinessRole::query()->whereIn('id', $roleIds)->where('is_active', true)->orderBy('id')->lockForUpdate()->get();
             if ($roles->count() !== count($roleIds)) {
-                throw new DomainException('角色不存在或已停用 / 역할이 없거나 비활성 상태입니다.');
+                throw new DomainException(__('permissions.errors.role_not_found_or_disabled'));
             }
             $before = DB::table('user_business_roles')->where('user_id', $userId)->pluck('role_id')->map(fn ($id): int => (int) $id)->all();
             foreach (array_unique([...$before, ...$roleIds]) as $id) {
@@ -213,6 +218,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function setOverride(int $userId, string $permission, string $effect, array $scopes, string $reason, int $actorId, int $expectedVersion): void
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         $this->reason($reason);
         if (! in_array($effect, ['grant', 'deny', 'inherit'], true)) {
             throw new DomainException('Invalid permission effect.');
@@ -224,7 +230,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
             $this->assertTargets($actor, [$target]);
             $this->assertVersion((int) $target->permission_version, $expectedVersion);
             if ($target->isSuperAdmin() || ($target->isOperationsDirector() && (! $actor->isSuperAdmin() || $effect === 'deny'))) {
-                throw new DomainException('固定系统身份不能被个人撤销 / 고정 시스템 권한은 거부할 수 없습니다.');
+                throw new DomainException(__('permissions.errors.system_identity_cannot_deny'));
             }
             $before = DB::table('user_permission_overrides')->where('user_id', $userId)->where('permission_key', $permission)->first();
             $scopes = $effect === 'grant' ? $this->validateGrants([$permission => $scopes])[$permission] : [];
@@ -255,6 +261,7 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
 
     public function setDelegation(int $userId, array $boundary, string $reason, int $actorId, int $expectedVersion): void
     {
+        abort_if(app(UserImpersonationService::class)->isActive(), 403);
         $this->reason($reason);
         $actor = $this->access->forUserId($actorId);
         abort_unless($actor->isSuperAdmin(), 403);
@@ -300,13 +307,91 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
         $target = User::query()->findOrFail($userId);
         $this->assertTargets($this->access->current(), [$target], false);
         $context = $this->access->forUser($target);
+        $date = $this->clock->now()->toDateString();
 
-        return ['user' => ['id' => $target->id, 'name' => $target->name, 'system_role' => $target->system_role],
+        $membershipRows = DB::table('business_group_memberships as m')
+            ->join('business_groups as g', 'g.id', '=', 'm.business_group_id')
+            ->where('m.user_id', $userId)
+            ->whereNull('m.cancelled_at')
+            ->where('g.is_active', true)
+            ->whereDate('m.effective_from', '<=', $date)
+            ->where(fn ($q) => $q->whereNull('m.effective_until')->orWhereDate('m.effective_until', '>=', $date))
+            ->orderBy('g.id')
+            ->get(['m.id', 'm.business_group_id', 'g.code as group_code', 'g.name as group_name', 'm.member_role']);
+
+        $membershipIds = $membershipRows->pluck('id')->all();
+        $positionRoles = $membershipIds === []
+            ? collect()
+            : DB::table('business_group_membership_roles')
+                ->whereIn('membership_id', $membershipIds)
+                ->whereNull('cancelled_at')
+                ->whereDate('effective_from', '<=', $date)
+                ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date))
+                ->orderBy('id')
+                ->get(['membership_id', 'role_key'])
+                ->groupBy('membership_id');
+
+        $currentMemberships = $membershipRows->map(function ($row) use ($positionRoles): array {
+            $positions = ($positionRoles->get($row->id) ?? collect())
+                ->pluck('role_key')
+                ->filter(fn ($key): bool => is_string($key) && $key !== '')
+                ->values()
+                ->all();
+            if ($positions === [] && is_string($row->member_role) && $row->member_role !== '') {
+                $positions = [$row->member_role];
+            }
+
+            return [
+                'business_group_id' => (int) $row->business_group_id,
+                'group_code' => (string) $row->group_code,
+                'group_name' => (string) $row->group_name,
+                'positions' => array_values(array_unique($positions)),
+            ];
+        })->all();
+
+        $roleNames = BusinessRole::query()
+            ->where('is_active', true)
+            ->orderBy('id')
+            ->get(['id', 'key', 'name', 'is_builtin'])
+            ->mapWithKeys(fn (BusinessRole $role): array => [
+                (int) $role->id => ($role->is_builtin && Lang::has('config.user_management.roles.'.$role->key))
+                    ? __('config.user_management.roles.'.$role->key)
+                    : (string) $role->name,
+            ])
+            ->all();
+
+        $overrides = DB::table('user_permission_overrides')
+            ->where('user_id', $userId)
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+
+        $actorIds = array_values(array_unique(array_filter(array_map(
+            fn (array $override): ?int => isset($override['granted_by']) ? (int) $override['granted_by'] : null,
+            $overrides,
+        ))));
+        $actorNames = $actorIds === []
+            ? []
+            : User::query()->whereIn('id', $actorIds)->pluck('name', 'id')->map(fn ($name): string => (string) $name)->all();
+
+        return [
+            'user' => [
+                'id' => $target->id,
+                'name' => $target->name,
+                'email' => $target->email,
+                'system_role' => $target->system_role,
+                'is_active' => (bool) $target->is_active,
+                'invitation_status' => $target->invitation_status,
+            ],
             'permission_version' => (int) $target->permission_version,
             'role_ids' => DB::table('user_business_roles')->where('user_id', $userId)->pluck('role_id')->all(),
             'effective' => $context->permissions,
-            'overrides' => DB::table('user_permission_overrides')->where('user_id', $userId)->get()->map(fn ($row): array => (array) $row)->all(),
-            'delegation' => $this->access->current()->isSuperAdmin() ? DB::table('permission_delegations')->where('user_id', $userId)->first() : null];
+            'overrides' => $overrides,
+            'delegation' => $this->access->current()->isSuperAdmin() ? DB::table('permission_delegations')->where('user_id', $userId)->first() : null,
+            'current_memberships' => $currentMemberships,
+            'role_names' => $roleNames,
+            'actor_names' => $actorNames,
+        ];
     }
 
     public function changes(int $page = 1): array
@@ -621,6 +706,6 @@ final readonly class DatabasePermissionManagementGateway implements PermissionMa
     /** @param array<string, mixed> $properties */
     private function record(string $event, int $actorId, array $properties): void
     {
-        $this->audit->record('权限变更 / 권한 변경', $properties, $actorId, logName: 'permissions', event: $event, ipAddress: request()->ip());
+        $this->audit->record(__('permissions.audit.changed'), $properties, $actorId, logName: 'permissions', event: $event, ipAddress: request()->ip(), messageKey: 'permissions.audit.changed');
     }
 }

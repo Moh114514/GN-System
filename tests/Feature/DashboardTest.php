@@ -108,7 +108,7 @@ class DashboardTest extends TestCase
             ->assertOk()->assertSee('看板新增直客')->assertDontSee('范围外旧直客')->assertDontSee('看板新增代理商客户');
         $this->actingAs($admin)->get(route('dashboard', ['date' => '2026-09-30']))
             ->assertOk()->assertSee(__('dashboard.metrics.new_customers'))
-            ->assertSee('href="'.e(route('customers.index', $filters)).'"', false)
+            ->assertSee('href="'.e(route('customers.all', $filters)).'"', false)
             ->assertSee('aria-label="'.__('dashboard.metrics.new_customers').'"', false);
         $this->assertSame(2, app(DashboardService::class)->snapshot($range)->toArray()['metrics']['new_customers']['value']);
     }
@@ -140,14 +140,16 @@ class DashboardTest extends TestCase
         $this->actingAs($admin)->get(route('dashboard'))
             ->assertOk()
             ->assertSee('data-test="customer-source-share"', false)
-            ->assertSee('/customers/all?createdTo=', false)
-            ->assertSee('sourceType=direct&amp;createdTo=', false)
-            ->assertSee('sourceType=agent&amp;createdTo=', false);
+            ->assertSee('/customers/all?createdFrom=', false)
+            ->assertSee('sourceType=direct&amp;createdFrom=', false)
+            ->assertSee('sourceType=agent&amp;createdFrom=', false)
+            ->assertSee('&amp;createdTo=', false);
 
-        $this->get(route('customers.all'))
+        $this->get(route('customers.all', ['createdFrom' => '2026-01-01', 'createdTo' => '2026-12-31']))
             ->assertOk()
             ->assertSee('客户总列表')
             ->assertSee('返回经营总览')
+            ->assertSee(__('customers.source_list.period', ['from' => '2026-01-01', 'to' => '2026-12-31']))
             ->assertSee('来源下钻代理商客户')
             ->assertSee('来源下钻直客')
             ->assertSee('href="'.route('dashboard').'"', false);

@@ -107,9 +107,11 @@
                 ? ''
                 : 'background: conic-gradient('.implode(', ', $sourceGradientSegments).')';
             $sourceChartTooltip = implode("\n", $sourceTooltipLines);
-            $customerListRoute = $accessContext->allows('offline.customers.view')
-                ? 'customers.index'
-                : ($accessContext->allows('direct.customers.view') ? 'direct-customers.index' : null);
+            $customerListRoute = ($accessContext->allows('offline.customers.view') && $accessContext->allows('direct.customers.view'))
+                ? 'customers.all'
+                : ($accessContext->allows('offline.customers.view')
+                    ? 'customers.index'
+                    : ($accessContext->allows('direct.customers.view') ? 'direct-customers.index' : null));
             $metricLinks = [
                 'revenue' => route('reports.search', $reportRange),
                 'new_customers' => $customerListRoute === null ? null : route($customerListRoute, ['createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]),
@@ -206,7 +208,7 @@
                                     class="crm-customer-share-row"
                                     role="listitem"
                                     data-test="customer-source-row-{{ $source['key'] }}"
-                                    href="{{ route('customers.all', ['sourceType' => $source['key'], 'createdTo' => $rangeTo]) }}"
+                                    href="{{ route('customers.all', ['sourceType' => $source['key'], 'createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]) }}"
                                     wire:navigate
                                     title="{{ $sourceLabel }}：{{ number_format($sourceCount) }} {{ __('dashboard.panels.customer_unit') }}，{{ __('dashboard.panels.customer_share_percentage', ['percentage' => number_format($sourceShare, 1)]) }}"
                                 >

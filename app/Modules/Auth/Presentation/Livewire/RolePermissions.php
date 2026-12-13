@@ -5,10 +5,15 @@ namespace App\Modules\Auth\Presentation\Livewire;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Application\Contracts\UserManagementGateway;
+use App\Modules\Auth\Application\Services\PermissionCatalog;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
+use Flux\Flux;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Lang;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
@@ -20,9 +25,15 @@ class RolePermissions extends Component
 {
     public string $tab = 'roles';
 
+    public ?int $userId = null;
+
+    public string $userSection = 'grants';
+
     public int $changePage = 1;
 
     public string $search = '';
+
+    public string $catalogRiskFilter = '';
 
     #[Locked]
     public ?int $editingRoleId = null;
@@ -80,6 +91,43 @@ class RolePermissions extends Component
 
     /** @var list<int> */
     public array $delegateRoleIds = [];
+
+    public string $overrideModuleFilter = '';
+
+    public string $effectiveSearch = '';
+
+    public string $effectiveFilter = 'all';
+
+    public string $diagnosisPermission = '';
+
+    public string $delegationPermissionSearch = '';
+
+    public string $delegationUserSearch = '';
+
+    /** @var array<string, array{except: mixed}> */
+    protected array $queryString = [
+        'tab' => ['except' => 'roles'],
+        'userId' => ['except' => null],
+    ];
+
+    public function mount(PermissionManagementGateway $manager): void
+    {
+        if (
+            $this->tab === 'users'
+            && $this->userId !== null
+            && app(AccessContextResolver::class)->current()->allows('config.users.view')
+        ) {
+            $this->selectedUserId = $this->userId;
+            try {
+                $this->loadUser($manager);
+            } catch (AuthorizationException|HttpException|ModelNotFoundException) {
+                $this->selectedUserId = null;
+                $this->userId = null;
+                $this->loadedUserId = null;
+                $this->loadedPermissionVersion = null;
+            }
+        }
+    }
 
     public function editRole(int $id, PermissionManagementGateway $manager): void
     {
@@ -171,6 +219,7 @@ class RolePermissions extends Component
         $roleId = $manager->saveRole($this->editingRoleId, $this->key, $this->name, $this->description, $this->grants(), $this->reason, (int) Auth::id(), $this->expectedRoleVersion, $token);
         $this->editRole($roleId, $manager);
         session()->flash('permission-status', __('permissions.saved'));
+        Flux::toast(variant: 'success', text: __('permissions.saved'));
     }
 
     public function copyRole(int $id, PermissionManagementGateway $manager): void
@@ -196,6 +245,7 @@ class RolePermissions extends Component
         abort_if($this->selectedUserId === null, 422);
         $access = $manager->userAccess($this->selectedUserId);
         $delegation = $access['delegation'] === null ? null : (array) $access['delegation'];
+        $this->userId = $this->selectedUserId;
         $this->loadedUserId = $this->selectedUserId;
         $this->loadedPermissionVersion = (int) $access['permission_version'];
         $this->resetUserDrafts();
@@ -214,10 +264,57 @@ class RolePermissions extends Component
 
     public function updatedSelectedUserId(): void
     {
+        $this->userId = $this->selectedUserId;
+        $this->userSection = 'grants';
         $this->loadedUserId = null;
         $this->loadedPermissionVersion = null;
         $this->resetUserDrafts();
         $this->resetValidation();
+    }
+
+    public function updatedOverridePermission(): void
+    {
+        if ($this->overridePermission === '' || ! PermissionCatalog::has($this->overridePermission)) {
+            return;
+        }
+        $allowedScopes = PermissionCatalog::definition($this->overridePermission)['scopes'];
+        $matching = array_values(array_intersect($this->overrideScopes, $allowedScopes));
+        $this->overrideScopes = $matching !== [] ? $matching : [$allowedScopes[0]];
+    }
+
+    public function prefillInheritOverride(string $permission): void
+    {
+        if (! PermissionCatalog::has($permission)) {
+            return;
+        }
+        $this->overridePermission = $permission;
+        $this->overrideEffect = 'inherit';
+        $this->overrideScopes = [];
+    }
+
+    public function selectDelegationModule(string $module, bool $selected): void
+    {
+        $delegated = [];
+        foreach ($this->delegatePermissions as $key) {
+            $delegated[$key] = $this->delegatePermissionScopes[str_replace('.', '__', $key)] ?? [];
+        }
+        foreach (PermissionCatalog::all() as $key => $definition) {
+            if ($definition['module'] !== $module || $definition['risk'] !== 'normal' || $definition['system_only']) {
+                continue;
+            }
+            if (! $selected) {
+                unset($delegated[$key]);
+
+                continue;
+            }
+            $field = str_replace('.', '__', $key);
+            $scopes = $this->delegatePermissionScopes[$field] ?? [];
+            if ($scopes === []) {
+                $this->delegatePermissionScopes[$field] = [$definition['scopes'][0]];
+            }
+            $delegated[$key] = $this->delegatePermissionScopes[$field];
+        }
+        $this->delegatePermissions = array_keys($delegated);
     }
 
     public function saveUserRoles(PermissionManagementGateway $manager): void
@@ -226,6 +323,7 @@ class RolePermissions extends Component
         $manager->assignRoles($userId, $this->userRoleIds, $this->reason, (int) Auth::id(), $expectedVersion);
         $this->loadUser($manager);
         session()->flash('permission-status', __('permissions.saved'));
+        Flux::toast(variant: 'success', text: __('permissions.saved'));
     }
 
     public function saveOverride(PermissionManagementGateway $manager): void
@@ -234,6 +332,7 @@ class RolePermissions extends Component
         $manager->setOverride($userId, $this->overridePermission, $this->overrideEffect, $this->overrideScopes, $this->reason, (int) Auth::id(), $expectedVersion);
         $this->loadUser($manager);
         session()->flash('permission-status', __('permissions.saved'));
+        Flux::toast(variant: 'success', text: __('permissions.saved'));
     }
 
     public function saveDelegation(PermissionManagementGateway $manager): void
@@ -247,6 +346,7 @@ class RolePermissions extends Component
         $manager->setDelegation($userId, $boundary, $this->reason, (int) Auth::id(), $expectedVersion);
         $this->loadUser($manager);
         session()->flash('permission-status', __('permissions.saved'));
+        Flux::toast(variant: 'success', text: __('permissions.saved'));
     }
 
     public function reloadAfterConflict(PermissionManagementGateway $manager): void
@@ -299,11 +399,73 @@ class RolePermissions extends Component
         }
 
         $catalog = $canViewCatalog ? $manager->catalog() : [];
-        $groups = collect($catalog)->filter(fn ($row, $key): bool => $this->search === '' || str_contains($key.' '.$row['label'], $this->search))->groupBy('module', preserveKeys: true);
+        $moduleLabels = collect($catalog)->mapWithKeys(fn (array $row): array => [$row['module'] => $row['module_label']])->all();
+        $needle = mb_strtolower(trim($this->search));
+        $groups = collect($catalog)
+            ->filter(function (array $row, string $key) use ($needle): bool {
+                if ($this->catalogRiskFilter !== '' && $row['risk'] !== $this->catalogRiskFilter) {
+                    return false;
+                }
+                if ($needle === '') {
+                    return true;
+                }
+
+                return str_contains(mb_strtolower($key.' '.$row['label'].' '.$row['module_label']), $needle);
+            })
+            ->groupBy('module', preserveKeys: true);
+
         // Re-authorize and render the latest access for the loaded employee without refreshing the edit token.
         $userAccess = $this->tab === 'users' && $canViewUsers && $this->selectedUserId !== null && $this->loadedUserId === $this->selectedUserId
             ? $manager->userAccess($this->selectedUserId)
             : null;
+
+        $roles = $canViewRoles
+            ? array_map(fn (array $role): array => [...$role, 'display_name' => $this->displayRoleName($role)], $manager->roles())
+            : [];
+
+        $allUsers = $this->tab === 'users' && $canViewUsers ? $users->users() : [];
+
+        $overrideCatalog = collect($catalog)->filter(function (array $row): bool {
+            if ($row['system_only']) {
+                return false;
+            }
+
+            return $this->overrideModuleFilter === '' || $row['module'] === $this->overrideModuleFilter;
+        });
+
+        $effectiveGroups = collect();
+        $diagnosis = null;
+        if ($userAccess !== null) {
+            $effectiveGroups = $this->buildEffectiveGroups($userAccess, $catalog);
+            if ($this->diagnosisPermission !== '' && isset($catalog[$this->diagnosisPermission])) {
+                $diagnosis = $this->diagnosePermission($this->diagnosisPermission, $userAccess, $catalog);
+            }
+        }
+
+        $delegationUserNeedle = mb_strtolower(trim($this->delegationUserSearch));
+        $filteredDelegationUsers = array_values(array_filter(
+            $allUsers,
+            fn (array $user): bool => $delegationUserNeedle === ''
+                || str_contains(mb_strtolower($user['name'].' '.$user['email']), $delegationUserNeedle),
+        ));
+
+        $delegationPermissionNeedle = mb_strtolower(trim($this->delegationPermissionSearch));
+        $delegationGroups = collect($catalog)
+            ->filter(function (array $row, string $key) use ($delegationPermissionNeedle): bool {
+                if ($row['risk'] !== 'normal' || $row['system_only']) {
+                    return false;
+                }
+                if ($delegationPermissionNeedle === '') {
+                    return true;
+                }
+
+                return str_contains(mb_strtolower($key.' '.$row['label'].' '.$row['module_label']), $delegationPermissionNeedle);
+            })
+            ->groupBy('module', preserveKeys: true);
+
+        $changes = $this->tab === 'changes' && $context->allows('auth.changes.view')
+            ? $this->formatChanges($manager->changes($this->changePage))
+            : [];
 
         $selectionScopes = [];
         $readOnlyReason = null;
@@ -330,18 +492,159 @@ class RolePermissions extends Component
         return view('livewire.auth.role-permissions', [
             'selectionScopes' => $selectionScopes, 'bulkModules' => $bulkModules,
             'readOnlyReason' => $readOnlyReason, 'reloadRole' => $reloadRole,
-            'roles' => $canViewRoles ? $manager->roles() : [], 'catalog' => $catalog, 'groups' => $groups,
-            'users' => $this->tab === 'users' && $canViewUsers ? $users->users() : [],
+            'roles' => $roles, 'catalog' => $catalog, 'groups' => $groups, 'moduleLabels' => $moduleLabels,
+            'overrideCatalog' => $overrideCatalog, 'effectiveGroups' => $effectiveGroups, 'diagnosis' => $diagnosis,
+            'filteredDelegationUsers' => $filteredDelegationUsers, 'delegationGroups' => $delegationGroups,
+            'users' => $allUsers,
             'userAccess' => $userAccess,
             'businessGroups' => $context->isSuperAdmin() ? BusinessGroup::query()->orderBy('name')->get()->toArray() : [],
-            'changes' => $this->tab === 'changes' && $context->allows('auth.changes.view') ? $manager->changes($this->changePage) : [],
+            'changes' => $changes,
             'availableTabs' => $availableTabs, 'context' => $context,
         ])->title(__('permissions.title'));
     }
 
     private function resetUserDrafts(): void
     {
-        $this->reset('reason', 'userRoleIds', 'overridePermission', 'overrideEffect', 'overrideScopes', 'delegatePermissions', 'delegatePermissionScopes', 'delegateGroupIds', 'delegateUserIds', 'delegateRoleIds');
+        $this->reset('reason', 'userRoleIds', 'overridePermission', 'overrideEffect', 'overrideScopes', 'delegatePermissions', 'delegatePermissionScopes', 'delegateGroupIds', 'delegateUserIds', 'delegateRoleIds', 'overrideModuleFilter', 'effectiveSearch', 'effectiveFilter', 'diagnosisPermission', 'delegationPermissionSearch', 'delegationUserSearch');
+    }
+
+    /** @param array<string, mixed> $role */
+    private function displayRoleName(array $role): string
+    {
+        $key = (string) ($role['key'] ?? '');
+        if (($role['is_builtin'] ?? false) === true && Lang::has('config.user_management.roles.'.$key)) {
+            return __('config.user_management.roles.'.$key);
+        }
+
+        return (string) ($role['name'] ?? $key);
+    }
+
+    /** @param array<int, string> $roleNames */
+    private function formatGrantSource(string $source, array $roleNames): string
+    {
+        if (str_starts_with($source, 'role:')) {
+            $roleId = (int) substr($source, 5);
+
+            return $roleNames[$roleId] ?? $source;
+        }
+        if (str_starts_with($source, 'override')) {
+            return __('permissions.effective_source_personal');
+        }
+        if (str_starts_with($source, 'system:')) {
+            return __('permissions.effective_source_system');
+        }
+
+        return $source;
+    }
+
+    /**
+     * @param  array<string, mixed>  $userAccess
+     * @param  array<string, array<string, mixed>>  $catalog
+     * @return Collection<int|string, Collection<int, array<string, mixed>>>
+     */
+    private function buildEffectiveGroups(array $userAccess, array $catalog): Collection
+    {
+        $roleNames = $userAccess['role_names'] ?? [];
+        /** @var array<string, array<string, mixed>> $overrideByKey */
+        $overrideByKey = [];
+        foreach (is_array($userAccess['overrides'] ?? null) ? $userAccess['overrides'] : [] as $override) {
+            if (is_array($override) && isset($override['permission_key'])) {
+                $overrideByKey[(string) $override['permission_key']] = $override;
+            }
+        }
+        $needle = mb_strtolower(trim($this->effectiveSearch));
+        /** @var list<array<string, mixed>> $rows */
+        $rows = [];
+
+        foreach ($userAccess['effective'] as $permission => $grants) {
+            if (! isset($catalog[$permission])) {
+                continue;
+            }
+            $definition = $catalog[$permission];
+            $hasOverride = isset($overrideByKey[$permission]);
+            if ($this->effectiveFilter === 'overrides' && ! $hasOverride) {
+                continue;
+            }
+            if ($this->effectiveFilter === 'risky' && ! in_array($definition['risk'], ['sensitive', 'high'], true)) {
+                continue;
+            }
+            if ($needle !== '' && ! str_contains(mb_strtolower($permission.' '.$definition['label'].' '.$definition['module_label']), $needle)) {
+                continue;
+            }
+
+            $rows[] = [
+                'permission' => $permission,
+                'label' => $definition['label'],
+                'module' => $definition['module'],
+                'module_label' => $definition['module_label'],
+                'risk' => $definition['risk'],
+                'has_override' => $hasOverride,
+                'override_effect' => $hasOverride ? (string) ($overrideByKey[$permission]['effect'] ?? '') : null,
+                'grants' => array_map(fn (array $grant): array => [
+                    'source_label' => $this->formatGrantSource((string) $grant['source'], $roleNames),
+                    'scope_labels' => array_map(static fn (string $scope): string => __('permissions.'.$scope), $grant['scopes']),
+                ], $grants),
+            ];
+        }
+
+        return (new Collection($rows))->groupBy('module');
+    }
+
+    /**
+     * @param  array<string, mixed>  $userAccess
+     * @param  array<string, array<string, mixed>>  $catalog
+     * @return array<string, mixed>
+     */
+    private function diagnosePermission(string $permission, array $userAccess, array $catalog): array
+    {
+        $targetContext = app(AccessContextResolver::class)->forUserId((int) $userAccess['user']['id']);
+        $definition = $catalog[$permission];
+        $allowed = $targetContext->allows($permission);
+        $scopes = $targetContext->isSuperAdmin()
+            ? $definition['scopes']
+            : array_values(array_intersect($targetContext->scopesFor($permission), $definition['scopes']));
+        $missingRequires = array_values(array_filter(
+            $definition['requires'],
+            static fn (string $req): bool => ! $targetContext->allows($req),
+        ));
+        $roleNames = $userAccess['role_names'] ?? [];
+        $sources = array_map(
+            fn (array $grant): string => $this->formatGrantSource((string) $grant['source'], $roleNames),
+            $userAccess['effective'][$permission] ?? [],
+        );
+
+        return [
+            'permission' => $permission,
+            'label' => $definition['label'],
+            'allowed' => $allowed,
+            'scopes' => $scopes,
+            'sources' => array_values(array_unique($sources)),
+            'missing_requires' => array_map(static fn (string $req): string => $catalog[$req]['label'] ?? $req, $missingRequires),
+            'is_inactive' => ! ($userAccess['user']['is_active'] ?? true)
+                || ($userAccess['user']['invitation_status'] ?? 'accepted') !== 'accepted',
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $changes
+     * @return list<array<string, mixed>>
+     */
+    private function formatChanges(array $changes): array
+    {
+        return array_map(function (array $change): array {
+            $decoded = json_decode((string) ($change['properties'] ?? ''), true);
+            $properties = is_array($decoded) ? $decoded : [];
+            $event = (string) ($change['event'] ?? '');
+            $eventKey = 'permissions.events.'.$event;
+
+            return [
+                ...$change,
+                'event_label' => Lang::has($eventKey) ? __($eventKey) : $event,
+                'actor_label' => (string) ($change['causer_name'] ?? ('#'.($change['causer_id'] ?? '—'))),
+                'reason' => is_string($properties['reason'] ?? null) ? $properties['reason'] : null,
+                'pretty_properties' => json_encode($properties, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE),
+            ];
+        }, $changes);
     }
 
     /** @return array{0: int, 1: int} */

@@ -17,34 +17,64 @@
     <section class="mb-5 rounded-xl border border-zinc-200 bg-white p-4 shadow-none dark:border-zinc-700 dark:bg-zinc-900">
         <div class="flex flex-col gap-4">
             <div class="flex flex-wrap items-end justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-2">
-                    <flux:button
-                        wire:click="previousMonth"
-                        wire:loading.attr="disabled"
-                        wire:target="previousMonth"
-                        variant="ghost"
-                        size="sm"
-                        icon="chevron-left"
-                        data-test="institution-sales-previous-month"
-                    >
-                        {{ __('institution_sales.timeline.previous') }}
-                    </flux:button>
-                    <p
-                        class="min-w-24 rounded-lg bg-zinc-100 px-3 py-1.5 text-center text-sm font-semibold tabular-nums text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
-                        aria-live="polite"
-                        data-test="institution-sales-selected-month"
-                    >{{ $summary['month'] }}</p>
-                    <flux:button
-                        wire:click="nextMonth"
-                        wire:loading.attr="disabled"
-                        wire:target="nextMonth"
-                        variant="ghost"
-                        size="sm"
-                        icon-trailing="chevron-right"
-                        data-test="institution-sales-next-month"
-                    >
-                        {{ __('institution_sales.timeline.next') }}
-                    </flux:button>
+                <div class="flex flex-wrap items-center gap-4">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <flux:button
+                            wire:click="previousYear"
+                            wire:loading.attr="disabled"
+                            wire:target="previousYear"
+                            variant="ghost"
+                            size="sm"
+                            icon="chevron-left"
+                            data-test="institution-sales-previous-year"
+                        >
+                            {{ __('institution_sales.timeline.previous_year') }}
+                        </flux:button>
+                        <p
+                            class="min-w-20 rounded-lg bg-zinc-100 px-3 py-1.5 text-center text-sm font-semibold tabular-nums text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+                            data-test="institution-sales-selected-year"
+                        >{{ __('institution_sales.timeline.year_label', ['year' => $selectedYear]) }}</p>
+                        <flux:button
+                            wire:click="nextYear"
+                            wire:loading.attr="disabled"
+                            wire:target="nextYear"
+                            variant="ghost"
+                            size="sm"
+                            icon-trailing="chevron-right"
+                            data-test="institution-sales-next-year"
+                        >
+                            {{ __('institution_sales.timeline.next_year') }}
+                        </flux:button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <flux:button
+                            wire:click="previousMonth"
+                            wire:loading.attr="disabled"
+                            wire:target="previousMonth"
+                            variant="ghost"
+                            size="sm"
+                            icon="chevron-left"
+                            data-test="institution-sales-previous-month"
+                        >
+                            {{ __('institution_sales.timeline.previous') }}
+                        </flux:button>
+                        <p
+                            class="min-w-24 rounded-lg bg-zinc-100 px-3 py-1.5 text-center text-sm font-semibold tabular-nums text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+                            aria-live="polite"
+                            data-test="institution-sales-selected-month"
+                        >{{ $summary['month'] }}</p>
+                        <flux:button
+                            wire:click="nextMonth"
+                            wire:loading.attr="disabled"
+                            wire:target="nextMonth"
+                            variant="ghost"
+                            size="sm"
+                            icon-trailing="chevron-right"
+                            data-test="institution-sales-next-month"
+                        >
+                            {{ __('institution_sales.timeline.next') }}
+                        </flux:button>
+                    </div>
                 </div>
                 <flux:input
                     wire:model.live="month"

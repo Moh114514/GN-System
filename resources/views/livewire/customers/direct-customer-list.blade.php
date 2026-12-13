@@ -1,8 +1,7 @@
 <div>
     <section class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-            <p class="text-xs font-medium text-zinc-400">{{ __('customers.direct.title.list') }}</p>
-            <h2 class="mt-1 text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('customers.direct.list.heading') }}</h2>
+            <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('customers.direct.list.heading') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('customers.direct.list.description') }}</p>
         </div>
         @if ($canCreateCustomer)

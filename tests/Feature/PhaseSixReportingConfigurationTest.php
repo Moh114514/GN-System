@@ -732,7 +732,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('data-test="customer-source-row-direct"', false)
             ->assertSee('data-test="customer-source-row-agent"', false)
             ->assertSee('href="'.route('customers.all', ['createdTo' => '2026-10-31']).'"', false)
-            ->assertSee('sourceType=direct&amp;createdTo=', false)
+            ->assertSee('sourceType=direct&amp;createdFrom=2026-10-31&amp;createdTo=2026-10-31', false)
             ->assertDontSee('本月新增')
             ->assertDontSee('本季度新增');
 

@@ -10,6 +10,7 @@ return [
         'title' => '전체 고객 목록',
         'description' => '직접 고객과 대리점 고객 프로필을 함께 확인합니다.',
         'as_of' => ':date 기준',
+        'period' => '기간 :from ~ :to',
         'back_to_dashboard' => '대시보드로 돌아가기',
         'count' => '총 :count명',
         'search' => '고객 검색',
@@ -360,6 +361,7 @@ return [
     ],
     'fallback' => [
         'unset' => '미설정',
+        'restricted' => '담당자 전용',
         'unknown_agent' => '알 수 없는 에이전트',
         'unknown_source' => '알 수 없는 유입 경로',
         'unknown_owner' => '알 수 없는 담당자',

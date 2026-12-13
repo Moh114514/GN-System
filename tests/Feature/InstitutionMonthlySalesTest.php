@@ -535,7 +535,7 @@ class InstitutionMonthlySalesTest extends TestCase
         }
     }
 
-    public function test_month_timeline_renders_a_consecutive_window_with_the_selected_month_highlighted(): void
+    public function test_month_timeline_renders_fixed_calendar_year_months_with_selected_highlighted(): void
     {
         $customer = $this->customer('时间轴客户');
         $this->order($customer, $this->institutionA, 900_000, '2026-08-12', 'completed', 'active');
@@ -544,11 +544,16 @@ class InstitutionMonthlySalesTest extends TestCase
         $component = Livewire::test(InstitutionMonthlySales::class)
             ->assertSet('month', '2026-08')
             ->assertSee('data-test="institution-sales-timeline"', false)
+            ->assertSee('data-test="institution-sales-previous-year"', false)
+            ->assertSee('data-test="institution-sales-selected-year"', false)
+            ->assertSee('data-test="institution-sales-next-year"', false)
             ->assertSee('data-test="institution-sales-previous-month"', false)
             ->assertSee('data-test="institution-sales-next-month"', false)
+            ->assertSee('data-test="institution-sales-month-2026-01"', false)
             ->assertSee('data-test="institution-sales-month-2026-08"', false)
-            ->assertSee('data-test="institution-sales-month-2025-09"', false)
-            ->assertDontSee('data-test="institution-sales-month-2025-08"', false)
+            ->assertSee('data-test="institution-sales-month-2026-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2025-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2027-01"', false)
             ->assertSee(__('institution_sales.timeline.jump'))
             ->assertSee('wire:model.live="month"', false)
             ->assertSee('900,000');
@@ -564,7 +569,7 @@ class InstitutionMonthlySalesTest extends TestCase
         );
     }
 
-    public function test_previous_and_next_month_buttons_move_across_the_year_boundary(): void
+    public function test_previous_and_next_month_and_year_buttons_move_across_year_boundaries(): void
     {
         $customer = $this->customer('跨年客户');
         $this->order($customer, $this->institutionA, 1_500_000, '2026-12-20', 'completed', 'active');
@@ -573,16 +578,21 @@ class InstitutionMonthlySalesTest extends TestCase
         $this->actingAs($this->admin);
         $component = Livewire::test(InstitutionMonthlySales::class)
             ->set('month', '2026-12')
-            ->assertSee('data-test="institution-sales-month-2026-12"', false)
             ->assertSee('data-test="institution-sales-month-2026-01"', false)
+            ->assertSee('data-test="institution-sales-month-2026-12"', false)
             ->assertDontSee('data-test="institution-sales-month-2027-01"', false)
             ->assertSee('1,500,000')
             ->call('nextMonth')
             ->assertSet('month', '2027-01')
             ->assertSee('data-test="institution-sales-month-2027-01"', false)
-            ->assertSee('data-test="institution-sales-month-2026-02"', false)
+            ->assertSee('data-test="institution-sales-month-2027-12"', false)
             ->assertDontSee('data-test="institution-sales-month-2026-01"', false)
             ->assertSee('500,000')
+            ->call('previousYear')
+            ->assertSet('month', '2026-01')
+            ->assertSee('data-test="institution-sales-month-2026-01"', false)
+            ->call('nextYear')
+            ->assertSet('month', '2027-01')
             ->call('previousMonth')
             ->assertSet('month', '2026-12')
             ->assertSet('institutionId', '')

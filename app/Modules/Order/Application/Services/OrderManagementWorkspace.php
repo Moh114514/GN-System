@@ -434,6 +434,11 @@ final readonly class OrderManagementWorkspace
         $query->findOrFail($orderId);
     }
 
+    public function canViewInstitutionReturns(): bool
+    {
+        return $this->access->current()->allows('institutions.returns.view');
+    }
+
     /** @param Builder<Order> $query */
     private function applyScope(Builder $query, string $operation = 'view'): void
     {

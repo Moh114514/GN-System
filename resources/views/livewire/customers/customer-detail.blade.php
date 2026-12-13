@@ -24,8 +24,8 @@
                 <dl class="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.name') }}</dt><dd class="mt-1 font-semibold">{{ $customer['name'] }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.code') }}</dt><dd class="mt-1 font-medium">{{ $customer['code'] }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.contact') }}</dt><dd class="mt-1 font-medium">{{ $customer['contact'] ?: __('customers.fallback.unset') }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.identity_document') }}</dt><dd class="mt-1 font-medium">{{ $customer['identity_document'] }}</dd></div>
+                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.contact') }}</dt><dd class="mt-1 font-medium">@if (! ($customer['can_view_sensitive'] ?? true))<span class="text-zinc-400 dark:text-zinc-500">{{ __('customers.fallback.restricted') }}</span>@else{{ $customer['contact'] ?: __('customers.fallback.unset') }}@endif</dd></div>
+                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.identity_document') }}</dt><dd class="mt-1 font-medium">@if (! ($customer['can_view_sensitive'] ?? true))<span class="text-zinc-400 dark:text-zinc-500">{{ __('customers.fallback.restricted') }}</span>@else{{ $customer['identity_document'] ?: __('customers.fallback.unset') }}@endif</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.birth_date') }}</dt><dd class="mt-1 font-medium">{{ $customer['birth_date'] ?: __('customers.fallback.unset') }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.source_type') }}</dt><dd class="mt-1 font-medium">{{ $customer['source_type'] === 'direct' ? ($customer['direct_channel_name'] ?? __('customers.fallback.unknown_source')) : ($customer['source_agent_name'] ?? __('customers.fallback.unknown_agent')) }}</dd></div>
                     @if (($customer['source_type'] ?? 'agent') === 'agent')
@@ -134,7 +134,7 @@
                                 <h4 class="font-semibold">{{ $event['title'] }}</h4>
                                 <time class="text-xs text-zinc-500">{{ \Carbon\CarbonImmutable::parse($event['occurred_at'])->format('Y-m-d H:i') }}</time>
                             </div>
-                            <p class="mt-1 text-sm text-zinc-600">{{ $event['content'] }}</p>
+                            <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ $event['content'] }}</p>
                             @if (!empty($event['meta']['result']))
                                 <p class="mt-1 text-sm text-zinc-500"><span class="font-medium">{{ __('customers.detail.followup.result') }}:</span> {{ $event['meta']['result'] }}</p>
                             @endif
@@ -184,7 +184,7 @@
                     <h3 class="font-semibold">{{ __('customers.detail.status_approval.heading') }}</h3>
                     @if ($rollbackRequest)
                         @php($rollbackStatus = collect($options['statuses'])->firstWhere('id', $rollbackRequest['to_status_id']))
-                        <p class="mt-3 text-sm text-zinc-600">{{ __('customers.detail.status_approval.pending', ['status' => $rollbackStatus['name'] ?? __('customers.fallback.unknown_status'), 'reason' => $rollbackRequest['reason']]) }}</p>
+                        <p class="mt-3 text-sm text-zinc-600 dark:text-zinc-300">{{ __('customers.detail.status_approval.pending', ['status' => $rollbackStatus['name'] ?? __('customers.fallback.unknown_status'), 'reason' => $rollbackRequest['reason']]) }}</p>
                         @if ($canWithdrawRollback)
                             <flux:button wire:click="withdrawRollback" class="mt-3 w-full" variant="ghost">{{ __('customers.detail.status_approval.withdraw') }}</flux:button>
                         @elseif ($canReviewRollback)
@@ -210,10 +210,11 @@
                     @endif
                 </section>
             @endif
+            @if ($transferRequest || $canExecuteTransfer || $canRequestTransfer)
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.transfer.heading') }}</h3>
                 @if ($transferRequest)
-                    <p class="mt-3 text-sm text-zinc-600">{{ __('customers.detail.transfer.pending', ['owner' => $transferRequest['to_owner_name'], 'reason' => $transferRequest['reason']]) }}</p>
+                    <p class="mt-3 text-sm text-zinc-600 dark:text-zinc-300">{{ __('customers.detail.transfer.pending', ['owner' => $transferRequest['to_owner_name'], 'reason' => $transferRequest['reason']]) }}</p>
                     @if ($canWithdrawTransfer)
                         <flux:button wire:click="withdrawTransfer" class="mt-3 w-full" variant="ghost">{{ __('customers.detail.transfer.withdraw') }}</flux:button>
                     @elseif ($canReviewTransfer)
@@ -240,19 +241,20 @@
                     </form>
                 @endif
             </section>
+            @endif
+            @if ($canCreateFollowup)
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.followup.heading') }}</h3>
-                @if ($canCreateFollowup)
-                    <form wire:submit="recordFollowup" class="mt-4 space-y-3">
-                        <flux:input wire:model="followupType" :label="__('customers.detail.followup.type')" required />
-                        <x-date-time-picker wire:model="followedUpOn" :value="$followedUpOn" :label="__('customers.detail.followup.date')" required />
-                        <flux:textarea wire:model="followupContent" :label="__('customers.detail.followup.content')" rows="4" required />
-                        <flux:textarea wire:model="followupResult" :label="__('customers.detail.followup.result')" rows="3" required />
-                        <x-date-time-picker wire:model="nextFollowupAt" mode="datetime" :label="__('customers.detail.followup.next_at')" />
-                        <flux:button type="submit" class="w-full">{{ __('customers.detail.followup.submit') }}</flux:button>
-                    </form>
-                @endif
+                <form wire:submit="recordFollowup" class="mt-4 space-y-3">
+                    <flux:input wire:model="followupType" :label="__('customers.detail.followup.type')" required />
+                    <x-date-time-picker wire:model="followedUpOn" :value="$followedUpOn" :label="__('customers.detail.followup.date')" required />
+                    <flux:textarea wire:model="followupContent" :label="__('customers.detail.followup.content')" rows="4" required />
+                    <flux:textarea wire:model="followupResult" :label="__('customers.detail.followup.result')" rows="3" required />
+                    <x-date-time-picker wire:model="nextFollowupAt" mode="datetime" :label="__('customers.detail.followup.next_at')" />
+                    <flux:button type="submit" class="w-full">{{ __('customers.detail.followup.submit') }}</flux:button>
+                </form>
             </section>
+            @endif
         </aside>
     </div>
 

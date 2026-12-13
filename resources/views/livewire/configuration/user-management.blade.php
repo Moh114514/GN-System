@@ -18,7 +18,6 @@
     </section>
     @endunless
 
-    @if(auth()->user()->hasPermission('auth.roles.view') || auth()->user()->hasPermission('auth.roles.manage') || auth()->user()->hasPermission('auth.roles.assign') || auth()->user()->hasPermission('auth.permissions.assign') || auth()->user()->hasPermission('auth.scopes.assign') || auth()->user()->hasPermission('auth.changes.view'))<flux:button :href="route('configuration.roles')" wire:navigate>{{ __('permissions.title') }}</flux:button>@endif
     @if(auth()->user()->hasPermission('config.users.invite'))
     <form wire:submit="invite" class="w-full max-w-[720px] rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.user_management.invite_heading') }}</h3>
@@ -30,8 +29,8 @@
                 <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
                 @if (auth()->user()->isSuperAdmin())
                     <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
+                    <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
                 @endif
-                <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
             </flux:select>
         </div>
         <div class="mt-5 flex justify-end">
@@ -46,12 +45,28 @@
             <table class="crm-table">
                 <thead><tr><th>{{ __('config.user_management.table.user') }}</th><th>{{ __('config.user_management.dingtalk_mention') }}</th><th>{{ __('config.user_management.system_identity') }}</th><th>{{ __('config.user_management.table.account') }}</th><th>{{ __('config.user_management.table.invitation') }}</th><th>{{ __('config.user_management.table.actions') }}</th></tr></thead>
                 <tbody>
+                    @php
+                        $canLinkPermissions = auth()->user()->hasPermission('auth.roles.view')
+                            || auth()->user()->hasPermission('auth.roles.assign')
+                            || auth()->user()->hasPermission('auth.permissions.assign')
+                            || auth()->user()->hasPermission('auth.scopes.assign');
+                    @endphp
                     @foreach ($users as $user)
                         <tr>
-                            <td><strong>{{ $user['name'] }}</strong>@if(!empty($user['business_roles']))<br><span>{{ implode(' · ', array_map(fn($key) => __('config.user_management.roles.'.$key) === 'config.user_management.roles.'.$key ? $key : __('config.user_management.roles.'.$key), $user['business_roles'])) }}</span>@endif<br><span class="text-xs text-zinc-500">{{ $user['email'] }}</span></td>
+                            <td>
+                                <strong>{{ $user['name'] }}</strong>
+                                @if(!empty($user['business_roles']))
+                                    <div class="mt-1 flex flex-wrap gap-1">
+                                        @foreach ($user['business_roles'] as $roleKey)
+                                            <span class="crm-pill tone-blue">{{ __('config.user_management.roles.'.$roleKey) === 'config.user_management.roles.'.$roleKey ? $roleKey : __('config.user_management.roles.'.$roleKey) }}</span>
+                                        @endforeach
+                                    </div>
+                                @endif
+                                <div class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{{ $user['email'] }}</div>
+                            </td>
                             <td>
                                 <div class="flex items-end gap-2">
-                                    @if (! auth()->user()->isOperationsDirector() || $user['system_role'] !== 'super_admin')
+                                    @if (auth()->user()->isSuperAdmin() || $user['system_role'] === null)
                                         <flux:select wire:model="dingtalkMentionTypes.{{ $user['id'] }}" :label="__('config.user_management.dingtalk_mention_type')" size="sm">
                                             <flux:select.option value="">{{ __('config.user_management.dingtalk_mention_empty') }}</flux:select.option>
                                             <flux:select.option value="user_id">{{ __('config.user_management.dingtalk_mention_types.user_id') }}</flux:select.option>
@@ -67,17 +82,17 @@
                             <td>
                                 <div class="flex items-end gap-2">
                                     @if ($user['system_role'] === 'super_admin')
-                                        <span>{{ __('config.user_management.roles.super_admin') }}</span>
+                                        <span class="crm-pill tone-amber">{{ __('config.user_management.roles.super_admin') }}</span>
                                     @elseif ($user['system_role'] === 'operations_director')
-                                        <span>{{ __('config.user_management.roles.operations_director') }}</span>
+                                        <span class="crm-pill tone-blue">{{ __('config.user_management.roles.operations_director') }}</span>
                                     @else
-                                        <span>{{ __('permissions.employee_without_role') }}</span>
+                                        <span class="text-sm text-zinc-500 dark:text-zinc-400">{{ __('permissions.employee_without_role') }}</span>
                                     @endif
-                                    @if (auth()->user()->isSuperAdmin() || (auth()->user()->isOperationsDirector() && $user['system_role'] === 'operations_director' && (int) $user['id'] !== (int) auth()->id()))
+                                    @if (auth()->user()->isSuperAdmin())
                                         <div class="flex items-end gap-2">
                                             <flux:select wire:model="systemIdentitySelections.{{ $user['id'] }}" :label="__('config.user_management.system_identity')" size="sm">
                                                 <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
-                                                @if (auth()->user()->isSuperAdmin())<flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>@endif
+                                                <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
                                                 <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
                                             </flux:select>
                                             <flux:button wire:click="saveSystemIdentity({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.save_system_identity') }}</flux:button>
@@ -85,14 +100,17 @@
                                     @endif
                                 </div>
                             </td>
-                            <td>{{ $user['is_active'] ? __('config.status.enabled') : __('config.status.disabled') }}</td>
+                            <td><span class="crm-pill {{ $user['is_active'] ? 'tone-green' : 'tone-red' }}">{{ $user['is_active'] ? __('config.status.enabled') : __('config.status.disabled') }}</span></td>
                             <td>
                                 {{ __('config.invitation_status.'.$user['invitation_status']) }}
-                                @if ($user['invitation_sent_at'])<br><span class="text-xs text-zinc-500">{{ $user['invitation_sent_at'] }}</span>@endif
+                                @if ($user['invitation_sent_at'])<br><span class="text-xs text-zinc-500 dark:text-zinc-400">{{ $user['invitation_sent_at'] }}</span>@endif
                             </td>
                             <td>
-                                @if (! auth()->user()->isOperationsDirector() || $user['system_role'] !== 'super_admin')
-                                    <div class="flex flex-wrap gap-2">
+                                <div class="flex flex-wrap gap-2">
+                                    @if ($canLinkPermissions && (auth()->user()->isSuperAdmin() || $user['system_role'] === null))
+                                        <flux:button :href="route('configuration.roles', ['tab' => 'users', 'userId' => $user['id']])" variant="ghost" size="sm" wire:navigate>{{ __('config.user_management.actions.manage_permissions') }}</flux:button>
+                                    @endif
+                                    @if (auth()->user()->isSuperAdmin() || $user['system_role'] === null)
                                         <flux:button wire:click="toggleActive({{ $user['id'] }}, {{ $user['is_active'] ? 'false' : 'true' }})" variant="ghost" size="sm">
                                             {{ $user['is_active'] ? __('config.user_management.actions.disable') : __('config.user_management.actions.enable') }}
                                         </flux:button>
@@ -101,8 +119,8 @@
                                         @elseif ($user['invitation_status'] === 'accepted')
                                             <flux:button wire:click="resetPassword({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.toast.password_reset_action') }}</flux:button>
                                         @endif
-                                    </div>
-                                @endif
+                                    @endif
+                                </div>
                             </td>
                         </tr>
                     @endforeach

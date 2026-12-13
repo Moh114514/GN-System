@@ -10,6 +10,7 @@ return [
         'title' => '客户总列表',
         'description' => '统一查看直客与代理商客户档案。',
         'as_of' => '统计截至 :date',
+        'period' => '统计区间 :from 至 :to',
         'back_to_dashboard' => '返回经营总览',
         'count' => '共 :count 位客户',
         'search' => '搜索客户',
@@ -360,6 +361,7 @@ return [
     ],
     'fallback' => [
         'unset' => '未设置',
+        'restricted' => '仅负责人可见',
         'unknown_agent' => '未知代理商',
         'unknown_source' => '未知来源',
         'unknown_owner' => '未知负责人',

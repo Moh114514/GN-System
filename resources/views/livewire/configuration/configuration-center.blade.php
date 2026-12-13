@@ -7,7 +7,7 @@
     </section>
 
     <div class="space-y-8">
-        @if ($context->allowsAny(['config.users.view', 'config.users.invite', 'config.business_groups.view', 'config.notification_recipients.manage', 'auth.roles.view', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign']))
+        @if ($context->allowsAny(['config.users.view', 'config.users.invite', 'config.business_groups.view', 'config.notification_recipients.manage', 'auth.roles.view', 'auth.roles.manage', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))
         <section id="configuration-employees" class="scroll-mt-20" data-test="configuration-section-employees">
             <h3 class="mb-3 text-lg font-semibold">{{ __('config.center.groups.employees') }}</h3>
             <div class="grid gap-5 lg:grid-cols-2">
@@ -19,12 +19,12 @@
                     <span class="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-teal-700 dark:text-teal-300">{{ __('config.center.cards.users.action') }} <flux:icon.arrow-right class="size-4" aria-hidden="true" /></span>
                 </a>
                 @endif
-                @if ($context->allowsAny(['auth.roles.view', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))
+                @if ($context->allowsAny(['auth.roles.view', 'auth.roles.manage', 'auth.roles.assign', 'auth.permissions.assign', 'auth.scopes.assign', 'auth.changes.view']))
                 <a href="{{ route('configuration.roles') }}" class="group rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm transition hover:border-teal-300 hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-teal-700" wire:navigate data-test="configuration-card-roles">
                     <span class="flex size-11 items-center justify-center rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300"><flux:icon.shield-check aria-hidden="true" /></span>
                     <h4 class="mt-5 text-lg font-semibold">{{ __('permissions.title') }}</h4>
-                    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{{ __('config.center.cards.users.description') }}</p>
-                    <span class="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-teal-700 dark:text-teal-300">{{ __('config.center.cards.users.action') }} <flux:icon.arrow-right class="size-4" aria-hidden="true" /></span>
+                    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{{ __('config.center.cards.roles.description') }}</p>
+                    <span class="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-teal-700 dark:text-teal-300">{{ __('config.center.cards.roles.action') }} <flux:icon.arrow-right class="size-4" aria-hidden="true" /></span>
                 </a>
                 @endif
             </div>

@@ -48,7 +48,7 @@ class BusinessGroupsAndRolesTest extends TestCase
         $this->assertFalse($customerService->fresh()->canManageConfiguration());
     }
 
-    public function test_system_identity_changes_are_separate_and_preserve_the_director_management_exception(): void
+    public function test_system_identity_changes_are_restricted_to_super_admins(): void
     {
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $employee = User::factory()->create(['role' => UserRole::CustomerService]);
@@ -67,8 +67,14 @@ class BusinessGroupsAndRolesTest extends TestCase
             $this->assertSame(403, $exception->getStatusCode());
         }
 
-        $users->setSystemIdentity($director->id, null, $employee->id, null);
-        $this->assertNull($director->fresh()->system_role);
+        try {
+            $users->setSystemIdentity($director->id, null, $employee->id, null);
+            $this->fail('An operations director must not modify another operations director system identity.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+
+        $this->assertSame('operations_director', $director->fresh()->system_role);
     }
 
     public function test_business_group_memberships_enforce_one_bd_per_group_and_one_group_per_user(): void

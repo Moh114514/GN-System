@@ -23,7 +23,7 @@ class PermissionBaselineTest extends TestCase
         $this->assertEquals(PermissionCatalog::all(), $report['catalog']);
         $this->assertSame('super_admin', $report['catalog_bypass']);
         $this->assertArrayNotHasKey('super_admin', $report['initial_grants']);
-        $this->assertSame(['own'], $report['initial_grants']['customer_service']['offline.customers.view']);
+        $this->assertSame(['own', 'group'], $report['initial_grants']['customer_service']['offline.customers.view']);
         $this->assertSame(['group'], $report['initial_grants']['bd_manager']['offline.customers.view']);
         $this->assertSame(['own'], $report['initial_grants']['direct_customer_manager']['direct.customers.view']);
         $this->assertSame(['none'], $report['initial_grants']['operations_director']['config.users.view']);
@@ -67,7 +67,7 @@ class PermissionBaselineTest extends TestCase
         $before = $grants->orderBy('id')->get();
 
         $report = $this->baseline(['--stored' => true]);
-        $this->assertSame(['own'], $report['initial_grants']['customer_service']['offline.customers.view']);
+        $this->assertSame(['own', 'group'], $report['initial_grants']['customer_service']['offline.customers.view']);
         $this->assertSame(['bd_manager', 'customer_service', 'direct_customer_manager'], array_keys($report['stored_comparison']));
         $this->assertSame([
             'status' => 'active', 'invalid_grants' => 0, 'added' => ['direct.customers.view'],

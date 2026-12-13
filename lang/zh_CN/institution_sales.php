@@ -7,6 +7,9 @@ return [
     'period' => '统计月份：:month',
     'timeline' => [
         'label' => '月份时间轴',
+        'year_label' => ':year年',
+        'previous_year' => '上一年',
+        'next_year' => '下一年',
         'previous' => '上一月',
         'next' => '下一月',
         'jump' => '跳转到其他月份',

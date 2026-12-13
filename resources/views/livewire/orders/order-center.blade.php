@@ -5,7 +5,9 @@
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('orders.center.description') }}</p>
         </div>
         <div class="flex flex-wrap gap-2">
-            <flux:button href="{{ route('institution-returns.index') }}" wire:navigate variant="primary" size="sm" icon="arrow-up-tray">{{ __('orders.institution_return.title') }}</flux:button>
+            @if ($canViewInstitutionReturns)
+                <flux:button href="{{ route('institution-returns.index') }}" wire:navigate variant="primary" size="sm" icon="arrow-up-tray">{{ __('orders.institution_return.title') }}</flux:button>
+            @endif
             @if (auth()->user()?->hasPermission('direct.orders.recycle_bin.view') || auth()->user()?->hasPermission('offline.orders.recycle_bin.view'))
                 <flux:button :href="route('orders.recycle-bin')" wire:navigate variant="ghost" size="sm">{{ __('orders.center.recycle_bin') }}</flux:button>
             @endif
@@ -119,8 +121,8 @@
                                 <div class="text-zinc-500 dark:text-zinc-400">{{ $order['settlement_date']['state'] === 'expected' ? __('orders.fields.expected_settlement_date') : __('orders.fields.settlement_date') }}</div>
                                 <div class="mt-1 font-semibold tabular-nums text-red-700 dark:text-red-400">{{ $order['settlement_date']['date'] ?? __('orders.fields.unverified_settlement_date') }}</div>
                             @elseif ($order['status'] !== 'completed' && ! $order['occurred_on'] && $order['created_at'])
-                                <div class="text-xs text-zinc-500">{{ __('orders.fields.created_at') }}</div>
-                                <div class="mt-1 tabular-nums">{{ $order['created_at'] }}</div>
+                                <div class="text-xs text-zinc-500 dark:text-zinc-300">{{ __('orders.fields.created_at') }}</div>
+                                <div class="mt-1 tabular-nums text-zinc-800 dark:text-zinc-200">{{ $order['created_at'] }}</div>
                             @endif
                         </div>
                     </div>

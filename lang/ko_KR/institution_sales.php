@@ -7,6 +7,9 @@ return [
     'period' => '집계 월: :month',
     'timeline' => [
         'label' => '월 타임라인',
+        'year_label' => ':year년',
+        'previous_year' => '이전 연도',
+        'next_year' => '다음 연도',
         'previous' => '이전 달',
         'next' => '다음 달',
         'jump' => '다른 달로 이동',

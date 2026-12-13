@@ -1,5 +1,16 @@
 # GN-System 项目状态
 
+## 2026-12-13 权限配置中心整合、用户确认基线调整与前端/文档收口（本机，未发布）
+
+- 导航与入口整合：侧栏将「角色与权限」纳入「配置中心」（与「员工与业务组」同级子导航），并与「配置中心」卡片、「员工与业务组」列表的 per-user `授权管理`（`?tab=users&userId=X`）及 `RolePermissions` 页内 `调整业务归属` 形成双向联动。
+- 纯单语权限字典与前端重构：清除 `PermissionCatalog`、语言包及网关提示中的中韩混排硬编码，`AccessContext` 指纹与界面语种完全解耦；重构 `RolePermissions` 与 `员工授权` 界面（角色卡片、`role="tablist"`、员工摘要卡+有效业务组、角色/个人覆盖+动态作用域与一键继承、有效权限+单点只读诊断、超管委托矩阵、结构化中文审计记录表格）。
+- 业务规则与安全收口：
+  - `customer_service` 的 `offline.customers.view` 改为 `['own', 'group']`（同组可见、本人优先排序、非负责人联系/证件字段、详情敏感卡片及编辑页 `CustomerForm`/`DirectCustomerForm` 按 `update` 范围限制与脱敏），新增幂等迁移 `2026_12_13_000100_update_customer_service_group_view_template.php`；
+  - 固定系统身份（`super_admin`、`operations_director`）的创建、修改与停用收紧为仅 `super_admin` 可执行；
+  - `/_test/impersonation` 在 `production` 或未启用时不再注册，`PermissionManagementGateway` 全写入口在模拟态拒绝写操作，`UserImpersonationService` 排除已软撤销成员归属；
+  - `CustomerSourceList` 支持 `createdFrom` 区间筛选与看板来源下钻联动（双渠道权限下总览「新客户数」直达 `customers.all`）；机构月销售时间轴切换为固定 1–12 月日历年及年度切换；订单管理页按 `institutions.returns.view` 控制机构回传按钮并同步详情页结算日红色高亮；提醒调度对术后提醒优先使用 `occurred_on` 且不再补发已过期规则实例。
+- 新增 `RolePermissionsFrontendTest` 并同步更新受影响测试与模块文档；本机完整门禁通过：`docker-compose exec -T app composer ci:check`（750 项测试 / 8,061 条断言通过，含文档检查 52 Markdown / 12 ADRs、Pint 708 文件、PHPStan 585 路径 0 errors 及模块边界检查），`docker-compose exec -T vite npm run build` 成功（597 个模块）；迁移尚未应用到开发库 `gn_system` 或任何目标服务器，UAT 与 Production 均未部署或验收。
+
 ## 2026-12-12 权限与业务归属 V2.0：S0 基线与 S05/S06 专项（本机，未发布）
 
 - `feature/crm-optimization-plan` 的既有提交已推送至 `33a12b7`。其后本机新增[权限矩阵和归属检查](modules/auth-assignment-baseline.md)，不更改实际鉴权、归属、快照或数据库结构。
