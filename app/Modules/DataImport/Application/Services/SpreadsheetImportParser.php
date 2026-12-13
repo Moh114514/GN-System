@@ -247,8 +247,8 @@ final readonly class SpreadsheetImportParser
                 in_array('代理商编号', $values, true) && in_array('代理商名称', $values, true)
                     && in_array('代理商等级', $values, true) => ImportProfile::SettlementSummary,
                 in_array('代理商编号', $values, true) && in_array('代理商名称', $values, true) => ImportProfile::AgentArchive,
-                in_array('客户编号', $values, true) && $this->containsHeader($values, '推广费比例') => ImportProfile::MonthlyDetail,
                 in_array('客户姓名', $values, true) && in_array('当前阶段', $values, true) => ImportProfile::CustomerFollowup,
+                in_array('客户编号', $values, true) && $this->containsHeader($values, '推广费比例') => ImportProfile::MonthlyDetail,
                 default => null,
             };
 
@@ -429,7 +429,7 @@ final readonly class SpreadsheetImportParser
             $errors[] = '无法从工作表名称或标题识别机构。';
         }
 
-        return [$errors === [] ? ImportRowStatus::Valid : ImportRowStatus::Warning, [
+        $data = [
             'source_code' => $sourceCode,
             'code' => $code,
             'legacy_code' => $legacyCode,
@@ -442,6 +442,7 @@ final readonly class SpreadsheetImportParser
             'project_intention' => $this->text($raw, '项目意向'),
             'identity_document' => $this->text($raw, '护照号/登陆证'),
             'scheduled_on' => $this->date($raw['预约到店日期'] ?? null)?->format('Y-m-d'),
+            'occurred_on' => $this->actualConsumptionDate($raw),
             'translator_name' => $this->text($raw, '翻译匹配'),
             'institution' => $institution,
             'project_name' => $this->text($raw, '施术项目明细'),
@@ -454,7 +455,14 @@ final readonly class SpreadsheetImportParser
             'followup_on' => $this->date($raw['跟进日期'] ?? null)?->format('Y-m-d'),
             'owner_name' => $this->text($raw, '负责人'),
             'notes' => $this->text($raw, '备注'),
-        ], $errors];
+        ];
+        $orderErrors = [];
+        if ($data['amount_krw'] > 0 && $data['project_name'] !== null && $institution !== null) {
+            $data += $this->historicalCommission($raw);
+            $orderErrors = HistoricalOrderFacts::errors($data);
+        }
+
+        return [$orderErrors !== [] ? ImportRowStatus::Error : ($errors === [] ? ImportRowStatus::Valid : ImportRowStatus::Warning), $data, [...$errors, ...$orderErrors]];
     }
 
     /** @param array<string, mixed> $raw
@@ -462,10 +470,6 @@ final readonly class SpreadsheetImportParser
      */
     private function normalizeMonthlyDetail(array $raw): array
     {
-        $amount = $this->money($raw['消费金额（KRW 韩币）'] ?? null);
-        $rateBps = $this->rateBps($raw['推广费比例'] ?? null);
-        $fee = $this->money($this->findValue($raw, '推广费金额'));
-
         return [ImportRowStatus::Valid, [
             'agent_ref' => $this->requiredText($raw, '代理商名称'),
             'customer_code' => $this->normalizeCustomerCode($this->requiredText($raw, '客户编号')),
@@ -474,9 +478,9 @@ final readonly class SpreadsheetImportParser
             'institution' => $this->requiredText($raw, '意向机构'),
             'project_name' => $this->requiredText($raw, '项目'),
             'scheduled_on' => $this->date($raw['预约到院'] ?? null)?->format('Y-m-d'),
-            'amount_krw' => $amount,
-            'rate_bps' => $rateBps,
-            'commission_krw' => $fee,
+            'occurred_on' => $this->actualConsumptionDate($raw),
+            'amount_krw' => $this->money($raw['消费金额（KRW 韩币）'] ?? null),
+            ...$this->historicalCommission($raw),
             'translator_name' => $this->text($raw, '翻译负责人'),
             'owner_name' => $this->text($raw, '负责人'),
             'notes' => $this->text($raw, '备注'),
@@ -595,7 +599,7 @@ final readonly class SpreadsheetImportParser
                 $detailStats[$agentCode]['total']++;
             }
 
-            $period = $this->monthFromDate($data['scheduled_on'] ?? null);
+            $period = $this->monthFromDate($data['occurred_on'] ?? null);
             if ($period === null) {
                 $errors[] = '消费日期无法确定结算周期。';
             } elseif ($agentCode !== null) {
@@ -604,13 +608,7 @@ final readonly class SpreadsheetImportParser
                 $detailStats[$agentCode]['period_stats'][$period]['total']++;
             }
 
-            $expected = BigDecimal::of((int) ($data['amount_krw'] ?? 0))
-                ->multipliedBy((int) ($data['rate_bps'] ?? 0))
-                ->dividedBy(10000, 0, RoundingMode::HalfUp)
-                ->toInt();
-            if ($expected !== (int) ($data['commission_krw'] ?? 0)) {
-                $errors[] = "推广费金额不匹配，应为 {$expected} KRW。";
-            }
+            $errors = [...$errors, ...HistoricalOrderFacts::errors($data)];
 
             $institution = (string) ($data['institution'] ?? '');
             if ($institution !== '' && $this->catalog->resolveInstitutionId($institution) === null) {
@@ -1063,6 +1061,44 @@ final readonly class SpreadsheetImportParser
         $month = CarbonImmutable::createFromFormat('!Y-m', $period);
 
         return [$month->startOfMonth()->format('Y-m-d'), $month->endOfMonth()->format('Y-m-d')];
+    }
+
+    /** @param array<string, mixed> $raw */
+    private function actualConsumptionDate(array $raw): ?string
+    {
+        foreach (['实际消费日期', '消费日期', '实际施术日期', '施术日期'] as $header) {
+            $value = $raw[$header] ?? null;
+            $text = $this->cleanText($value);
+            if ($text === '') {
+                continue;
+            }
+            if (! is_numeric($value)) {
+                $parsed = date_parse(str_replace(['年', '月', '日'], ['-', '-', ''], $text));
+                if ($parsed['year'] === false || $parsed['month'] === false || $parsed['day'] === false
+                    || $parsed['warning_count'] > 0 || $parsed['error_count'] > 0 || isset($parsed['relative'])) {
+                    throw new InvalidArgumentException(__('data_import.actual_consumption_required'));
+                }
+            }
+
+            return $this->date($value)?->toDateString();
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $raw
+     * @return array{rate_bps: int|null, commission_krw: int|null}
+     */
+    private function historicalCommission(array $raw): array
+    {
+        $rate = $this->findValue($raw, '推广费比例');
+        $amount = $this->findValue($raw, '推广费金额');
+
+        return [
+            'rate_bps' => $this->cleanText($rate) === '' ? null : $this->rateBps($rate),
+            'commission_krw' => $this->cleanText($amount) === '' ? null : $this->money($amount),
+        ];
     }
 
     private function date(mixed $value): ?CarbonImmutable

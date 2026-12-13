@@ -74,7 +74,7 @@ class OrderCenter extends Component
     public function render(OrderManagementWorkspace $workspace): View
     {
         $this->validate([
-            'dateField' => ['required', 'in:created_at,completed_at,occurred_on'],
+            'dateField' => ['required', 'in:created_at,occurred_on'],
             'dateFrom' => ['nullable', 'date_format:Y-m-d'],
             'dateTo' => ['nullable', 'date_format:Y-m-d'],
             'sourceTypeFilter' => ['nullable', 'in:agent,direct'],
@@ -97,6 +97,9 @@ class OrderCenter extends Component
             'owner_id' => $this->ownerIdFilter === '' ? null : (int) $this->ownerIdFilter,
         ], in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20);
 
-        return view('livewire.orders.order-center', compact('orders'))->title(__('orders.title'));
+        return view('livewire.orders.order-center', [
+            'orders' => $orders,
+            'canViewInstitutionReturns' => $workspace->canViewInstitutionReturns(),
+        ])->title(__('orders.title'));
     }
 }

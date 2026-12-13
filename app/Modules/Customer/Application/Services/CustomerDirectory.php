@@ -164,9 +164,11 @@ final readonly class CustomerDirectory
             }
         }
 
-        if ($context->hasScope('offline.customers.view', 'own')
-            && ! $context->hasScope('offline.customers.view', 'group')
+        if (($context->hasScope('offline.customers.view', 'own') || $context->hasScope('offline.customers.view', 'group'))
             && ! $context->hasScope('offline.customers.view', 'organization_read')
+            && $context->hasScope('offline.customers.update', 'own')
+            && ! $context->hasScope('offline.customers.update', 'group')
+            && ! $context->hasScope('offline.customers.update', 'organization_read')
             && $context->userId !== null) {
             $query->orderByRaw('CASE WHEN owner_id = ? THEN 0 ELSE 1 END', [$context->userId]);
         }
@@ -177,15 +179,25 @@ final readonly class CustomerDirectory
         $ownerIds = $page->getCollection()->pluck('owner_id')->filter()->map(fn ($id): int => (int) $id)->all();
         $ownerLabels = $this->userNames->namesByIds($ownerIds);
 
-        $items = $page->getCollection()->map(function (Customer $customer) use ($agentLabels, $bdLabels, $ownerLabels): array {
+        $items = $page->getCollection()->map(function (Customer $customer) use ($agentLabels, $bdLabels, $ownerLabels, $context): array {
             $bd = $bdLabels[(int) $customer->source_agent_id] ?? null;
+            $prefix = AccessContext::businessPrefix((string) $customer->source_type);
+            $canViewSensitive = $context->canAccess(
+                $prefix.'.customers.sensitive.view',
+                $customer->owner_id === null ? null : (int) $customer->owner_id,
+                $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
+            );
 
             return [
                 'id' => $customer->id,
                 'code' => $customer->code,
                 'name' => $customer->name,
-                'contact_masked' => $this->masker->mask(data_get($customer->primaryContact, 'value_encrypted')),
-                'document_masked' => $this->masker->mask(data_get($customer->identityDocument, 'number_encrypted'), 1, 3),
+                'contact_masked' => $canViewSensitive
+                    ? $this->masker->mask(data_get($customer->primaryContact, 'value_encrypted'))
+                    : __('customers.fallback.restricted'),
+                'document_masked' => $canViewSensitive
+                    ? $this->masker->mask(data_get($customer->identityDocument, 'number_encrypted'), 1, 3)
+                    : __('customers.fallback.restricted'),
                 'status' => $customer->currentStatus === null
                     ? __('customers.fallback.unset')
                     : $this->labels->status((string) $customer->currentStatus->key, $customer->currentStatus->name),
@@ -466,13 +478,23 @@ final readonly class CustomerDirectory
     }
 
     /** @return array<string, mixed> */
-    public function profile(int $customerId): array
+    public function profile(int $customerId, string $operation = 'view'): array
     {
         $customer = Customer::query()->with(['primaryContact', 'identityDocument', 'currentStatus', 'directChannel']);
-        $this->applyScope($customer);
+        $this->applyScope($customer, $operation);
         $customer = $customer->findOrFail($customerId);
         $context = $this->access->current();
         abort_unless($context->canViewCustomer((string) $customer->source_type, $customer->source_agent_id, $customer->owner_id), 404);
+        if ($operation !== 'view') {
+            abort_unless(
+                $context->canAccess(
+                    AccessContext::businessPrefix((string) $customer->source_type).'.customers.'.$operation,
+                    $customer->owner_id === null ? null : (int) $customer->owner_id,
+                    $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
+                ),
+                404,
+            );
+        }
         $canViewSensitive = $context->canAccess(AccessContext::businessPrefix((string) $customer->source_type).'.customers.sensitive.view', $customer->owner_id === null ? null : (int) $customer->owner_id, $customer->source_agent_id === null ? null : (int) $customer->source_agent_id);
 
         $bd = $customer->source_agent_id === null
@@ -500,6 +522,7 @@ final readonly class CustomerDirectory
                 : $this->labels->status((string) $customer->currentStatus->key, $customer->currentStatus->name),
             'contact' => $canViewSensitive ? data_get($customer->primaryContact, 'value_encrypted') : null,
             'identity_document' => $canViewSensitive ? data_get($customer->identityDocument, 'number_encrypted') : null,
+            'can_view_sensitive' => $canViewSensitive,
             'project_intention' => $customer->project_intention,
             'notes' => $customer->notes,
             'owner_id' => $customer->owner_id,
@@ -776,9 +799,9 @@ final readonly class CustomerDirectory
     }
 
     /** @param Builder<Customer> $query */
-    private function applyScope(Builder $query): void
+    private function applyScope(Builder $query, string $operation = 'view'): void
     {
-        app(CustomerAccessScope::class)->apply($query);
+        app(CustomerAccessScope::class)->apply($query, $operation);
     }
 
     private function statusTransitionKey(int $fromStatusId, int $toStatusId): string

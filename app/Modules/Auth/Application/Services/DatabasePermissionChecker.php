@@ -45,7 +45,7 @@ final readonly class DatabasePermissionChecker implements PermissionChecker
             $user = User::query()->findOrFail($targetUserId);
             abort_if($user->system_role !== null, 403);
             $date = app(BusinessClock::class)->now()->toDateString();
-            $groups = DB::table('business_group_memberships')->where('user_id', $targetUserId)
+            $groups = DB::table('business_group_memberships')->whereNull('cancelled_at')->where('user_id', $targetUserId)
                 ->whereDate('effective_from', '<=', $date)->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date))
                 ->pluck('business_group_id')->map(fn ($id): int => (int) $id)->all();
             abort_unless(in_array($targetUserId, $userIds, true) || ($groups !== [] && array_diff($groups, $groupIds) === []), 403);
@@ -73,7 +73,7 @@ final readonly class DatabasePermissionChecker implements PermissionChecker
         $encoded = DB::table('permission_delegations')->where('user_id', $actor->userId)->value('user_ids');
         $explicit = $encoded === null ? [] : json_decode($encoded, true, 512, JSON_THROW_ON_ERROR);
         $date = app(BusinessClock::class)->now()->toDateString();
-        $members = DB::table('business_group_memberships')->whereIn('business_group_id', $groups)
+        $members = DB::table('business_group_memberships')->whereNull('cancelled_at')->whereIn('business_group_id', $groups)
             ->whereDate('effective_from', '<=', $date)->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date))
             ->pluck('user_id')->all();
 

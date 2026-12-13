@@ -6,7 +6,11 @@
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('customers.source_list.title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
                 {{ __('customers.source_list.description') }}
-                @if ($createdTo !== '')<span>· {{ __('customers.source_list.as_of', ['date' => $createdTo]) }}</span>@endif
+                @if ($createdFrom !== '' && $createdTo !== '')
+                    <span>· {{ __('customers.source_list.period', ['from' => $createdFrom, 'to' => $createdTo]) }}</span>
+                @elseif ($createdTo !== '')
+                    <span>· {{ __('customers.source_list.as_of', ['date' => $createdTo]) }}</span>
+                @endif
             </p>
         </div>
         <span class="crm-pill tone-blue">{{ __('customers.source_list.count', ['count' => number_format($customers->total())]) }}</span>
@@ -27,6 +31,7 @@
                 @endforeach
             </flux:select>
         </div>
+        @error('createdFrom')<p class="mt-2 text-sm text-red-600">{{ $message }}</p>@enderror
         @error('createdTo')<p class="mt-2 text-sm text-red-600">{{ $message }}</p>@enderror
 
         <div class="crm-table-wrap mt-5">

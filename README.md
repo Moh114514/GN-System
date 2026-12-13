@@ -221,6 +221,11 @@ docker compose down
 开发 Compose 将 storage 和 bootstrap/cache 放入 Docker 命名卷，避免 Windows
 源码挂载的文件时间和属主语义影响 Blade 缓存、私有导出及队列任务。
 
+权限与业务归属只读核验：`docker compose exec -T app php artisan app:permission-baseline --summary`
+查看代码目录和路由；附加 `--stored` 对比数据库预置模板。确认归属撤销迁移已应用后，可运行
+`docker compose exec -T app php artisan app:business-group-diagnostics`。范围、退出码与复核步骤见
+[权限与业务归属 S0 基线](docs/modules/auth-assignment-baseline.md)。
+
 ## 备份
 
 Scheduler 每小时执行 PostgreSQL 备份，每天 02:00 执行 PostgreSQL 和

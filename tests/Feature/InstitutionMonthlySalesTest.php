@@ -535,6 +535,98 @@ class InstitutionMonthlySalesTest extends TestCase
         }
     }
 
+    public function test_month_timeline_renders_fixed_calendar_year_months_with_selected_highlighted(): void
+    {
+        $customer = $this->customer('时间轴客户');
+        $this->order($customer, $this->institutionA, 900_000, '2026-08-12', 'completed', 'active');
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(InstitutionMonthlySales::class)
+            ->assertSet('month', '2026-08')
+            ->assertSee('data-test="institution-sales-timeline"', false)
+            ->assertSee('data-test="institution-sales-previous-year"', false)
+            ->assertSee('data-test="institution-sales-selected-year"', false)
+            ->assertSee('data-test="institution-sales-next-year"', false)
+            ->assertSee('data-test="institution-sales-previous-month"', false)
+            ->assertSee('data-test="institution-sales-next-month"', false)
+            ->assertSee('data-test="institution-sales-month-2026-01"', false)
+            ->assertSee('data-test="institution-sales-month-2026-08"', false)
+            ->assertSee('data-test="institution-sales-month-2026-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2025-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2027-01"', false)
+            ->assertSee(__('institution_sales.timeline.jump'))
+            ->assertSee('wire:model.live="month"', false)
+            ->assertSee('900,000');
+
+        $selectedMarker = $component->html();
+        $this->assertMatchesRegularExpression(
+            '/<button[^>]*data-test="institution-sales-month-2026-08"[^>]*aria-current="true"/s',
+            $selectedMarker,
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/<button[^>]*data-test="institution-sales-month-2026-07"[^>]*aria-current="true"/s',
+            $selectedMarker,
+        );
+    }
+
+    public function test_previous_and_next_month_and_year_buttons_move_across_year_boundaries(): void
+    {
+        $customer = $this->customer('跨年客户');
+        $this->order($customer, $this->institutionA, 1_500_000, '2026-12-20', 'completed', 'active');
+        $this->order($customer, $this->institutionB, 500_000, '2027-01-06', 'completed', 'active');
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(InstitutionMonthlySales::class)
+            ->set('month', '2026-12')
+            ->assertSee('data-test="institution-sales-month-2026-01"', false)
+            ->assertSee('data-test="institution-sales-month-2026-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2027-01"', false)
+            ->assertSee('1,500,000')
+            ->call('nextMonth')
+            ->assertSet('month', '2027-01')
+            ->assertSee('data-test="institution-sales-month-2027-01"', false)
+            ->assertSee('data-test="institution-sales-month-2027-12"', false)
+            ->assertDontSee('data-test="institution-sales-month-2026-01"', false)
+            ->assertSee('500,000')
+            ->call('previousYear')
+            ->assertSet('month', '2026-01')
+            ->assertSee('data-test="institution-sales-month-2026-01"', false)
+            ->call('nextYear')
+            ->assertSet('month', '2027-01')
+            ->call('previousMonth')
+            ->assertSet('month', '2026-12')
+            ->assertSet('institutionId', '')
+            ->call('previousMonth')
+            ->assertSet('month', '2026-11')
+            ->assertSee('data-test="institution-sales-month-2026-11"', false);
+
+        $this->assertSame('2026-11', $component->get('snapshot')['month']);
+    }
+
+    public function test_timeline_month_button_keeps_the_institution_filter_and_detail_drilldown(): void
+    {
+        $customer = $this->customer('联动客户');
+        $this->order($customer, $this->institutionA, 700_000, '2026-08-09', 'completed', 'active');
+        $this->order($customer, $this->institutionA, 200_000, '2026-07-09', 'completed', 'active');
+        $this->order($customer, $this->institutionB, 300_000, '2026-07-15', 'completed', 'active');
+
+        $this->actingAs($this->admin);
+        Livewire::test(InstitutionMonthlySales::class)
+            ->set('institutionId', (string) $this->institutionA->id)
+            ->assertSee('700,000')
+            ->assertDontSee('300,000')
+            ->call('selectMonth', '2026-07')
+            ->assertSet('month', '2026-07')
+            ->assertSet('institutionId', (string) $this->institutionA->id)
+            ->assertSee('200,000')
+            ->assertDontSee('300,000')
+            ->assertSee('data-test="institution-sales-month-2026-07"', false)
+            ->assertSee(
+                route('reports.institution-sales.show', ['institution' => $this->institutionA->id, 'month' => '2026-07']),
+                false,
+            );
+    }
+
     private function customer(string $name, ?Agent $agent = null): Customer
     {
         return Customer::query()->create([

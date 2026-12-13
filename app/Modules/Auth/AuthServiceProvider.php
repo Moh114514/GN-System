@@ -24,10 +24,12 @@ use App\Modules\Auth\Application\Services\DatabasePermissionManagementGateway;
 use App\Modules\Auth\Application\Services\DatabaseReportUserReader;
 use App\Modules\Auth\Application\Services\DatabaseUserManagementGateway;
 use App\Modules\Auth\Application\Services\UserImpersonationService;
+use App\Modules\Auth\Console\BusinessGroupDiagnosticsCommand;
 use App\Modules\Auth\Console\CreateAdminCommand;
 use App\Modules\Auth\Console\DisableAdminCommand;
 use App\Modules\Auth\Console\EnableAdminCommand;
 use App\Modules\Auth\Console\ListAdminsCommand;
+use App\Modules\Auth\Console\PermissionBaselineCommand;
 use App\Modules\Auth\Console\ResetAdminPasswordCommand;
 use App\Modules\Auth\Http\Middleware\EnsureConfigurationAccess;
 use App\Modules\Auth\Http\Middleware\EnsurePermission;
@@ -94,8 +96,10 @@ class AuthServiceProvider extends ServiceProvider
 
         if ($this->app->runningInConsole()) {
             $this->commands([
+                BusinessGroupDiagnosticsCommand::class,
                 CreateAdminCommand::class,
                 ListAdminsCommand::class,
+                PermissionBaselineCommand::class,
                 DisableAdminCommand::class,
                 EnableAdminCommand::class,
                 ResetAdminPasswordCommand::class,

@@ -15,6 +15,8 @@
 - Auth 独占权限目录、业务角色模板、角色权限、用户个人 grant/deny、权限委托、`AccessContext` 及其指纹。权限目录由代码维护，后台只能配置已有并且有服务端执行入口的权限键。
 - `super_admin`、`operations_director` 等系统身份与普通业务角色分离并互斥；普通员工多角色按权限键合并，个人 deny 优先。授权来源与数据范围必须随每个权限键计算，不能以一个全局角色等级替代资源所有者规则。
 - Auth 通过 Application Contracts/Data 提供权限判断、上下文、角色/覆盖/委托管理和用户/业务组引用。Customer、Order、Agent、Settlement、Reminder、Report、Config、DataImport 和 Audit 仍拥有各自资源、SQL 范围、事务和文件；它们不得直接读取 Auth Model 或权限表。
+- `PermissionManagementGateway::roleSelectionScopes` 仅向角色编辑页提供当前可改权限及范围，不暴露委托对象。Auth 在预览和保存时独立复核修改前后的范围，不信任页面返回的选择。
+- `PermissionManagementGateway` 的既有角色修改传入编辑时的角色版本，员工权限修改传入编辑时的员工权限版本。Auth 在同一事务内持锁校验委托与版本并写入审计；解除禁止按恢复后的范围和重新生效的依赖权限核验。角色编辑页还须将 `previewRole` 的影响摘要传回 `saveRole`，由 Auth 在保存事务内重新计算；摘要不能替代权限和版本检查。调用者不得在冲突后以最新版本重放旧草稿。详见 [Auth 模块](../modules/auth-permissions.md)。
 - 授权边界覆盖路由、Livewire 初次加载和动作、Application 查询/写入、候选项、统计、搜索、上传/下载/解密、导出以及队列任务。菜单和隐藏按钮只能改善体验，不能代替服务端检查；无权数据不应通过名称、数量、文件名或通知正文泄露。
 - `AccessContextResolver::current()` 在无认证用户时拒绝普通业务访问。系统任务必须使用明确、受限的 console/调度入口；Web 请求不能传入空 actor 获取系统权限。队列按发起人重新解析上下文并核对当前权限指纹，资源标识清单在下载时再次验证。
 - 业务组成员父表仍由 Auth 所有，岗位历史位于 `business_group_membership_roles`；复合外键、有效期包含关系、同组单 BD 和同成员岗位不重叠由数据库约束与事务共同保证。Agent 仍独占代理商归属，其他模块只消费其 Contract。
@@ -88,7 +90,10 @@ Auth 拥有 `users.role`、`business_groups` 和 `business_group_memberships`，
 `BusinessGroupReferenceReader` 与 `BusinessGroupManagementGateway` 暴露业务组、成员
 有效期和未归属用户查询/写入契约。Agent 拥有
 `agent_business_group_assignments`，通过 `AgentBusinessGroupAssignmentGateway`
-暴露代理商归属有效期和未归属代理商查询/写入契约。Config 只编排这些 Application
+暴露代理商归属有效期和未归属代理商查询/写入契约。该契约的 `assignmentDiagnostics()`
+仅供未登录的控制台核验：Auth 传入业务日期和停用组 ID，Agent 在自己的表内统计未来配置、
+倒置期间、重叠和停用组残留，只返回计数。这样无需绕过模块边界读取明细或拼接跨模块 SQL。
+Config 只编排这些 Application
 Contract，不直接引用对应 Model 或写入业务表；订单主流程和业务数据范围不由本 PR 改变。
 
 领域事件、通用 Service Bus 和异步跨模块一致性机制尚未形成，不得从同步契约放行

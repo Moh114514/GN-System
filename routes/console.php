@@ -6,6 +6,7 @@ use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Data\SystemOperation;
 use App\Modules\Reminder\Application\Services\ReminderNotificationDispatcher;
 use App\Modules\Reminder\Application\Services\ReminderScheduler;
+use App\Modules\Settlement\Application\Services\MissingOrderCommissionDiagnostic;
 use App\Modules\Settlement\Application\Services\SettlementNotificationDispatcher;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementRunReconciler;
@@ -57,7 +58,7 @@ Artisan::command('app:generate-settlements', function (SettlementRunManager $man
     $this->info($run === null ? '当前时间无需生成月结。' : "月结批次 {$run->id} 已启动。");
 })->purpose('Generate the due monthly settlement run');
 
-Artisan::command('app:business-anomalies', function (BusinessClock $clock): int {
+Artisan::command('app:business-anomalies', function (BusinessClock $clock, MissingOrderCommissionDiagnostic $commissions): int {
     $queries = [
         '已完成订单缺少项目明细' => DB::table('orders as o')
             ->where('o.status', 'completed')
@@ -67,11 +68,6 @@ Artisan::command('app:business-anomalies', function (BusinessClock $clock): int 
             ->where('status', 'completed')
             ->where('record_status', 'active')
             ->whereRaw('amount_krw <> (SELECT COALESCE(SUM(oi.amount_krw), 0) FROM order_items oi WHERE oi.order_id = orders.id)'),
-        '代理商订单缺少推广费快照' => DB::table('orders as o')
-            ->where('o.status', 'completed')
-            ->where('o.record_status', 'active')
-            ->where('o.source_type', 'agent')
-            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('order_commissions as oc')->whereColumn('oc.order_id', 'o.id')),
         '已完成订单没有关联到院记录' => DB::table('orders')
             ->where('status', 'completed')
             ->where('record_status', 'active')
@@ -102,6 +98,7 @@ Artisan::command('app:business-anomalies', function (BusinessClock $clock): int 
             (clone $query)->orderBy('id')->limit(100)->pluck('id')->map(static fn ($id): string => (string) $id)->implode(', '),
         ];
     }
+    $rows[] = $commissions->summarize();
     $this->table(['异常类型', '数量', '样本 ID（最多 100 个）'], $rows);
     $this->line('查询只读，不修改订单、到院记录、差额或月结。');
 

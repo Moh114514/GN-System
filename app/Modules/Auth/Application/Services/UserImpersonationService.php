@@ -100,6 +100,7 @@ final class UserImpersonationService
             ->where('role', '!=', UserRole::SuperAdmin->value)
             ->with(['businessGroupMemberships' => function ($query) use ($date): void {
                 $query
+                    ->whereNull('cancelled_at')
                     ->whereDate('effective_from', '<=', $date)
                     ->where(function ($query) use ($date): void {
                         $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $date);

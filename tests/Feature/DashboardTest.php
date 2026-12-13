@@ -11,10 +11,12 @@ use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
 use App\Modules\Report\Application\Services\DashboardRangeFactory;
 use App\Modules\Report\Application\Services\DashboardService;
+use App\Modules\Report\Presentation\Livewire\Dashboard;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class DashboardTest extends TestCase
@@ -106,7 +108,7 @@ class DashboardTest extends TestCase
             ->assertOk()->assertSee('看板新增直客')->assertDontSee('范围外旧直客')->assertDontSee('看板新增代理商客户');
         $this->actingAs($admin)->get(route('dashboard', ['date' => '2026-09-30']))
             ->assertOk()->assertSee(__('dashboard.metrics.new_customers'))
-            ->assertSee('href="'.e(route('customers.index', $filters)).'"', false)
+            ->assertSee('href="'.e(route('customers.all', $filters)).'"', false)
             ->assertSee('aria-label="'.__('dashboard.metrics.new_customers').'"', false);
         $this->assertSame(2, app(DashboardService::class)->snapshot($range)->toArray()['metrics']['new_customers']['value']);
     }
@@ -138,14 +140,16 @@ class DashboardTest extends TestCase
         $this->actingAs($admin)->get(route('dashboard'))
             ->assertOk()
             ->assertSee('data-test="customer-source-share"', false)
-            ->assertSee('/customers/all?createdTo=', false)
-            ->assertSee('sourceType=direct&amp;createdTo=', false)
-            ->assertSee('sourceType=agent&amp;createdTo=', false);
+            ->assertSee('/customers/all?createdFrom=', false)
+            ->assertSee('sourceType=direct&amp;createdFrom=', false)
+            ->assertSee('sourceType=agent&amp;createdFrom=', false)
+            ->assertSee('&amp;createdTo=', false);
 
-        $this->get(route('customers.all'))
+        $this->get(route('customers.all', ['createdFrom' => '2026-01-01', 'createdTo' => '2026-12-31']))
             ->assertOk()
             ->assertSee('客户总列表')
             ->assertSee('返回经营总览')
+            ->assertSee(__('customers.source_list.period', ['from' => '2026-01-01', 'to' => '2026-12-31']))
             ->assertSee('来源下钻代理商客户')
             ->assertSee('来源下钻直客')
             ->assertSee('href="'.route('dashboard').'"', false);
@@ -158,6 +162,76 @@ class DashboardTest extends TestCase
             ->assertOk()
             ->assertSee('来源下钻代理商客户')
             ->assertDontSee('来源下钻直客');
+    }
+
+    public function test_customer_source_share_and_total_customers_follow_the_selected_month(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
+            'code' => 'DASHBOARD-MONTH-AGENT',
+            'name' => '月度口径代理商',
+            'cooperation_status' => 'active',
+        ]);
+        $channelId = (int) DirectCustomerChannel::query()->firstOrFail()->id;
+        $createCustomer = function (string $code, string $sourceType, string $createdAt) use ($agent, $channelId): void {
+            Customer::query()->create([
+                'code' => $code,
+                'name' => $code,
+                'source_type' => $sourceType,
+                'source_agent_id' => $sourceType === 'agent' ? $agent->id : null,
+                'direct_channel_id' => $sourceType === 'direct' ? $channelId : null,
+                'created_at' => CarbonImmutable::parse($createdAt, config('app.timezone')),
+                'updated_at' => CarbonImmutable::parse($createdAt, config('app.timezone')),
+            ]);
+        };
+        for ($index = 1; $index <= 30; $index++) {
+            $createCustomer('DASH-MONTH-OLD-AGENT-'.$index, 'agent', '2026-10-05 09:00:00');
+        }
+        for ($index = 1; $index <= 12; $index++) {
+            $createCustomer('DASH-MONTH-OLD-DIRECT-'.$index, 'direct', '2026-09-15 09:00:00');
+        }
+        $createCustomer('DASH-MONTH-NOV-DIRECT-1', 'direct', '2026-11-03 09:00:00');
+        $createCustomer('DASH-MONTH-NOV-DIRECT-2', 'direct', '2026-11-10 09:00:00');
+        $createCustomer('DASH-MONTH-NOV-AGENT-1', 'agent', '2026-11-18 09:00:00');
+        $createCustomer('DASH-MONTH-NOV-AGENT-2', 'agent', '2026-11-25 09:00:00');
+
+        $this->actingAs($admin);
+        $dashboard = Livewire::test(Dashboard::class)
+            ->set('preset', 'custom')
+            ->set('customFrom', '2026-11-01')
+            ->set('customTo', '2026-11-30')
+            ->call('applyCustomRange')
+            ->assertSet('rangeError', null)
+            ->assertDontSee('crm-metric-calendar', false);
+
+        $november = $dashboard->get('snapshot');
+        $this->assertSame('2026-11-01T00:00:00+08:00', $november['range']['from']);
+        $this->assertSame(4, $november['metrics']['new_customers']['value']);
+        $this->assertSame(46, $november['metrics']['completed_customers']['value']);
+        $this->assertSame(4, $november['panels']['customer_channel_share']['total']);
+        $this->assertSame(46, $november['panels']['customer_channel_share']['total_customers']);
+        $this->assertSame(2, $november['panels']['customer_channel_share']['direct_count']);
+        $this->assertSame(2, $november['panels']['customer_channel_share']['agent_count']);
+        $this->assertSame(50.0, $november['panels']['customer_channel_share']['direct_percentage']);
+        $this->assertArrayNotHasKey('calendar_new_customers', $november['panels']);
+        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_total').' 46 '.__('dashboard.panels.customer_unit').'"', false);
+
+        $dashboard
+            ->set('customFrom', '2026-10-01')
+            ->set('customTo', '2026-10-31')
+            ->call('applyCustomRange')
+            ->assertSet('rangeError', null);
+        $october = $dashboard->get('snapshot');
+        $this->assertSame('2026-10-01T00:00:00+08:00', $october['range']['from']);
+        $this->assertSame(30, $october['metrics']['new_customers']['value']);
+        $this->assertSame(30, $october['panels']['customer_channel_share']['total']);
+        $this->assertSame(42, $october['panels']['customer_channel_share']['total_customers']);
+        $this->assertSame(0, $october['panels']['customer_channel_share']['direct_count']);
+        $this->assertSame(30, $october['panels']['customer_channel_share']['agent_count']);
+        $this->assertSame(100.0, $october['panels']['customer_channel_share']['agent_percentage']);
+        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_total').' 42 '.__('dashboard.panels.customer_unit').'"', false);
     }
 
     public function test_employee_without_customer_read_permission_cannot_open_combined_source_list(): void
@@ -178,7 +252,7 @@ class DashboardTest extends TestCase
         $roleId = $permissions->saveRole(null, 'source_list_own_reader', '来源列表本人读取', '', [
             'offline.customers.view' => ['own'],
         ], '验证来源总表按本人范围过滤', $admin->id);
-        $permissions->assignRoles($employee->id, [$roleId], '仅授予本人客户读取', $admin->id);
+        $permissions->assignRoles($employee->id, [$roleId], '仅授予本人客户读取', $admin->id, $employee->fresh()->permission_version);
 
         $agent = Agent::query()->create([
             'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,

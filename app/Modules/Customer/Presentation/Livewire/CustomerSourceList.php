@@ -21,6 +21,8 @@ class CustomerSourceList extends Component
 
     public string $sourceType = '';
 
+    public string $createdFrom = '';
+
     public string $createdTo = '';
 
     public int $perPage = 20;
@@ -29,6 +31,7 @@ class CustomerSourceList extends Component
     protected array $queryString = [
         'search' => ['except' => ''],
         'sourceType' => ['except' => ''],
+        'createdFrom' => ['except' => ''],
         'createdTo' => ['except' => ''],
         'perPage' => ['except' => 20],
     ];
@@ -40,7 +43,7 @@ class CustomerSourceList extends Component
 
     public function updated(string $property): void
     {
-        if (in_array($property, ['search', 'sourceType', 'createdTo', 'perPage'], true)) {
+        if (in_array($property, ['search', 'sourceType', 'createdFrom', 'createdTo', 'perPage'], true)) {
             $this->resetPage();
         }
     }
@@ -56,7 +59,10 @@ class CustomerSourceList extends Component
         $perPage = in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20;
         $hasDateError = false;
         try {
-            $this->validate(['createdTo' => ['nullable', 'date_format:Y-m-d']]);
+            $this->validate([
+                'createdFrom' => ['nullable', 'date_format:Y-m-d'],
+                'createdTo' => ['nullable', 'date_format:Y-m-d'],
+            ]);
         } catch (ValidationException $exception) {
             $this->setErrorBag($exception->errors());
             $hasDateError = true;
@@ -66,6 +72,7 @@ class CustomerSourceList extends Component
             : $directory->paginate([
                 'source_type' => $sourceType,
                 'search' => $this->search,
+                'created_from' => $this->createdFrom,
                 'created_to' => $this->createdTo,
             ], $perPage);
 
@@ -78,6 +85,7 @@ class CustomerSourceList extends Component
             'selectedSourceLabel' => $sourceType === null
                 ? __('customers.source_list.all_sources')
                 : __('customers.source_list.types.'.$sourceType),
+            'createdFrom' => $this->createdFrom,
             'createdTo' => $this->createdTo,
             'perPage' => $perPage,
         ])->title(__('customers.source_list.title'));

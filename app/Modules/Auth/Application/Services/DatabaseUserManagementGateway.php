@@ -66,7 +66,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             throw new DomainException(__('auth.errors.user_role_invalid'));
         }
         $inviter = User::query()->find($actorId);
-        if ($inviter?->isOperationsDirector() && $userRole === UserRole::SuperAdmin) {
+        if ($inviter?->isOperationsDirector() && in_array($userRole, [UserRole::SuperAdmin, UserRole::OperationsDirector], true)) {
             throw new DomainException(__('auth.errors.super_admin_management_restricted'));
         }
         if ($userRole !== null) {
@@ -174,7 +174,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
         DB::transaction(function () use ($userId, $newRole, $actorId, $ipAddress): void {
             $user = User::query()->lockForUpdate()->findOrFail($userId);
             $this->assertOperationsDirectorMayManageTarget($actorId, $user);
-            if ($this->actorIsOperationsDirector($actorId) && $newRole === UserRole::SuperAdmin) {
+            if ($this->actorIsOperationsDirector($actorId) && in_array($newRole, [UserRole::SuperAdmin, UserRole::OperationsDirector], true)) {
                 throw new DomainException(__('auth.errors.super_admin_management_restricted'));
             }
             $currentRole = $user->roleValue();
@@ -182,7 +182,7 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
                 && $this->activeSuperAdminCountForUpdate() <= 1) {
                 throw new DomainException(__('auth.errors.last_super_admin_role'));
             }
-            if ($currentRole !== $newRole && DB::table('business_group_memberships')
+            if ($currentRole !== $newRole && DB::table('business_group_memberships')->whereNull('cancelled_at')
                 ->where('user_id', $user->id)
                 ->where(function ($query): void {
                     $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString());
@@ -227,12 +227,9 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             $user = User::query()->lockForUpdate()->findOrFail($userId);
             abort_if($userId === $actorId && ! $actor->isSuperAdmin(), 403);
 
-            $directorManagingDirector = $actor->role === UserRole::OperationsDirector->value
-                && $user->isOperationsDirector()
-                && $systemRole !== 'super_admin';
-            abort_unless($actor->isSuperAdmin() || $directorManagingDirector, 403);
+            abort_unless($actor->isSuperAdmin(), 403);
 
-            if ($user->system_role !== $systemRole && DB::table('business_group_memberships')
+            if ($user->system_role !== $systemRole && DB::table('business_group_memberships')->whereNull('cancelled_at')
                 ->where('user_id', $user->id)
                 ->where(function ($query): void {
                     $query->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString());
@@ -353,13 +350,8 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
         if ($actor->isSuperAdmin()) {
             return;
         }
-        if ($role === UserRole::SuperAdmin) {
+        if ($role === UserRole::SuperAdmin || $role === UserRole::OperationsDirector) {
             abort(403);
-        }
-        if ($role === UserRole::OperationsDirector) {
-            abort_unless($actor->role === 'operations_director', 403);
-
-            return;
         }
         $actor->authorize('auth.roles.assign');
         $id = DB::table('business_roles')->where('key', $role->value)->value('id');
@@ -395,13 +387,13 @@ final readonly class DatabaseUserManagementGateway implements UserManagementGate
             abort_if($boundary === null, 403);
             $userIds = json_decode($boundary->user_ids, true, 512, JSON_THROW_ON_ERROR);
             $groupIds = json_decode($boundary->business_group_ids, true, 512, JSON_THROW_ON_ERROR);
-            $groups = DB::table('business_group_memberships')->where('user_id', $target->id)
+            $groups = DB::table('business_group_memberships')->whereNull('cancelled_at')->where('user_id', $target->id)
                 ->whereDate('effective_from', '<=', $this->clock->now()->toDateString())
                 ->where(fn ($q) => $q->whereNull('effective_until')->orWhereDate('effective_until', '>=', $this->clock->now()->toDateString()))->pluck('business_group_id')->all();
             abort_unless(in_array((int) $target->id, $userIds, true) || ($groups !== [] && array_diff($groups, $groupIds) === []), 403);
         }
 
-        if ($this->actorIsOperationsDirector($actorId) && $target->isSuperAdmin()) {
+        if ($this->actorIsOperationsDirector($actorId) && $target->system_role !== null) {
             throw new DomainException(__('auth.errors.super_admin_management_restricted'));
         }
     }

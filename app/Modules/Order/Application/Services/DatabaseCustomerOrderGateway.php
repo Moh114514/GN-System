@@ -131,7 +131,7 @@ final class DatabaseCustomerOrderGateway implements CustomerOrderGateway
         return ['previous' => $previous, 'current' => $this->serializeAppointment($appointment->refresh())];
     }
 
-    public function markAppointmentArrived(int $customerId): ?int
+    public function markAppointmentArrived(int $customerId, ?CarbonImmutable $arrivedAt = null): ?int
     {
         $appointment = Appointment::query()
             ->where('customer_id', $customerId)
@@ -144,6 +144,8 @@ final class DatabaseCustomerOrderGateway implements CustomerOrderGateway
             return null;
         }
 
+        $effectiveArrivedAt = $arrivedAt ?? $this->clock->now();
+
         if ($appointment->status === 'completed') {
             $newVisit = Appointment::query()->create([
                 'customer_id' => $appointment->customer_id,
@@ -153,14 +155,14 @@ final class DatabaseCustomerOrderGateway implements CustomerOrderGateway
                 'translator_name' => $appointment->translator_name,
                 'owner_id' => $appointment->owner_id,
                 'status' => 'arrived',
-                'arrived_at' => $this->clock->now(),
+                'arrived_at' => $effectiveArrivedAt,
                 'notes' => $appointment->notes,
             ]);
 
             return (int) $newVisit->id;
         }
 
-        $appointment->update(['status' => 'arrived', 'arrived_at' => $this->clock->now()]);
+        $appointment->update(['status' => 'arrived', 'arrived_at' => $effectiveArrivedAt]);
 
         return (int) $appointment->id;
     }

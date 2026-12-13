@@ -3,6 +3,7 @@
 namespace App\Modules\Settlement\Application\Services;
 
 use App\Modules\Auth\Application\Contracts\PermissionChecker;
+use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
@@ -104,7 +105,7 @@ final readonly class SettlementGenerator
                 ['agent_id' => $member->agent_id, 'period_start' => $periodStart, 'period_end' => $periodEnd],
                 [
                     'settlement_run_id' => $run->id,
-                    'payment_due_on' => $periodEnd->addMonthNoOverflow()->startOfMonth()->addDays(9)->toDateString(),
+                    'payment_due_on' => SettlementDueDate::forConsumptionMonth($periodEnd),
                     'total_consumption_krw' => $totalConsumption,
                     'total_commission_krw' => $totalCommission,
                     'payout_amount_cny_fen' => 0,

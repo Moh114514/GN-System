@@ -2,6 +2,14 @@
 
 return [
     'errors' => [
+        'business_group_confirm_future' => '예정된 구성원 배정의 취소를 확인하세요.',
+        'business_group_history_locked' => '이 기간에 주문 배정 스냅샷이 있습니다. 이력을 먼저 확인하세요. 시스템은 과거 배정을 다시 쓰지 않습니다.',
+        'business_group_history_requires_super_admin' => '종료된 이력 배정을 수정하거나 시작일을 소급 변경하거나 종료일을 어제 이전으로 변경하려면 최고 관리자 권한이 필요합니다.',
+        'business_group_start_locked' => '유효한 배정의 시작일은 수정할 수 없으며 예정 배정을 과거로 변경할 수 없습니다.',
+        'business_group_position_period' => '새 기간에 기존 직책이 포함되지 않습니다. 직책의 유효 기간을 확인하세요.',
+        'business_group_cancel_only_future' => '오늘 시작하거나 예정된 배정만 취소할 수 있습니다.',
+        'business_group_transfer_invalid' => '다른 활성 그룹을 선택하고 원래 유효 기간 안에서 오늘 이후의 이전 날짜를 지정하세요.',
+        'business_group_conflict_detail' => '충돌 배정: :user · :group · :roles (:from ~ :until), 이어서 배정 가능한 날짜: :next.',
         'dingtalk_mention_type_invalid' => '딩톡 멘션 유형은 User ID 또는 휴대전화 번호만 지원합니다.',
         'dingtalk_mention_type_required' => '멘션 값을 입력할 때 멘션 유형을 선택해야 합니다.',
         'dingtalk_mention_value_required' => '딩톡 멘션 값은 비워 둘 수 없습니다.',
@@ -12,7 +20,7 @@ return [
         'last_super_admin_role' => '활성화된 마지막 슈퍼 관리자의 권한을 낮출 수 없습니다.',
         'current_account_disable' => '현재 로그인한 계정을 비활성화할 수 없습니다.',
         'last_super_admin_disable' => '활성화된 마지막 슈퍼 관리자를 비활성화할 수 없습니다.',
-        'super_admin_management_restricted' => '운영 책임자는 슈퍼 관리자 계정을 생성, 수정 또는 비활성화할 수 없습니다.',
+        'super_admin_management_restricted' => '운영 책임자는 슈퍼 관리자 또는 운영 책임자 계정을 생성, 수정 또는 비활성화할 수 없습니다.',
         'user_role_invalid' => '사용자 역할이 올바르지 않습니다.',
         'user_role_has_active_membership' => '이 사용자에게 유효한 업무 그룹 구성원 관계가 있습니다. 먼저 기존 관계를 종료하세요.',
         'user_role_has_direct_customers' => '이 사용자가 아직 직접 고객 :count명을 담당하고 있습니다. 고객을 이전한 후 역할을 변경하세요.',
@@ -21,6 +29,7 @@ return [
         'business_group_name_too_long' => '업무 그룹 이름은 255자를 초과할 수 없습니다.',
         'business_group_code_duplicate' => '업무 그룹 코드가 이미 존재합니다.',
         'business_group_member_role_invalid' => '업무 그룹 구성원 역할이 올바르지 않습니다.',
+        'business_group_member_direct_manager_excluded' => '직접 고객 담당자 역할이 포함된 직원은 오프라인 에이전트 업무 그룹에 배정할 수 없습니다.',
         'business_group_date_invalid' => '적용일 형식이 올바르지 않습니다.',
         'business_group_date_order_invalid' => '종료일은 적용 시작일보다 빠를 수 없습니다.',
         'business_group_reason_required' => '업무 그룹 소속 변경 사유를 입력하세요.',
@@ -35,6 +44,10 @@ return [
         'business_group_agents_must_be_reassigned' => '이 업무 그룹에 현재 소속 에이전시가 있습니다. 먼저 소속을 종료하거나 이동하세요.',
     ],
     'audit' => [
+        'business_group_member_period_changed' => '구성원 배정 기간 수정',
+        'business_group_member_transferred' => '구성원 그룹 이전',
+        'business_group_member_cancelled' => '구성원 배정 취소',
+        'business_group_agent_cancelled' => '대리점 배정 취소',
         'dingtalk_mention_updated' => '딩톡 멘션 연결이 업데이트되었습니다.',
         'impersonation_started' => '사용자 신원 시뮬레이션을 시작했습니다.',
         'impersonation_stopped' => '사용자 신원 시뮬레이션을 종료했습니다.',

@@ -140,7 +140,7 @@ class DirectCustomerCrudAndTransferTest extends TestCase
             '验证自定义角色页面授权',
             $this->admin->id,
         );
-        $permissions->assignRoles($user->id, [$roleId], '配置自定义直客权限', $this->admin->id);
+        $permissions->assignRoles($user->id, [$roleId], '配置自定义直客权限', $this->admin->id, $user->fresh()->permission_version);
         $this->createCustomer($this->manager, '自定义角色可见客户');
 
         $this->actingAs($user)->get(route('direct-customers.index'))
@@ -174,7 +174,7 @@ class DirectCustomerCrudAndTransferTest extends TestCase
             '只授予代理商客户查看',
             $this->admin->id,
         );
-        $permissions->assignRoles($user->id, [$roleId], '配置只读角色', $this->admin->id);
+        $permissions->assignRoles($user->id, [$roleId], '配置只读角色', $this->admin->id, $user->fresh()->permission_version);
         $agent = Agent::query()->create([
             'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
             'code' => 'AGENT-READ-ONLY-1',

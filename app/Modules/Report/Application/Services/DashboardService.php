@@ -39,7 +39,7 @@ final readonly class DashboardService
     {
         app(AccessContextResolver::class)->current()->authorize('dashboard.view');
         $asOf = $this->clock->now();
-        $key = 'report:dashboard:v10:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
+        $key = 'report:dashboard:v11:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
         if ($force) {
             try {
                 Cache::forget($key);
@@ -81,7 +81,6 @@ final readonly class DashboardService
         $offlineRevenue = $context->allows('offline.orders.view');
         $current = $this->period($range->from, $range->to);
         $previous = $this->period($range->previousFrom, $range->previousTo);
-        $calendarNewCustomers = $context->allowsAny(['direct.customers.view', 'offline.customers.view']) ? $this->customers->calendarNewCustomers($asOf) : [];
         $agentRanking = $agentFinance ? $this->orders->agentSalesRanking($range->from, $range->to) : [];
         $agentNames = $agentFinance ? $this->agents->namesByIds(array_column($agentRanking, 'agent_id')) : [];
         $institutionMonth = $asOf;
@@ -100,7 +99,7 @@ final readonly class DashboardService
         ], $current['order']['monthly_consumption']);
 
         $metrics = [
-            'new_customers' => $this->metric($current['customer']['new_customers'], $previous['customer']['new_customers']),
+            'new_customers' => $this->metric($current['customer']['period_total'], $previous['customer']['period_total']),
             'completed_customers' => $this->metric($current['customer']['total_customers'], $previous['customer']['total_customers']),
             'completed_orders' => $this->metric($current['order']['completed_orders'], $previous['order']['completed_orders']),
             'completed_amount' => $this->metric($current['order']['completed_amount'], $previous['order']['completed_amount']),
@@ -117,7 +116,6 @@ final readonly class DashboardService
         $panels = [
             'monthly_revenue_orders' => $monthlyTrend,
             'institution_revenue_month' => $institutionMonth->format('Y-m'),
-            'calendar_new_customers' => $calendarNewCustomers,
         ];
         if ($onlineRevenue) {
             $metrics['online_revenue'] = $this->metric($current['order']['direct_amount'], $previous['order']['direct_amount']);
@@ -139,6 +137,7 @@ final readonly class DashboardService
                 'direct_count' => $sourceCounts['direct'] ?? 0,
                 'agent_count' => $sourceCounts['agent'] ?? 0,
                 'total' => $sourceTotal,
+                'total_customers' => (int) $current['customer']['total_customers'],
                 'direct_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['direct'] ?? 0) / $sourceTotal * 100, 1),
                 'agent_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['agent'] ?? 0) / $sourceTotal * 100, 1),
                 'sources' => $sources,
@@ -175,7 +174,6 @@ final readonly class DashboardService
             foreach (['new_customers', 'completed_customers', 'active_customers'] as $key) {
                 unset($metrics[$key]);
             }
-            unset($panels['calendar_new_customers']);
         }
         if (! $context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
             foreach (['completed_orders', 'completed_amount', 'revenue'] as $key) {
@@ -218,7 +216,7 @@ final readonly class DashboardService
         $finance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
 
         return [
-            'customer' => $customers ? $this->customers->dashboard($from, $to) : ['new_customers' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'source_distribution' => []],
+            'customer' => $customers ? $this->customers->dashboard($from, $to) : ['period_total' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'source_distribution' => []],
             'order' => $orders ? $this->orders->dashboard($from, $to) : ['completed_orders' => 0, 'completed_amount' => 0, 'direct_amount' => 0, 'agent_amount' => 0, 'monthly_orders' => [], 'monthly_consumption' => [], 'repurchase_rate' => 0.0],
             'settlement' => $finance ? $this->settlements->dashboard($this->orders->completedOrderMonths($from, $to), $to) : [],
             'reminder' => $context->allows('reminders.view') ? $this->reminders->dashboard($from, $to) : ['overdue_customers' => 0, 'followup_completion_rate' => 0.0],

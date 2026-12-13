@@ -39,8 +39,9 @@ final readonly class CustomerStatusManager
         User $actor,
         ?string $ipAddress,
         bool $approvedRollback = false,
+        ?CarbonImmutable $arrivedAt = null,
     ): void {
-        DB::transaction(function () use ($customerId, $targetStatusId, $reason, $actor, $ipAddress, $approvedRollback): void {
+        DB::transaction(function () use ($customerId, $targetStatusId, $reason, $actor, $ipAddress, $approvedRollback, $arrivedAt): void {
             $customer = Customer::query()->lockForUpdate()->findOrFail($customerId);
             $context = $this->access->forUser($actor);
             abort_unless($context->canViewCustomer(
@@ -79,12 +80,21 @@ final readonly class CustomerStatusManager
                 throw ValidationException::withMessages(['statusReason' => __('customers.form.validation.status_reason_required')]);
             }
 
+            $effectiveArrivedAt = null;
+            if ($target->key === 'arrived') {
+                $now = $this->clock->now();
+                if ($arrivedAt !== null && $arrivedAt->gt($now)) {
+                    throw ValidationException::withMessages(['statusArrivedAt' => __('customers.form.validation.arrived_at_in_future')]);
+                }
+                $effectiveArrivedAt = $arrivedAt ?? $now;
+            }
+
             $completedAt = $target->key === 'treatment_completed'
                 ? ($customer->treatment_completed_at?->toImmutable() ?? $this->clock->now())
                 : $customer->treatment_completed_at;
             $customer->update([
                 'current_status_id' => $target->id,
-                'arrived_at' => $target->key === 'arrived' ? $this->clock->now() : $customer->arrived_at,
+                'arrived_at' => $target->key === 'arrived' ? $effectiveArrivedAt : $customer->arrived_at,
                 'treatment_completed_at' => $completedAt,
             ]);
             CustomerStatusHistory::query()->create([
@@ -123,7 +133,7 @@ final readonly class CustomerStatusManager
                 ));
             }
             if ($target->key === 'arrived') {
-                $appointmentId = $this->orders->markAppointmentArrived($customer->id);
+                $appointmentId = $this->orders->markAppointmentArrived($customer->id, $effectiveArrivedAt);
                 if ($appointmentId !== null) {
                     $this->appointmentReminders->cancelForAppointment($appointmentId, $actor->id, 'customer_arrived');
                 }

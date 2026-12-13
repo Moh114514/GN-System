@@ -27,6 +27,8 @@ class CustomerDetail extends Component
 
     public string $targetStatusId = '';
 
+    public string $statusArrivedAt = '';
+
     public string $statusReason = '';
 
     public string $followupType = '';
@@ -76,16 +78,21 @@ class CustomerDetail extends Component
     {
         $this->validate([
             'targetStatusId' => ['required', 'integer'],
+            'statusArrivedAt' => ['nullable', 'date'],
             'statusReason' => ['required', 'string', 'max:1000'],
         ]);
+        $arrivedAt = trim($this->statusArrivedAt) === ''
+            ? null
+            : CarbonImmutable::parse($this->statusArrivedAt, config('app.timezone'));
         $manager->change(
             customerId: $this->customerId,
             targetStatusId: (int) $this->targetStatusId,
             reason: $this->statusReason,
             actor: Auth::user(),
             ipAddress: request()->ip(),
+            arrivedAt: $arrivedAt,
         );
-        $this->reset('targetStatusId', 'statusReason');
+        $this->reset('targetStatusId', 'statusArrivedAt', 'statusReason');
         $this->dispatch('customer-status-updated', customerId: $this->customerId);
         Flux::toast(variant: 'success', text: __('customers.toasts.status_updated'));
     }
