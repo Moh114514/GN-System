@@ -49,8 +49,7 @@ final class DatabaseAccessContextResolver implements AccessContextResolver
         if (! $user->is_active || $user->invitation_status !== 'accepted') {
             return $this->denied((int) $user->id);
         }
-        $roles = DB::table('user_business_roles as ur')->join('business_roles as r', 'r.id', '=', 'ur.role_id')
-            ->where('ur.user_id', $user->id)->where('r.is_active', true)->whereNull('r.deleted_at')->orderBy('r.id')->get(['r.id', 'r.key', 'r.version']);
+        $roles = UserPermissionGrants::activeRoles($user->id)->get();
         $roleKeys = $roles->pluck('key')->all();
         $date = $this->clock->now()->toDateString();
         $groupIds = DB::table('business_group_memberships as m')->join('business_groups as g', 'g.id', '=', 'm.business_group_id')
@@ -62,25 +61,7 @@ final class DatabaseAccessContextResolver implements AccessContextResolver
             ->orderBy('user_id')->pluck('user_id')->map(fn ($id): int => (int) $id)->unique()->values()->all();
         $agentIds = $this->agents->agentIdsForBusinessGroups($groupIds, $date);
         sort($agentIds);
-        $permissions = [];
-        if ($user->isOperationsDirector()) {
-            foreach (LegacyPermissionTemplates::forRole('operations_director') as $key => $scopes) {
-                $permissions[$key][] = ['scopes' => $scopes, 'source' => 'system:operations_director'];
-            }
-        }
-        foreach (DB::table('role_permissions')->whereIn('role_id', $roles->pluck('id'))->orderBy('role_id')->orderBy('permission_key')->get() as $grant) {
-            $permissions[$grant->permission_key][] = ['scopes' => json_decode($grant->scope_keys, true, 512, JSON_THROW_ON_ERROR), 'source' => 'role:'.$grant->role_id];
-        }
-        foreach (DB::table('user_permission_overrides')->where('user_id', $user->id)->orderBy('permission_key')->get() as $override) {
-            if ($override->effect === 'deny') {
-                if (! $user->isOperationsDirector()) {
-                    unset($permissions[$override->permission_key]);
-                }
-            } else {
-                $permissions[$override->permission_key][] = ['scopes' => json_decode($override->scope_keys, true, 512, JSON_THROW_ON_ERROR), 'source' => 'personal:'.$override->id];
-            }
-        }
-        ksort($permissions);
+        $permissions = UserPermissionGrants::resolve($user, $roles->pluck('id')->all());
         $role = $user->system_role ?? 'employee';
         $fingerprint = hash('sha256', json_encode([
             'version' => 2, 'permission_version' => (int) $user->permission_version, 'catalog' => PermissionCatalog::all(), 'user_id' => (int) $user->id, 'system_role' => $user->system_role,

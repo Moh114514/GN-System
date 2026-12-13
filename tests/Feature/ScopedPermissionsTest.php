@@ -33,7 +33,7 @@ class ScopedPermissionsTest extends TestCase
         $user = User::factory()->create();
         $read = $this->role('group_reader', ['offline.customers.view' => ['group']]);
         $write = $this->role('own_editor', ['offline.customers.view' => ['own'], 'offline.customers.update' => ['own']]);
-        $this->permissions->assignRoles($user->id, [$read, $write], '两个业务岗位', $this->admin->id);
+        $this->permissions->assignRoles($user->id, [$read, $write], '两个业务岗位', $this->admin->id, $user->fresh()->permission_version);
         $context = app(AccessContextResolver::class)->forUser($user);
         $this->assertCount(2, $context->businessRoles);
         $this->assertTrue($context->canAccess('offline.customers.update', $user->id));
@@ -46,13 +46,13 @@ class ScopedPermissionsTest extends TestCase
     {
         $user = User::factory()->create();
         $role = $this->role('reader', ['offline.customers.view' => ['own']]);
-        $this->permissions->assignRoles($user->id, [$role], '岗位分配', $this->admin->id);
+        $this->permissions->assignRoles($user->id, [$role], '岗位分配', $this->admin->id, $user->fresh()->permission_version);
         $resolver = app(AccessContextResolver::class);
         $before = $resolver->forUser($user);
-        $this->permissions->setOverride($user->id, 'offline.customers.view', 'deny', [], '暂时撤销', $this->admin->id);
+        $this->permissions->setOverride($user->id, 'offline.customers.view', 'deny', [], '暂时撤销', $this->admin->id, $user->fresh()->permission_version);
         $this->assertFalse($resolver->forUser($user)->allows('offline.customers.view'));
         $this->assertNotSame($before->fingerprint, $resolver->forUser($user)->fingerprint);
-        $this->permissions->setOverride($user->id, 'offline.customers.view', 'inherit', [], '恢复岗位权限', $this->admin->id);
+        $this->permissions->setOverride($user->id, 'offline.customers.view', 'inherit', [], '恢复岗位权限', $this->admin->id, $user->fresh()->permission_version);
         $this->assertTrue($resolver->forUser($user)->allows('offline.customers.view'));
         $this->assertDatabaseHas('activity_log', ['log_name' => 'permissions', 'event' => 'permission_override']);
     }
@@ -61,10 +61,10 @@ class ScopedPermissionsTest extends TestCase
     {
         $user = User::factory()->create();
         $id = $this->role('temporary_reader', ['offline.customers.view' => ['own']]);
-        $this->permissions->assignRoles($user->id, [$id], '读取岗位', $this->admin->id);
+        $this->permissions->assignRoles($user->id, [$id], '读取岗位', $this->admin->id, $user->fresh()->permission_version);
         $resolver = app(AccessContextResolver::class);
         $snapshot = $resolver->forUser($user)->toSnapshot();
-        $this->permissions->saveRole($id, 'temporary_reader', 'temporary_reader', '', [], '撤销模板读取', $this->admin->id);
+        $this->permissions->saveRole($id, 'temporary_reader', 'temporary_reader', '', [], '撤销模板读取', $this->admin->id, (int) BusinessRole::query()->findOrFail($id)->version);
         $this->assertFalse($resolver->forUser($user)->allows('offline.customers.view'));
         $this->expectException(AuthorizationException::class);
         $resolver->fromSnapshot($snapshot);
@@ -84,7 +84,7 @@ class ScopedPermissionsTest extends TestCase
     {
         $user = User::factory()->create();
         $role = $this->role('finance_reader', ['offline.customers.view' => ['group']]);
-        $this->permissions->assignRoles($user->id, [$role], '财务岗位', $this->admin->id);
+        $this->permissions->assignRoles($user->id, [$role], '财务岗位', $this->admin->id, $user->fresh()->permission_version);
         $groups = app(BusinessGroupManagementGateway::class);
         $group = $groups->create('FINANCE', '财务业务组', $this->admin->id, null);
         $groups->assignMember($group['id'], $user->id, '2026-01-01', null, '普通成员', $this->admin->id, null);
@@ -98,7 +98,7 @@ class ScopedPermissionsTest extends TestCase
     {
         $user = User::factory()->create(['role' => 'bd_manager']);
         $ids = BusinessRole::query()->whereIn('key', ['bd_manager', 'customer_service'])->pluck('id')->all();
-        $this->permissions->assignRoles($user->id, $ids, '兼任岗位', $this->admin->id);
+        $this->permissions->assignRoles($user->id, $ids, '兼任岗位', $this->admin->id, $user->fresh()->permission_version);
         $newBd = User::factory()->create(['role' => 'bd_manager']);
         $groups = app(BusinessGroupManagementGateway::class);
         $group = $groups->create('DUAL', '兼任业务组', $this->admin->id, null);
@@ -114,21 +114,21 @@ class ScopedPermissionsTest extends TestCase
     {
         $director = User::factory()->create(['role' => 'operations_director']);
         $this->expectException(\DomainException::class);
-        $this->permissions->setOverride($director->id, 'offline.customers.view', 'deny', [], '不能撤销系统身份', $this->admin->id);
+        $this->permissions->setOverride($director->id, 'offline.customers.view', 'deny', [], '不能撤销系统身份', $this->admin->id, $director->fresh()->permission_version);
     }
 
     public function test_non_admin_cannot_grant_high_risk_even_with_management_permission(): void
     {
         $manager = User::factory()->create();
         $target = User::factory()->create();
-        $this->permissions->setOverride($manager->id, 'auth.permissions.assign', 'grant', ['none'], '委托授权管理', $this->admin->id);
-        $this->permissions->setOverride($manager->id, 'config.users.view', 'grant', ['none'], '限定可管理员工', $this->admin->id);
+        $this->permissions->setOverride($manager->id, 'auth.permissions.assign', 'grant', ['none'], '委托授权管理', $this->admin->id, $manager->fresh()->permission_version);
+        $this->permissions->setOverride($manager->id, 'config.users.view', 'grant', ['none'], '限定可管理员工', $this->admin->id, $manager->fresh()->permission_version);
         $this->permissions->setDelegation($manager->id, ['permission_scopes' => [
             'offline.customers.view' => ['own'], 'config.users.view' => ['none'],
         ],
-            'business_group_ids' => [], 'user_ids' => [$target->id], 'role_ids' => []], '仅委托普通读取', $this->admin->id);
+            'business_group_ids' => [], 'user_ids' => [$target->id], 'role_ids' => []], '仅委托普通读取', $this->admin->id, $manager->fresh()->permission_version);
         $this->expectException(HttpException::class);
-        $this->permissions->setOverride($target->id, 'offline.customers.sensitive.download', 'grant', ['own'], '禁止间接转授', $manager->id);
+        $this->permissions->setOverride($target->id, 'offline.customers.sensitive.download', 'grant', ['own'], '禁止间接转授', $manager->id, $target->fresh()->permission_version);
     }
 
     public function test_unknown_or_company_write_scope_is_rejected(): void

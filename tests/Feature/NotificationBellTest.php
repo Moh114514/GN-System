@@ -65,7 +65,7 @@ class NotificationBellTest extends TestCase
         $role = $permissions->saveRole(null, 'notification_customer_reader', 'notification_customer_reader', '', [
             'direct.customers.view' => ['own'],
         ], '建立通知可见性测试角色', $admin->id);
-        $permissions->assignRoles($user->id, [$role], '分配通知可见性测试角色', $admin->id);
+        $permissions->assignRoles($user->id, [$role], '分配通知可见性测试角色', $admin->id, $user->fresh()->permission_version);
         $customer = Customer::query()->create([
             'code' => 'NOTIFY-DIRECT-0001',
             'name' => '通知测试直客',
@@ -91,7 +91,7 @@ class NotificationBellTest extends TestCase
             ->assertSee('客户资料已更新')
             ->assertSee('客户业务正文，仅授权时可见。');
 
-        $permissions->setOverride($user->id, 'direct.customers.view', 'deny', [], '撤销客户通知关联权限', $admin->id);
+        $permissions->setOverride($user->id, 'direct.customers.view', 'deny', [], '撤销客户通知关联权限', $admin->id, $user->fresh()->permission_version);
 
         $after = app(NotificationRecipientGateway::class)->unreadForUser($user->id);
         $this->assertSame(__('permissions.notification_title'), $after[0]['title']);

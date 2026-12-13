@@ -616,13 +616,13 @@ class BusinessGroupsAndRolesTest extends TestCase
             null, 'delegated_group_viewer', 'delegated_group_viewer', '', ['config.business_groups.view' => ['none']], '仅授予查看能力', $admin->id,
         );
         $manager = User::factory()->create();
-        $permissions->assignRoles($manager->id, [$delegatedRole], '授予业务组查看', $admin->id);
+        $permissions->assignRoles($manager->id, [$delegatedRole], '授予业务组查看', $admin->id, $manager->fresh()->permission_version);
         $permissions->setDelegation($manager->id, [
             'permission_scopes' => ['config.business_groups.view' => ['none']],
             'business_group_ids' => [$group],
             'user_ids' => [$user->id],
             'role_ids' => [],
-        ], '仅限本组查看', $admin->id);
+        ], '仅限本组查看', $admin->id, $manager->fresh()->permission_version);
         $this->assertDenied(fn () => $groups->transferMember($record->id, $group, '2026-12-20', '越权转组', $manager->id, null));
         $this->assertDenied(fn () => $groups->cancelMembership($record->id, '越权撤销', $manager->id, null));
     }
@@ -687,13 +687,13 @@ class BusinessGroupsAndRolesTest extends TestCase
         $permissions = app(PermissionManagementGateway::class);
         $viewerRole = $permissions->saveRole(null, 'group_viewer_only', 'group_viewer_only', '', ['config.business_groups.view' => ['none']], '仅查看业务组', $admin->id);
         $viewer = User::factory()->withTwoFactor()->create();
-        $permissions->assignRoles($viewer->id, [$viewerRole], '仅查看业务组', $admin->id);
+        $permissions->assignRoles($viewer->id, [$viewerRole], '仅查看业务组', $admin->id, $viewer->fresh()->permission_version);
         $permissions->setDelegation($viewer->id, [
             'permission_scopes' => ['config.business_groups.view' => ['none']],
             'business_group_ids' => [$group],
             'user_ids' => [],
             'role_ids' => [],
-        ], '仅限查看本组', $admin->id);
+        ], '仅限查看本组', $admin->id, $viewer->fresh()->permission_version);
 
         $this->actingAs($viewer);
         $this->assertFalse($viewer->fresh()->hasPermission('config.business_groups.deactivate'));
@@ -778,7 +778,7 @@ class BusinessGroupsAndRolesTest extends TestCase
         $hybrid = User::factory()->withTwoFactor()->create(['name' => '双角色员工']);
         $csRoleId = (int) DB::table('business_roles')->where('key', 'customer_service')->value('id');
         $dcRoleId = (int) DB::table('business_roles')->where('key', 'direct_customer_manager')->value('id');
-        $permissions->assignRoles($hybrid->id, [$csRoleId, $dcRoleId], '测试双角色', $admin->id);
+        $permissions->assignRoles($hybrid->id, [$csRoleId, $dcRoleId], '测试双角色', $admin->id, $hybrid->fresh()->permission_version);
 
         $candidateIds = collect($groups->memberCandidates())->pluck('id')->all();
         $unassignedIds = collect($groups->unassignedUsers())->pluck('id')->all();

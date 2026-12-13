@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use PDO;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
@@ -47,6 +50,57 @@ final class PermissionDatabaseConcurrencyTest extends TestCase
             $pdo->exec('DELETE FROM business_group_membership_roles WHERE membership_id='.$membershipId);
             $pdo->exec('DELETE FROM business_group_memberships WHERE id='.$membershipId);
             $pdo->exec('DELETE FROM business_groups WHERE id='.$groupId);
+            $pdo->exec('DELETE FROM users WHERE id='.$userId);
+        }
+    }
+
+    public function test_override_writer_waiting_on_a_row_lock_rechecks_the_committed_version(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $pdo = $this->connection();
+        $config = DB::connection()->getConfig();
+        $writer = new Process([PHP_BINARY, '-r', <<<'PHP'
+$config = json_decode(fgets(STDIN), true, 512, JSON_THROW_ON_ERROR);
+$pdo = new PDO($config['dsn'], $config['username'], $config['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$pdo->beginTransaction();
+$pdo->prepare('UPDATE users SET permission_version=permission_version+1 WHERE id=?')->execute([$config['user']]);
+$pdo->prepare("INSERT INTO user_permission_overrides (user_id,permission_key,effect,scope_keys,reason) VALUES (?,'offline.customers.view','deny','[]','First writer')")->execute([$config['user']]);
+echo "READY\n"; flush();
+$blocked = $pdo->prepare('SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))');
+$deadline = microtime(true) + 10;
+do {
+    $blocked->execute([$config['waiter']]);
+    if ($blocked->fetchColumn()) {
+        $pdo->commit();
+        exit(0);
+    }
+    usleep(10000);
+} while (microtime(true) < $deadline);
+throw new RuntimeException('The second editor never waited on the first editor.');
+PHP]);
+        $writer->setTimeout(15);
+        $userId = (int) $pdo->query("INSERT INTO users (name,email,password,role,is_super_admin,is_active,created_at,updated_at) VALUES ('Editor','edit-'||gen_random_uuid()::text||'@example.test','unused','customer_service',false,true,now(),now()) RETURNING id")->fetchColumn();
+        DB::beginTransaction();
+        try {
+            $expected = (int) DB::table('users')->where('id', $userId)->value('permission_version');
+            $writer->setInput(json_encode(['dsn' => $this->dsn(), 'username' => $config['username'], 'password' => $config['password'],
+                'user' => $userId, 'waiter' => DB::scalar('SELECT pg_backend_pid()')], JSON_THROW_ON_ERROR)."\n");
+            $writer->start();
+            $this->assertTrue($writer->waitUntil(fn (): bool => str_contains($writer->getOutput(), 'READY')), $writer->getErrorOutput());
+            try {
+                app(PermissionManagementGateway::class)->setOverride($userId, 'offline.customers.view', 'inherit', [], 'Second writer', $admin->id, $expected);
+                $this->fail('The waiting editor overwrote a concurrent deny.');
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('version', $e->errors());
+            }
+            $this->assertSame(0, $writer->wait(), $writer->getErrorOutput());
+            $this->assertDatabaseHas('users', ['id' => $userId, 'permission_version' => $expected + 1]);
+            $this->assertDatabaseHas('user_permission_overrides', ['user_id' => $userId, 'effect' => 'deny', 'reason' => 'First writer']);
+        } finally {
+            if ($writer->isRunning()) {
+                $writer->stop();
+            }
+            DB::rollBack();
             $pdo->exec('DELETE FROM users WHERE id='.$userId);
         }
     }

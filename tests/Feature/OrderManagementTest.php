@@ -978,7 +978,7 @@ class OrderManagementTest extends TestCase
 
         $permissions = app(PermissionManagementGateway::class);
         foreach (['offline.orders.recycle_bin.view', 'offline.orders.restore'] as $permission) {
-            $permissions->setOverride($employee->id, $permission, 'grant', ['group'], '授权组内回收站恢复', $admin->id);
+            $permissions->setOverride($employee->id, $permission, 'grant', ['group'], '授权组内回收站恢复', $admin->id, $employee->fresh()->permission_version);
         }
 
         $this->actingAs($employee)->get(route('orders.recycle-bin'))

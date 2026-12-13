@@ -13,6 +13,14 @@ interface AgentBusinessGroupAssignmentGateway
     /** @return array<int, array<string, mixed>> */
     public function unassignedAgents(?string $onDate = null): array;
 
+    /**
+     * Unattended console diagnostics only. Count each later overlapping assignment once.
+     *
+     * @param  list<int>  $inactiveGroupIds
+     * @return array{future: int, invalid: int, overlapping: int, inactive_group: int}
+     */
+    public function assignmentDiagnostics(string $date, array $inactiveGroupIds): array;
+
     public function assign(
         int $agentId,
         int $businessGroupId,

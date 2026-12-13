@@ -57,7 +57,7 @@ final class PermissionSurfaceTest extends TestCase
             'search.global.use' => ['own'],
             'offline.customers.view' => ['own'],
         ], '建立全局搜索测试角色', $admin->id);
-        $permissions->assignRoles($user->id, [$role], '分配全局搜索测试角色', $admin->id);
+        $permissions->assignRoles($user->id, [$role], '分配全局搜索测试角色', $admin->id, $user->fresh()->permission_version);
         $agent = Agent::query()->create([
             'agent_type_code_id' => AgentTypeCode::query()->value('id'),
             'code' => 'SEARCH-ALPHA-AGENT',
@@ -118,7 +118,7 @@ final class PermissionSurfaceTest extends TestCase
             'auth.permissions.assign' => ['none'],
             'config.users.view' => ['none'],
         ], '验证个人授权管理不继承角色模板查看', $admin->id);
-        $permissions->assignRoles($user->id, [$role], '授予个人授权管理能力', $admin->id);
+        $permissions->assignRoles($user->id, [$role], '授予个人授权管理能力', $admin->id, $user->fresh()->permission_version);
 
         $this->actingAs($user)->get(route('configuration.roles'))
             ->assertOk()
@@ -137,7 +137,7 @@ final class PermissionSurfaceTest extends TestCase
             'config.agent_special_rates.manage' => ['none'],
             'config.reminder_templates.manage' => ['none'],
         ], '验证配置页面按具体配置域隔离', $admin->id);
-        $permissions->assignRoles($user->id, [$role], '授予有限配置能力', $admin->id);
+        $permissions->assignRoles($user->id, [$role], '授予有限配置能力', $admin->id, $user->fresh()->permission_version);
 
         $context = app(AccessContextResolver::class)->forUser($user);
         $this->assertTrue($context->allows('config.agent_special_rates.manage'));

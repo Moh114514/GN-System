@@ -29,7 +29,7 @@ final class AsyncPermissionRevocationTest extends TestCase
         $role = $manager->saveRole(null, 'import_operator', 'Import operator', '', [
             'imports.historical.view' => ['none'], 'imports.historical.upload' => ['none'], 'imports.historical.preflight' => ['none'], 'imports.historical.reparse' => ['none'],
         ], 'Limited import operator', $admin->id);
-        $manager->assignRoles($user->id, [$role], 'Import scope', $admin->id);
+        $manager->assignRoles($user->id, [$role], 'Import scope', $admin->id, $user->fresh()->permission_version);
         $this->actingAs($user);
         $batch = ImportBatch::query()->create(['created_by' => $user->id, 'kind' => 'historical', 'status' => ImportBatchStatus::Uploaded]);
         $snapshot = app(ImportAuthorization::class)->capture($batch, 'upload');
@@ -70,8 +70,8 @@ final class AsyncPermissionRevocationTest extends TestCase
         [$user, $batch, $snapshot] = $this->importTask();
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $manager = app(PermissionManagementGateway::class);
-        $manager->setOverride($user->id, 'imports.historical.preflight', 'deny', [], 'Revoke', $admin->id);
-        $manager->setOverride($user->id, 'imports.historical.preflight', 'inherit', [], 'Restore', $admin->id);
+        $manager->setOverride($user->id, 'imports.historical.preflight', 'deny', [], 'Revoke', $admin->id, $user->fresh()->permission_version);
+        $manager->setOverride($user->id, 'imports.historical.preflight', 'inherit', [], 'Restore', $admin->id, $user->fresh()->permission_version);
         $this->assertTrue(app(AccessContextResolver::class)->forUserId($user->id)->allows('imports.historical.preflight'));
         $this->expectException(AuthorizationException::class);
         app(ImportAuthorization::class)->execute($batch->refresh(), $snapshot, fn () => $this->fail('Restored permission cannot revive an old task.'));

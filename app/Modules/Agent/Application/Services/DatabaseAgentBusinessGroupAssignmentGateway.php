@@ -12,7 +12,9 @@ use App\Modules\Auth\Application\Contracts\BusinessGroupReferenceReader;
 use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements AgentBusinessGroupAssignmentGateway
@@ -103,6 +105,36 @@ final readonly class DatabaseAgentBusinessGroupAssignmentGateway implements Agen
                 'name' => (string) $agent->name,
             ])
             ->all();
+    }
+
+    public function assignmentDiagnostics(string $date, array $inactiveGroupIds): array
+    {
+        if (! app()->runningInConsole() || Auth::check()) {
+            throw new AuthorizationException('Assignment diagnostics require an unattended console.');
+        }
+
+        $counts = DB::selectOne(<<<'SQL'
+            SELECT count(*) FILTER (WHERE effective_from > ?) AS future,
+                   count(*) FILTER (WHERE ends_on < effective_from) AS invalid,
+                   count(*) FILTER (WHERE ends_on >= effective_from AND effective_from <= previous_end) AS overlapping,
+                   count(*) FILTER (WHERE ends_on >= ? AND business_group_id IN (SELECT unnest(?::bigint[]))) AS inactive_group
+            FROM (
+                SELECT business_group_id, effective_from, coalesce(effective_until, 'infinity'::date) AS ends_on,
+                       max(coalesce(effective_until, 'infinity'::date)) OVER (
+                           PARTITION BY agent_id ORDER BY effective_from, id
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                       ) AS previous_end
+                FROM agent_business_group_assignments
+                WHERE cancelled_at IS NULL
+            ) AS assignments
+            SQL, [$date, $date, '{'.implode(',', $inactiveGroupIds).'}']);
+
+        return [
+            'future' => (int) $counts->future,
+            'invalid' => (int) $counts->invalid,
+            'overlapping' => (int) $counts->overlapping,
+            'inactive_group' => (int) $counts->inactive_group,
+        ];
     }
 
     public function assign(

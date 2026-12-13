@@ -105,7 +105,7 @@ class PhaseFiveReminderTest extends TestCase
     private function useDirectCustomer(): void
     {
         $roleIds = BusinessRole::query()->whereIn('key', ['customer_service', 'direct_customer_manager'])->pluck('id')->map(fn ($id): int => (int) $id)->all();
-        app(PermissionManagementGateway::class)->assignRoles($this->user->id, $roleIds, 'Direct-customer reminder fixture', $this->admin->id);
+        app(PermissionManagementGateway::class)->assignRoles($this->user->id, $roleIds, 'Direct-customer reminder fixture', $this->admin->id, $this->user->fresh()->permission_version);
         $this->customer->update([
             'source_type' => 'direct',
             'source_agent_id' => null,

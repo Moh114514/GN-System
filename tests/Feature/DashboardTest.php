@@ -250,7 +250,7 @@ class DashboardTest extends TestCase
         $roleId = $permissions->saveRole(null, 'source_list_own_reader', '来源列表本人读取', '', [
             'offline.customers.view' => ['own'],
         ], '验证来源总表按本人范围过滤', $admin->id);
-        $permissions->assignRoles($employee->id, [$roleId], '仅授予本人客户读取', $admin->id);
+        $permissions->assignRoles($employee->id, [$roleId], '仅授予本人客户读取', $admin->id, $employee->fresh()->permission_version);
 
         $agent = Agent::query()->create([
             'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
