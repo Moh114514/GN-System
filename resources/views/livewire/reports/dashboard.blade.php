@@ -86,6 +86,7 @@
             $institutionMonth = (string) ($snapshot['panels']['institution_revenue_month'] ?? '');
             $customerChannelShare = $snapshot['panels']['customer_channel_share'] ?? null;
             $customerSources = $customerChannelShare['sources'] ?? [];
+            $customerCountBreakdown = $snapshot['panels']['customer_count_breakdown'] ?? null;
             $sourceColorPalette = ['var(--crm-primary)', 'var(--crm-blue)', 'var(--crm-purple)', 'var(--crm-amber)', 'var(--crm-green)'];
             $sourceColors = [];
             $sourceGradientSegments = [];
@@ -139,6 +140,7 @@
                             default => $snapshot['metrics'][$key],
                         };
                         $metricLink = $metricLinks[$key] ?? null;
+                        $metricBreakdown = $key === 'completed_customers' ? $customerCountBreakdown : null;
                     @endphp
                     @if ($metricLink)
                         <a class="crm-metric" href="{{ $metricLink }}" wire:navigate aria-label="{{ $label }}">
@@ -165,6 +167,11 @@
                                 {{ number_format(abs($metric['change']), 2) }}%
                             @endif
                         </span>
+                        @if ($metricBreakdown !== null)
+                            <span class="crm-metric-breakdown" data-test="customer-count-breakdown">
+                                {{ __('dashboard.metrics.customer_count_breakdown', ['direct' => number_format($metricBreakdown['direct']), 'agent' => number_format($metricBreakdown['agent'])]) }}
+                            </span>
+                        @endif
                         <svg class="crm-spark tone-{{ $tone }}" viewBox="0 0 110 32" aria-hidden="true">
                             <path d="{{ $spark }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                         </svg>
@@ -190,8 +197,8 @@
                                 aria-label="{{ __('dashboard.panels.customer_channel_share') }}: {{ $sourceChartTooltip }}"
                                 title="{{ $sourceChartTooltip }}"
                             >
-                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_total') }} {{ number_format($customerChannelShare['total_customers']) }} {{ __('dashboard.panels.customer_unit') }}">
-                                    <strong>{{ number_format($customerChannelShare['total_customers']) }}</strong>
+                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_count_center') }} {{ number_format($customerChannelShare['total']) }} {{ __('dashboard.panels.customer_unit') }}">
+                                    <strong>{{ number_format($customerChannelShare['total']) }}</strong>
                                     <span>{{ __('dashboard.panels.customer_count_center') }}</span>
                                 </a>
                             </div>

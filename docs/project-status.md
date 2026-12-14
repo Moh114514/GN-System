@@ -1,5 +1,21 @@
 # GN-System 项目状态
 
+## 2026-12-14 数据看板客户口径调整：来源占比改为区间新增、总客户数卡补充线上/线下小字（本机实现，待随 v0.9.0-rc.2 发布）
+
+- 客户来源占比环图与来源行统一使用所选区间内、当前权限范围内的新建客户档案数（`customers.created_at`）；
+  环图中心由“截至区间结束日累计总客户数”改为“区间新增客户数”，中心与来源行合计一致，中心下钻改为与
+  来源行一样携带 `createdFrom`/`createdTo`。
+- 「总客户数」指标卡保持截至区间结束日的累计口径不变，并在卡片内新增“线上 :direct 位 · 线下 :agent 位”
+  小字。Customer 报表契约新增 `total_customer_source_counts`（同一权限范围、`created_at` 不晚于区间结束日的
+  按来源计数），Dashboard 仅在同时具备直客与代理商客户查看权限时返回并展示该明细，避免单一渠道角色出现
+  误导性的 0 值。
+- Dashboard 快照缓存键由 `v11` 升级为 `v12`，包含统计区间、业务日期与权限指纹；未新增 migration、依赖、
+  环境变量或跨模块写接口。同步更新 [Phase 6 报表与配置模块文档](modules/phase-six-reporting-configuration.md)。
+- 本机完整门禁通过：`docker compose exec -T app composer ci:check` 为 751 项测试 / 8,081 条断言
+  （含文档检查 12 ADR、Pint 708 文件、PHPStan 0 errors 及模块边界检查），
+  `docker compose exec -T vite npm run build` 成功转换 597 个模块。改动将随 `v0.9.0-rc.2` 候选发布；
+  UAT 与 Production 尚未部署该候选，也未进行目标环境验收。
+
 ## 2026-12-14 v0.9.0-rc.1 候选准备、发布事实补记与文档校准（本机，待 CI/UAT）
 
 - 发布事实补记：`v0.8.0` 正式标签（2026-10-31，指向 `ab1cb51` = `v0.8.0-rc.3` 提交）的

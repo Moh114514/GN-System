@@ -39,6 +39,7 @@ return [
         'offline_revenue' => '오프라인 매출（대리점）',
         'new_customers' => '신규 고객',
         'customer_count' => '총 고객 수',
+        'customer_count_breakdown' => '온라인 :direct명 · 오프라인 :agent명',
         'completed_orders' => '완료 주문 수',
         'direct_commission' => '직접 고객 커미션',
         'pending_reminders' => '후속 조치 알림',
@@ -68,7 +69,7 @@ return [
         'customer_channel_share_description' => '고객 유입 경로 구성을 확인합니다.',
         'customer_total' => '총',
         'customer_unit' => '명',
-        'customer_count_center' => '전체 고객 수',
+        'customer_count_center' => '신규 고객 수',
         'customer_share_percentage' => '비율 :percentage%',
         'customer_source_types' => [
             'direct' => '직접 고객（온라인）',

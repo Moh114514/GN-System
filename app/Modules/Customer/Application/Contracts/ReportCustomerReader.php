@@ -39,13 +39,15 @@ interface ReportCustomerReader
 
     /**
      * period_total counts customers created inside the range and drives the source mix;
-     * total_customers counts all customers created up to the range end and is display-only.
+     * total_customers and total_customer_source_counts count all customers created up
+     * to the range end and stay display-only.
      *
      * @return array{
      *   period_total: int,
      *   active_customers: int,
      *   total_customers: int,
      *   customer_source_counts: array<string, int>,
+     *   total_customer_source_counts: array<string, int>,
      *   source_distribution: array<int, array{source_type: string, source_id: int, key: string, value: int}>
      * }
      */
