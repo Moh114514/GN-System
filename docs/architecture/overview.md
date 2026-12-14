@@ -1,6 +1,6 @@
 # 当前架构概览
 
-> 架构基线核验：2026-08-24；发布环境状态更新：2026-10-30
+> 架构基线核验：2026-08-24；发布环境状态更新：2026-12-14
 > 本文只描述当前仓库已经采用的架构，不描述未来业务数据流。
 
 ## 系统形态
@@ -103,19 +103,27 @@ Report 只编排数据所有者提供的只读 Application Contract/Data。Order
 只调用 Application 契约聚合操作；高风险配置快照分表保存在所属模块，回滚在所属
 模块的单一事务中完成，不重算历史订单推广费或已结算快照。
 
-Auth 还拥有用户角色、业务组及成员有效期历史；Agent 拥有代理商到业务组的有效期
-历史。两类历史均由 PostgreSQL 日期约束保护重叠关系，配置页面通过 Auth/Agent 的
-Application Contract 管理并展示未归属完整性检查。该基础能力属于新规划 PR1，尚未
-改变订单主流程或 PR2 的业务数据范围执行。
+Auth 还拥有用户角色、业务组及成员有效期历史，以及按模块细分的权限目录、业务角色
+模板、个人 grant/deny、有限委托和带指纹的 `AccessContext`；Agent 拥有代理商到业务组
+的有效期历史。两类归属历史均由 PostgreSQL 日期约束保护重叠关系，配置页面通过
+Auth/Agent 的 Application Contract 管理并展示未归属完整性检查。权限检查覆盖
+Application、Livewire、文件、导出、队列和候选读取，菜单不构成安全边界；系统自动任务
+只能通过显式、受限的 console/调度入口建立。设计见
+[ADR-0012](../adr/0012-scoped-rbac-and-system-execution.md)。
 
 ## 尚未形成的架构
 
 完整订单 CRUD、领域事件、CQRS 和看板预聚合尚未实现。对应源文档是后续设计输入，
 不能据此推断当前能力。
 
-## PR2 access context
+## 范围权限与系统执行
 
-The current feature branch adds an Auth-owned access context for role, effective business-group membership, agent assignment, group-user ownership, and a permission fingerprint. Application readers and gateways apply that context to business records, reports, dashboards, saved queries, exports, and settlement documents. Queued exports carry a serialized snapshot and are checked against the current creator context when downloaded. This is scope enforcement inside the existing modular monolith; it does not introduce domain events, CQRS, a new projection store, or a general policy framework.
+有效权限按权限键合并（个人 `deny` 优先）并各自携带数据范围；业务模块在 Application、
+Livewire、文件、导出、队列和候选中消费 Auth 的 Application Contract/Data 执行检查，
+无认证用户的普通上下文拒绝访问。人工队列任务按发起人重新解析当前权限并核对指纹，
+资源清单在下载时再次验证。业务组岗位历史位于 `business_group_membership_roles`，由
+PostgreSQL 约束保证期间包含、同组单一有效 BD 和岗位不重叠。该模型不引入领域事件、
+CQRS、投影表或通用策略框架，属于现有模块化单体内部的权限与范围执行。
 
 ## PR4 institution return and order facts
 
@@ -146,12 +154,11 @@ legacy completed-date snapshot keys for document compatibility. Agent grades are
 business attributes; settlement generation does not evaluate grades, create grade suggestions, or
 send grade-adjustment notifications.
 
-## PR7 发布收尾边界
+## 发布与验收边界
 
-新规划 PR1–PR6 已合入 `develop` 和 `main`，候选为 `v0.8.0-rc.1`，RC 自动化门禁通过。
-2026-10-30 已通过局域网离线镜像流程部署到 UAT，三项候选 migration 均为 batch 12 / Ran，六个服务运行，
-严格 TLS 健康及队列/调度心跳检查通过。凭证二选一、超管主要页面及部分 BD/客服权限已在 UAT 浏览器实测；
-其余角色、Excel 回传、导入和月结完整流程仍待完成，发布标记保留
-`v0.6.0-rc.1`，实际运行镜像为候选；Production 未操作。历史数据缺口由只读异常清单记录，未推算回写。
-继续按 UAT 清单验收角色、业务组、代理商归属及订单事实。备份、迁移、抽样和恢复步骤见
-[PR7 UAT 迁移与发布收尾手册](../operations/pr7-uat-migration-runbook.md)。
+新规划 PR1–PR6 已合入 `develop` 和 `main`；`v0.8.0`（2026-10-31）和 `v0.8.1`（2026-11-03）
+已按已验收 RC 的原 digest 晋级为正式版本，2026-11-03 UAT 验收通过后运行 `v0.8.1-rc.1`。
+`develop` 上范围权限 V2.0、CRM 综合优化等 11 个提交已通过本机完整门禁，正在按 RC 流程准备
+`v0.9.0-rc.1`（2026-12-14），UAT/Production 尚未部署该候选。历史数据缺口仍由只读异常清单
+记录，未推算回写；备份、迁移、抽样和恢复步骤见
+[完整运维手册](../operations/operations-manual.md)。
