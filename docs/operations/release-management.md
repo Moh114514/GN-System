@@ -77,9 +77,11 @@ docker buildx imagetools inspect ghcr.io/moh114514/gn-system-web:v0.5.0-rc.3
 
 ## 3. 同机 UAT 首次准备
 
-UAT 的规定目录是 `/srv/gn-system`；截至 2026-11-03，UAT 运行已验收的 `v0.8.1-rc.1`，
-六个服务健康，`.env.uat` 的 `RELEASE_TAG` 为 `v0.8.1-rc.1`。首次准备或排障时先只读检查
-已有环境，不要为了匹配历史文档重新初始化或移动目录。
+UAT 的规定目录是 `/srv/gn-system`；截至 2026-12-14 只读核验，UAT 六个服务运行候选
+`v0.9.0-rc.1`，`.env.uat` 的 `RELEASE_TAG` 为 `v0.9.0-rc.1`，发布台账 `current` 仍为
+`v0.8.1-rc.1`（待业务验收后更新）；`v0.9.0-rc.2` 镜像已离线导入，待按本文和
+[离线镜像部署](offline-deployment.md)执行部署。首次准备或排障时先只读检查已有环境，
+不要为了匹配历史文档重新初始化或移动目录。
 只有确认是全新主机重建 UAT 时，才显式准备 UAT 根目录并建立独立仓库：
 
 ```bash
