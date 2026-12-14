@@ -211,12 +211,14 @@ class DashboardTest extends TestCase
         $this->assertSame(4, $november['metrics']['new_customers']['value']);
         $this->assertSame(46, $november['metrics']['completed_customers']['value']);
         $this->assertSame(4, $november['panels']['customer_channel_share']['total']);
-        $this->assertSame(46, $november['panels']['customer_channel_share']['total_customers']);
         $this->assertSame(2, $november['panels']['customer_channel_share']['direct_count']);
         $this->assertSame(2, $november['panels']['customer_channel_share']['agent_count']);
         $this->assertSame(50.0, $november['panels']['customer_channel_share']['direct_percentage']);
+        $this->assertSame(['direct' => 14, 'agent' => 32], $november['panels']['customer_count_breakdown']);
         $this->assertArrayNotHasKey('calendar_new_customers', $november['panels']);
-        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_total').' 46 '.__('dashboard.panels.customer_unit').'"', false);
+        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_count_center').' 4 '.__('dashboard.panels.customer_unit').'"', false);
+        $dashboard->assertSee('data-test="customer-count-breakdown"', false);
+        $dashboard->assertSee(__('dashboard.metrics.customer_count_breakdown', ['direct' => '14', 'agent' => '32']));
 
         $dashboard
             ->set('customFrom', '2026-10-01')
@@ -227,11 +229,35 @@ class DashboardTest extends TestCase
         $this->assertSame('2026-10-01T00:00:00+08:00', $october['range']['from']);
         $this->assertSame(30, $october['metrics']['new_customers']['value']);
         $this->assertSame(30, $october['panels']['customer_channel_share']['total']);
-        $this->assertSame(42, $october['panels']['customer_channel_share']['total_customers']);
         $this->assertSame(0, $october['panels']['customer_channel_share']['direct_count']);
         $this->assertSame(30, $october['panels']['customer_channel_share']['agent_count']);
         $this->assertSame(100.0, $october['panels']['customer_channel_share']['agent_percentage']);
-        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_total').' 42 '.__('dashboard.panels.customer_unit').'"', false);
+        $this->assertSame(['direct' => 12, 'agent' => 30], $october['panels']['customer_count_breakdown']);
+        $dashboard->assertSee('aria-label="'.__('dashboard.panels.customer_count_center').' 30 '.__('dashboard.panels.customer_unit').'"', false);
+        $dashboard->assertSee(__('dashboard.metrics.customer_count_breakdown', ['direct' => '12', 'agent' => '30']));
+    }
+
+    public function test_customer_count_breakdown_requires_access_to_both_customer_sources(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $range = app(DashboardRangeFactory::class)->make('month');
+
+        $this->actingAs($admin);
+        $adminSnapshot = app(DashboardService::class)->snapshot($range, true)->toArray();
+        $this->assertArrayHasKey('customer_count_breakdown', $adminSnapshot['panels']);
+        $this->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-test="customer-count-breakdown"', false);
+
+        $bd = User::factory()->create(['role' => UserRole::BdManager]);
+        $this->actingAs($bd);
+        $bdSnapshot = app(DashboardService::class)->snapshot($range, true)->toArray();
+        $this->assertArrayNotHasKey('customer_count_breakdown', $bdSnapshot['panels']);
+        $this->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee(__('dashboard.metrics.customer_count'))
+            ->assertDontSee('data-test="customer-count-breakdown"', false);
     }
 
     public function test_employee_without_customer_read_permission_cannot_open_combined_source_list(): void
@@ -313,5 +339,11 @@ class DashboardTest extends TestCase
             ->assertSee('신규 고객')
             ->assertSee('매출 및 주문 추이')
             ->assertDontSee('고객 생애주기 개요');
+
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create(['preferred_locale' => 'ko_KR']);
+        $this->actingAs($admin)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('신규 고객 수')
+            ->assertSee('온라인 0명 · 오프라인 0명');
     }
 }

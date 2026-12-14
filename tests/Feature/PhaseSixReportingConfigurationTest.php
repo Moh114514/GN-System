@@ -531,6 +531,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $this->assertSame(700000, $snapshot['metrics']['offline_revenue']['value']);
         $this->assertArrayNotHasKey('online_revenue', $snapshot['metrics']);
         $this->assertArrayNotHasKey('customer_channel_share', $snapshot['panels']);
+        $this->assertArrayNotHasKey('customer_count_breakdown', $snapshot['panels']);
         $this->assertSame(1, $snapshot['metrics']['completed_customers']['value']);
         $this->assertSame(1, $snapshot['metrics']['completed_orders']['value']);
         $this->assertFalse($snapshot['visibility']['agent_finance']);
@@ -615,6 +616,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $this->assertSame(700000, $snapshot['metrics']['online_revenue']['value']);
         $this->assertArrayNotHasKey('offline_revenue', $snapshot['metrics']);
         $this->assertArrayNotHasKey('customer_channel_share', $snapshot['panels']);
+        $this->assertArrayNotHasKey('customer_count_breakdown', $snapshot['panels']);
         $this->assertSame(1, $snapshot['metrics']['completed_customers']['value']);
         $this->assertSame(1, $snapshot['metrics']['completed_orders']['value']);
         $this->assertSame(35000, $snapshot['metrics']['direct_commission']['value']);
@@ -715,7 +717,6 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'direct_count' => 1,
             'agent_count' => 1,
             'total' => 2,
-            'total_customers' => 3,
             'direct_percentage' => 50.0,
             'agent_percentage' => 50.0,
             'sources' => [
@@ -723,6 +724,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
                 ['key' => 'agent', 'count' => 1, 'percentage' => 50.0],
             ],
         ], $snapshot['panels']['customer_channel_share']);
+        $this->assertSame(['direct' => 1, 'agent' => 2], $snapshot['panels']['customer_count_breakdown']);
         $this->get(route('dashboard', ['date' => '2026-10-31']))
             ->assertOk()
             ->assertSee('线上销售额（直客）')
@@ -731,8 +733,10 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('data-test="customer-source-share"', false)
             ->assertSee('data-test="customer-source-row-direct"', false)
             ->assertSee('data-test="customer-source-row-agent"', false)
-            ->assertSee('href="'.route('customers.all', ['createdTo' => '2026-10-31']).'"', false)
+            ->assertSee('href="'.e(route('customers.all', ['createdFrom' => '2026-10-31', 'createdTo' => '2026-10-31'])).'"', false)
             ->assertSee('sourceType=direct&amp;createdFrom=2026-10-31&amp;createdTo=2026-10-31', false)
+            ->assertSee('data-test="customer-count-breakdown"', false)
+            ->assertSee(__('dashboard.metrics.customer_count_breakdown', ['direct' => '1', 'agent' => '2']))
             ->assertDontSee('本月新增')
             ->assertDontSee('本季度新增');
 
@@ -748,7 +752,8 @@ class PhaseSixReportingConfigurationTest extends TestCase
         CarbonImmutable::setTestNow($nextMonth);
         $nextDaySnapshot = app(DashboardService::class)->snapshot($range)->toArray();
         $this->assertSame(2, $nextDaySnapshot['metrics']['new_customers']['value']);
-        $this->assertSame(3, $nextDaySnapshot['panels']['customer_channel_share']['total_customers']);
+        $this->assertSame(2, $nextDaySnapshot['panels']['customer_channel_share']['total']);
+        $this->assertSame(['direct' => 1, 'agent' => 2], $nextDaySnapshot['panels']['customer_count_breakdown']);
         $this->assertArrayNotHasKey('calendar_new_customers', $nextDaySnapshot['panels']);
     }
 
@@ -764,7 +769,6 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'direct_count' => 0,
             'agent_count' => 0,
             'total' => 0,
-            'total_customers' => 0,
             'direct_percentage' => 0.0,
             'agent_percentage' => 0.0,
             'sources' => [
@@ -772,6 +776,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
                 ['key' => 'agent', 'count' => 0, 'percentage' => 0.0],
             ],
         ], $snapshot['panels']['customer_channel_share']);
+        $this->assertSame(['direct' => 0, 'agent' => 0], $snapshot['panels']['customer_count_breakdown']);
         $html = app(DashboardExportGenerator::class)->generate($admin, 'html', $snapshot);
         $this->assertStringContainsString('暂无客户数据', Storage::disk('local')->get($html->path));
         $this->get(route('dashboard', ['date' => '2020-01-31']))

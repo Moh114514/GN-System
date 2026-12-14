@@ -39,7 +39,7 @@ final readonly class DashboardService
     {
         app(AccessContextResolver::class)->current()->authorize('dashboard.view');
         $asOf = $this->clock->now();
-        $key = 'report:dashboard:v11:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
+        $key = 'report:dashboard:v12:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
         if ($force) {
             try {
                 Cache::forget($key);
@@ -137,10 +137,16 @@ final readonly class DashboardService
                 'direct_count' => $sourceCounts['direct'] ?? 0,
                 'agent_count' => $sourceCounts['agent'] ?? 0,
                 'total' => $sourceTotal,
-                'total_customers' => (int) $current['customer']['total_customers'],
                 'direct_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['direct'] ?? 0) / $sourceTotal * 100, 1),
                 'agent_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['agent'] ?? 0) / $sourceTotal * 100, 1),
                 'sources' => $sources,
+            ];
+        }
+        if ($context->allows('direct.customers.view') && $context->allows('offline.customers.view')) {
+            $totalSourceCounts = $current['customer']['total_customer_source_counts'];
+            $panels['customer_count_breakdown'] = [
+                'direct' => (int) ($totalSourceCounts['direct'] ?? 0),
+                'agent' => (int) ($totalSourceCounts['agent'] ?? 0),
             ];
         }
         if ($agentFinance) {
@@ -216,7 +222,7 @@ final readonly class DashboardService
         $finance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
 
         return [
-            'customer' => $customers ? $this->customers->dashboard($from, $to) : ['period_total' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'source_distribution' => []],
+            'customer' => $customers ? $this->customers->dashboard($from, $to) : ['period_total' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'total_customer_source_counts' => [], 'source_distribution' => []],
             'order' => $orders ? $this->orders->dashboard($from, $to) : ['completed_orders' => 0, 'completed_amount' => 0, 'direct_amount' => 0, 'agent_amount' => 0, 'monthly_orders' => [], 'monthly_consumption' => [], 'repurchase_rate' => 0.0],
             'settlement' => $finance ? $this->settlements->dashboard($this->orders->completedOrderMonths($from, $to), $to) : [],
             'reminder' => $context->allows('reminders.view') ? $this->reminders->dashboard($from, $to) : ['overdue_customers' => 0, 'followup_completion_rate' => 0.0],

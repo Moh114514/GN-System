@@ -998,6 +998,18 @@ select:focus[data-flux-control] {
     color: var(--crm-red);
 }
 
+.crm-metric-breakdown {
+    position: relative;
+    z-index: 1;
+    display: block;
+    margin-top: 3px;
+    padding-right: 44px;
+    color: var(--crm-muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+}
+
 .crm-card.crm-customer-share {
     margin-bottom: 16px;
     min-height: 280px;
