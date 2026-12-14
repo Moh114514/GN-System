@@ -14,9 +14,11 @@
 - 发布准备：`develop` 的 11 个未发布提交（含文档校准提交）按流程经 PR 合入 `main`，创建 annotated
   `v0.9.0-rc.1`。本机完整门禁：`docker compose exec -T app composer ci:check` 通过
   750 项测试 / 8,061 条断言（文档检查 52 Markdown / 12 ADR、Pint 708 文件、PHPStan 585 路径
-  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。RC 工作流结果、
-  镜像 digest 与 UAT 部署验收待推送后补记；UAT 仍运行 `v0.8.1-rc.1`，本候选尚未部署，
-  Production 未操作。
+  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。annotated `v0.9.0-rc.1` 于 2026-12-14 推送（指向 `1ee4b50`；
+  [RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/49210478855)），门禁、依赖审计与 app/web 镜像构建成功；
+  manifest digest 为 app `sha256:82f9449a9cae73658c56c25544cba2ce535d492f43145154457d7028601ebdee`、
+  web `sha256:379f0b7e0a5437a90ecd3fed3ab00eb172ffb4e81949e69868cad1ec578e49f8`。UAT 仍运行 `v0.8.1-rc.1`，
+  本候选尚未部署，Production 未操作。
 - 本机开发库：已应用 `2026_12_13_000100` 迁移并恢复容器；核对发现早期 WIP 迁移遗留的
   schema/预置模板数据漂移（旧 `permission_delegations` 结构、RESTRICT 外键、旧触发器函数、
   预置模板 38/29/35 条且缺 `business_roles_system_key_reserved`）。测试库与目标环境从 migration
