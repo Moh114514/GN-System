@@ -1,5 +1,28 @@
 # GN-System 项目状态
 
+## 2026-12-14 v0.9.0-rc.1 候选准备、发布事实补记与文档校准（本机，待 CI/UAT）
+
+- 发布事实补记：`v0.8.0` 正式标签（2026-10-31，指向 `ab1cb51` = `v0.8.0-rc.3` 提交）的
+  [正式镜像晋级工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)成功；
+  `v0.8.1` 于 2026-11-03 与 `v0.8.1-rc.1` 同提交并按原 digest 晋级成功
+  （[工作流](https://github.com/Moh114514/GN-System/actions/runs/41550188872)）。README 与两份运维
+  文档此前漏记 `v0.8.0` 正式发布，本轮已补齐。`v0.8.0-rc.4` 与 `v0.8.1-rc.1` 指向同一提交
+  `93b394d`，RC4 工作流成功但未对应正式版本；标签不可变，保留待负责人确认历史语义。
+- 文档校准：修正“v0.8.0 尚未创建”“UAT 仍停在 RC3 之前”等过期描述；`ADR-0012` 改为 Accepted，
+  模块边界、架构概览及 ADR/文档索引同步为已落地状态；运维手册 §2.1、§2.3、§2.4 更新为最新
+  UAT/Production 事实。
+- 本机环境：开发库 `gn_system` 已应用 `2026_12_13_000100_update_customer_service_group_view_template.php`，
+  app/queue/scheduler/nginx 已恢复健康。核对发现开发库仍保留早期 WIP 迁移的漂移：
+  `permission_delegations` 为旧结构（`permission_keys`/`scope_keys`）、部分外键删除语义为
+  RESTRICT、`gn_check_system_business_roles` 为旧函数体、预置角色模板为 38/29/35 条（当前代码为
+  52/42/45）且缺 `business_roles_system_key_reserved` 约束。测试库与 UAT/Production 从 migration
+  全新建库，不受该漂移影响；开发库完整对齐或重建需另行确认，本次未清空任何数据。
+- 发布准备：`develop` 的 11 个未发布提交（含本页校准提交）按流程经 PR 合入 `main` 后创建
+  annotated `v0.9.0-rc.1`。本机完整门禁：`docker compose exec -T app composer ci:check` 通过
+  750 项测试 / 8,061 条断言（文档检查 52 Markdown / 12 ADR、Pint 708 文件、PHPStan 585 路径
+  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。RC 工作流结果、
+  镜像 digest 与 UAT 部署验收另行补记；本机通过不等于目标环境已验证。
+
 ## 2026-12-13 权限配置中心整合、用户确认基线调整与前端/文档收口（本机，未发布）
 
 - 导航与入口整合：侧栏将「角色与权限」纳入「配置中心」（与「员工与业务组」同级子导航），并与「配置中心」卡片、「员工与业务组」列表的 per-user `授权管理`（`?tab=users&userId=X`）及 `RolePermissions` 页内 `调整业务归属` 形成双向联动。
@@ -39,6 +62,19 @@
   `2026_11_13_000200_add_business_group_membership_roles.php` 尚未应用到开发数据库 `gn_system`；本轮自动化测试使用项目安全入口连接独立测试数据库。UAT 与 Production 未操作、未迁移、未部署，也未进行环境验收。
 - 发布前仍须在隔离环境演练用户/角色/覆盖/岗位迁移，核对直客负责人、当前及未来岗位和 BD 唯一性，备份数据库及私有文件，并按不可变 RC 流程验收队列、调度、导出下载、撤权和通知。
 - 新权限数据产生后不得直接回到旧单值 `users.role` 授权模型；迁移拒绝回滚是设计约束。恢复采用已验证备份并明确恢复点，或发布向前修复版本。设计边界见 [ADR-0012](adr/0012-scoped-rbac-and-system-execution.md)。
+
+## 2026-11-03 v0.8.1 正式发布，UAT 验收通过（2026-12-14 补记）
+
+- `v0.8.0` annotated 标签创建于 2026-10-31，指向 `ab1cb51`（= `v0.8.0-rc.3` 提交），
+  [正式镜像晋级工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)成功。
+  README 与运维手册此前未记录该正式发布；文档没有 v0.8.0 的 UAT 部署验收记录，Production 未升级。
+- `v0.8.0-rc.4`（2026-11-02）与 `v0.8.1-rc.1` 均指向 `93b394d`；RC4 工作流
+  [41454415068](https://github.com/Moh114514/GN-System/actions/runs/41454415068)成功但未对应正式版本，
+  标签按不可变规则保留，历史语义待负责人确认。
+- `v0.8.1-rc.1` 推送后由 [RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/41474699540)
+  完成门禁与 app/web 镜像构建；2026-11-03 UAT 验收通过后，`v0.8.1` 按原 digest 晋级成功
+  （[工作流](https://github.com/Moh114514/GN-System/actions/runs/41550188872)）。UAT 仍运行
+  `v0.8.1-rc.1`，Production 未升级。详见[完整运维手册](operations/operations-manual.md)。
 
 ## 2026-10-31 v0.8.0-rc.3 已构建，UAT 部署待管理员认证
 
@@ -541,6 +577,8 @@ Customer/Agent/Order/Settlement/Report/Auth 模块说明、ADR-0010，以及角�
 | 第一批前端易用性优化 | 已改善历史数据导入与基础配置导入的上传引导、中文状态、预览确认和撤销文案，并简化配置中心及月结中心的技术术语；相关 Feature 断言已同步 | 2026-08-03 |
 | Phase 5 月结工作流优化 | 已实现历史合作期间选取、真实周期边界重建、零订单生成、持久化生成状态及独立回填迁移；`unverified` 支持超级管理员审计归档或恢复批次，`not_applicable` 禁止重新生成；已生成且处于待审核/已驳回的月结支持检测源数据变化后人工刷新，刷新会重建明细、同步批次金额并记录审计；未关联批次历史月结已移入独立归档查询，需在 UAT 升级前备份并完成审计 | 2026-08-10 |
 | 开发/UAT 用户身份模拟 | 已实现请求级有效身份切换、真实用户会话保留、BD/客服业务范围复用、顶部告警、登出清理和开始/结束审计；本地自动化测试已通过，UAT/Production 尚未人工验收 | 2026-08-29 |
+| 范围权限与业务归属 V2.0（scoped RBAC） | 已实现 190 键权限目录、多业务角色与模板、个人 grant/deny、逐权限数据范围、有限委托、业务组多岗位历史及受限系统执行；已合入 `develop` 并通过本机门禁，UAT/Production 未验收 | 2026-12-13 |
+| CRM 综合优化与权限配置中心整合 | 订单/看板/导入/月报/业务组生命周期优化，权限页面与配置导航重构；已合入 `develop` 并通过本机门禁，未发布 | 2026-12-13 |
 
 ## 部分实现
 

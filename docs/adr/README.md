@@ -25,5 +25,4 @@ ADR 一旦 Accepted 不直接改写决策内容。需要改变决策时新增 AD
 
 下一个编号为 `0013`。订单登记与月结差额闭环见
 [ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)；范围权限与系统执行见
-[ADR-0012（Proposed）](0012-scoped-rbac-and-system-execution.md)。
-
+[ADR-0012（Accepted）](0012-scoped-rbac-and-system-execution.md)。

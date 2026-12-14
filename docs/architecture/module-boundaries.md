@@ -1,16 +1,18 @@
 # 模块边界
 
-> 最后核验：2026-08-30
+> 最后核验：2026-12-14
 > 决策依据：[ADR-0002](../adr/0002-module-boundaries-and-data-ownership.md)、
 > [ADR-0004](../adr/0004-application-import-contracts.md)、
 > [ADR-0005](../adr/0005-daily-application-contracts.md)、
 > [ADR-0006](../adr/0006-synchronous-order-commission-contract.md)、
  > [ADR-0007](../adr/0007-phase-five-settlement-reminder-processing.md)、
- > [ADR-0010](../adr/0010-formal-order-facts-and-bd-commission-history.md)
+ > [ADR-0010](../adr/0010-formal-order-facts-and-bd-commission-history.md)、
+ > [ADR-0012](../adr/0012-scoped-rbac-and-system-execution.md)
 
-## 按模块细分权限与系统执行边界（Proposed，2026-11-14）
+## 按模块细分权限与系统执行边界（Accepted，2026-11-14 决策，2026-12-14 核验）
 
-本节对应正在本机工作区实施的权限改造；在 ADR-0012 被接受、全模块接入和完整门禁完成前，不改变已发布环境的当前态结论。
+ADR-0012 已接受，权限模型已接入全部业务模块并通过本机完整门禁；候选为 `v0.9.0-rc.1`，
+UAT/Production 尚未部署或验收，因此不得把本机结论当作目标环境的当前态事实。
 
 - Auth 独占权限目录、业务角色模板、角色权限、用户个人 grant/deny、权限委托、`AccessContext` 及其指纹。权限目录由代码维护，后台只能配置已有并且有服务端执行入口的权限键。
 - `super_admin`、`operations_director` 等系统身份与普通业务角色分离并互斥；普通员工多角色按权限键合并，个人 deny 优先。授权来源与数据范围必须随每个权限键计算，不能以一个全局角色等级替代资源所有者规则。
@@ -22,7 +24,10 @@
 - 业务组成员父表仍由 Auth 所有，岗位历史位于 `business_group_membership_roles`；复合外键、有效期包含关系、同组单 BD 和同成员岗位不重叠由数据库约束与事务共同保证。Agent 仍独占代理商归属，其他模块只消费其 Contract。
 - 旧 `users.role` 和 `is_super_admin` 仅作迁移兼容数据，不再是普通业务授权的长期来源。新权限表产生业务数据后不提供回到单角色模型的直接迁移回滚；恢复只能使用经过验证的备份或发布向前修复版本。
 
-截至 2026-11-14，这些迁移尚未应用到本地 `gn_system` 开发库，UAT/Production 未操作；当前仍在进行模块接入和定向测试，不能据此声称全部模块已统一使用新权限边界。完成后应同步更新本文件顶部日期、对应 Accepted ADR 和发布验收记录。
+截至 2026-12-14，相关迁移已应用到隔离测试库和本地 `gn_system` 开发库；UAT/Production 尚未操作，
+不能据此声称目标环境已统一使用新权限边界。目标环境验收须在 `v0.9.0-rc.1` 部署后按
+[Auth 与权限](../modules/auth-permissions.md)和两份运维文档执行。开发库仍保留早期 WIP 迁移造成的
+schema/预置模板数据漂移，只影响本机开发环境，详见[项目状态](../project-status.md)顶部记录。
 
 ## 当前模块
 

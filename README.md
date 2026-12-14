@@ -1,5 +1,18 @@
 # GN-System CRM
 
+## 2026-12-14 v0.9.0-rc.1 UAT 候选准备（本机门禁通过，待 CI 与 UAT 部署）
+
+`v0.8.1` 之后 `develop` 上的 11 个提交（范围权限与业务归属 V2.0、CRM 综合优化、权限配置中心
+整合）已通过本机完整门禁，现按标准流程经 PR 合入 `main` 并创建 annotated RC 标签
+`v0.9.0-rc.1`。标签推送会触发 `release production images` 工作流完成门禁与 app/web 镜像构建；
+工作流结果、镜像 digest 和 UAT 部署验收以[完整运维手册](docs/operations/operations-manual.md)
+顶部记录为准。UAT 当前仍运行已验收的 `v0.8.1-rc.1`，本候选尚未部署；Production 未操作。
+
+发布历史补记：`v0.8.0` 已于 2026-10-31 按 `v0.8.0-rc.3` 原 digest 晋级成功
+（[工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)），`v0.8.1` 于
+2026-11-03 按 `v0.8.1-rc.1` 原 digest 晋级成功。下方 2026-10-31 记录中的“正式标签 `v0.8.0`
+尚未创建”仅代表当时状态，不是当前事实。
+
 ## 2026-10-31 v0.8.0-rc.3 已构建，UAT 部署待管理员认证
 
 PR #67、#69 已合入 `develop`，PR #68 已合入 `main`。不可变 annotated 标签
