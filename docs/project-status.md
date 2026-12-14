@@ -1,6 +1,24 @@
 # GN-System 项目状态
 
-## 2026-12-14 数据看板客户口径调整：来源占比改为区间新增、总客户数卡补充线上/线下小字（本机实现，待随 v0.9.0-rc.2 发布）
+## 2026-12-14 v0.9.0-rc.2 候选构建、离线镜像传输与 UAT/Production 只读核验（UAT 待部署）
+
+- 发布准备：数据看板客户口径调整（PR #78）与 rc.1 文档记录经 PR #79 合入 `main`；annotated
+  `v0.9.0-rc.2` 于 2026-12-14 推送，指向 `75304ee7a692d9af19b0c7b9b31530508a302eb6`。
+  [RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/49247024788) 门禁、依赖审计与
+  app/web 镜像构建成功，manifest digest 为 app
+  `sha256:c661301d59afb182bde87859258fcc6598e66551e914db6a88927737de100394`、
+  web `sha256:d2cf819f10da3fcdaa2499235d44e6c8ffd7f955c21be7fa97110544e62bc5fb`。
+- 离线镜像：本机导出 `D:\GN-System-Deployment\gn-system-v0.9.0-rc.2.tar`（369,644,032 bytes，
+  SHA-256 `c50905a152438dbb8681cc545c4b2ca50ffec3409836071b854433d877868561`），已传输到 UAT
+  `/tmp/gn-system-v0.9.0-rc.2.tar` 并核对一致；`docker load` 后 app/web 镜像 ID 与本机一致
+  （app `sha256:c661301d...`、web `sha256:d2cf819f...`），架构均为 `linux/amd64`。
+- 只读核验（2026-12-14）：UAT 六个服务运行 `v0.9.0-rc.1`，仓库 detached 于 `v0.9.0-rc.1`，
+  `.env.uat` 的 `RELEASE_TAG=v0.9.0-rc.1`，`releases/current` 仍为 `v0.8.1-rc.1`，三个健康接口
+  （自签名证书用 `-k` 诊断）均为 200；`v0.9.0-rc.2` 尚未部署，待管理员执行离线部署命令并完成
+  业务验收。Production 运行 `v0.8.1` 镜像，仓库 detached 于 `v0.8.1`、`RELEASE_TAG=v0.8.1`，
+  三个健康接口 200；`releases` 台账为 root `750`，本轮未核验；本轮未操作 Production。
+
+## 2026-12-14 数据看板客户口径调整：来源占比改为区间新增、总客户数卡补充线上/线下小字（已随 v0.9.0-rc.2 发布）
 
 - 客户来源占比环图与来源行统一使用所选区间内、当前权限范围内的新建客户档案数（`customers.created_at`）；
   环图中心由“截至区间结束日累计总客户数”改为“区间新增客户数”，中心与来源行合计一致，中心下钻改为与
@@ -13,8 +31,8 @@
   环境变量或跨模块写接口。同步更新 [Phase 6 报表与配置模块文档](modules/phase-six-reporting-configuration.md)。
 - 本机完整门禁通过：`docker compose exec -T app composer ci:check` 为 751 项测试 / 8,081 条断言
   （含文档检查 12 ADR、Pint 708 文件、PHPStan 0 errors 及模块边界检查），
-  `docker compose exec -T vite npm run build` 成功转换 597 个模块。改动将随 `v0.9.0-rc.2` 候选发布；
-  UAT 与 Production 尚未部署该候选，也未进行目标环境验收。
+  `docker compose exec -T vite npm run build` 成功转换 597 个模块。改动经 PR #78 合入并包含在
+  `v0.9.0-rc.2` 候选镜像中；UAT 尚未部署该候选，也未进行目标环境验收。
 
 ## 2026-12-14 v0.9.0-rc.1 候选准备、发布事实补记与文档校准（本机，待 CI/UAT）
 
