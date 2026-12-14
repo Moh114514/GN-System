@@ -23,20 +23,21 @@ final readonly class DirectTeamOverviewService
     /** @return array<string, mixed> */
     public function snapshot(string $month, ?int $requestedOwnerId = null): array
     {
+        app(AccessContextResolver::class)->current()->authorize('direct.team.view');
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 403);
+        $context->authorize('direct.team.view');
         $month = $this->normalizeMonth($month);
         $from = CarbonImmutable::createFromFormat('!Y-m-d', $month.'-01', (string) config('app.timezone'));
         $to = $from->endOfMonth();
 
-        $eligibleOwners = $context->hasOrganizationWideReadAccess()
+        $eligibleOwners = ($context->isSuperAdmin() || $context->hasScope('direct.team.view', 'organization_read'))
             ? $this->users->eligibleDirectCustomerManagers()
             : ($context->userId === null ? [] : [['id' => $context->userId, 'name' => '']]);
         $allowedOwnerIds = array_values(array_unique(array_map(
             static fn (array $user): int => (int) $user['id'],
             $eligibleOwners,
         )));
-        if ($context->isDirectCustomerManager() && $context->userId !== null) {
+        if (! $context->hasScope('direct.team.view', 'organization_read') && ! $context->isSuperAdmin() && $context->userId !== null) {
             $allowedOwnerIds = [$context->userId];
         }
         if ($requestedOwnerId !== null && ! in_array($requestedOwnerId, $allowedOwnerIds, true)) {
@@ -67,7 +68,7 @@ final readonly class DirectTeamOverviewService
                 'amount_krw' => (int) $stats['amount_krw'],
                 'customers' => (int) $stats['customers'],
             ],
-            'can_filter_owner' => $context->hasOrganizationWideReadAccess(),
+            'can_filter_owner' => ($context->isSuperAdmin() || $context->hasScope('direct.team.view', 'organization_read')),
         ];
     }
 

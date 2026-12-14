@@ -1,5 +1,105 @@
 # GN-System 完整运维手册
 
+## 2026-12-14 v0.9.0-rc.1 候选准备、发布事实补记与状态校准（本机，待 CI/UAT）
+
+- 发布事实补记：`v0.8.0` 正式标签（2026-10-31，指向 `ab1cb51` = `v0.8.0-rc.3` 提交）的
+  [正式镜像晋级工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)成功；
+  `v0.8.1` 与 `v0.8.1-rc.1` 同指 `93b394d`，2026-11-03 按原 digest 晋级成功
+  （[工作流](https://github.com/Moh114514/GN-System/actions/runs/41550188872)）。README、项目状态与
+  本文此前缺少 `v0.8.0` 正式发布记录，本轮补齐。`v0.8.0-rc.4` 与 `v0.8.1-rc.1` 指向同一提交，
+  RC4 工作流成功但未对应正式版本；标签不可变，保留待负责人核对历史语义。
+- 状态校准：§2.1 环境矩阵、§2.3 UAT 当前状态、§2.4 Production 当前状态按最新事实更新
+  （UAT = `v0.8.1-rc.1` 已验收；Production = `v0.6.2`，未升级、台账与备份待核验）；
+  `ADR-0012` 更新为 Accepted，架构概览与模块边界文档同步。
+- 发布准备：`develop` 的 11 个未发布提交（含文档校准提交）按流程经 PR 合入 `main`，创建 annotated
+  `v0.9.0-rc.1`。本机完整门禁：`docker compose exec -T app composer ci:check` 通过
+  750 项测试 / 8,061 条断言（文档检查 52 Markdown / 12 ADR、Pint 708 文件、PHPStan 585 路径
+  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。RC 工作流结果、
+  镜像 digest 与 UAT 部署验收待推送后补记；UAT 仍运行 `v0.8.1-rc.1`，本候选尚未部署，
+  Production 未操作。
+- 本机开发库：已应用 `2026_12_13_000100` 迁移并恢复容器；核对发现早期 WIP 迁移遗留的
+  schema/预置模板数据漂移（旧 `permission_delegations` 结构、RESTRICT 外键、旧触发器函数、
+  预置模板 38/29/35 条且缺 `business_roles_system_key_reserved`）。测试库与目标环境从 migration
+  全新建库不受影响；开发库完整对齐或重建需另行确认，本次未清空任何数据。详见
+  [项目状态](../project-status.md)顶部记录。
+
+## 2026-12-13 权限配置中心整合与用户确认基线迁移（本机，未发布）
+
+- 新增幂等数据库迁移 `2026_12_13_000100_update_customer_service_group_view_template.php`：将库内 `customer_service` 预置角色的 `offline.customers.view` 从 `["own"]` 升级为 `["group","own"]`，并递增该角色版本及现有持有者的 `permission_version`。迁移尚未应用到本地开发库 `gn_system`；UAT 与 Production 均未执行迁移、部署或验收。
+- 固定系统身份（`super_admin`、`operations_director`）的创建、变更和停用收紧为仅 `super_admin` 可执行，UAT/Production 发布前需由超级管理员核对运营总监账号状态；`/_test/impersonation` 路由在 `production` 环境（及未开启模拟开关的非测试环境）下完全不注册，模拟态下禁止调用 `PermissionManagementGateway` 写入口。
+- 本机完整门禁通过：`docker-compose exec -T app composer ci:check` 通过 750 项测试 / 8,061 条断言（含文档检查 52 Markdown / 12 ADRs、Pint 708 文件、PHPStan 585 路径 0 errors 及模块边界检查），`docker-compose exec -T vite npm run build` 构建成功（597 个模块）；不得把本机门禁通过当作 UAT 或 Production 已验收。
+
+## 2026-12-12 权限与归属检查、授权编辑保护（本机，未发布）
+
+- 本机开发库查到 2026-11-13 两项和 2026-12-10 软撤销迁移，已无待执行迁移；此前“未应用”是历史状态。本次无新迁移、服务、环境变量或调度。未连接、部署或验收 UAT/Production。
+- [授权编辑保护](../modules/auth-permissions.md)依赖现有的 `business_roles.version` 和 `users.permission_version`，应用与页面须同版更新。发布后要求管理员刷新旧页面。UAT 用两个会话编辑同一角色或同一员工覆盖：先保存一份，另一份须提示冲突；确认首份数据、版本和审计未被后一次修改，再重载提交。用仅委托本人范围的管理员尝试解除更大范围的禁止、改为个人允许及恢复受限依赖，均应拒绝；另验合法恢复。增加跨角色和共享模板用例：当第二位持有人会意外获得未委托的编辑能力，或扩大读取会开放未委托的敏感资料时，整笔操作均须拒绝。在 UAT 预览同一共享模板，核对范围增减、个人禁止或多角色重复授权的计数、敏感依赖提示和无员工查看权限时的统计隐藏。另一会话等人数换人或调整个人覆盖后，旧预览提交须被拒绝，重新预览后才能保存。独立预览用只读快照，提交时锁定持有人。须用代表性规模的 UAT 数据观察两次事务耗时和提交时的锁等待。生产只做获批的只读核查，不用真实账号做扩权演练。
+- UAT 区分无委托记录（拒绝创建空模板）与明确的空委托（可创建空模板）。搜索或切回角色页后，失效模板须解释只读原因；版本冲突须可重新加载。共用模板含跨组持有人时核对全部有效组和显式目标。
+- UAT 另验模块全选和取消：只委托 `group` 时不得默认 `own`；旧模板含超出委托的范围时，全选和取消均须保持原项。撤销委托后重试预览和提交应拒绝越权草稿。超管批量选择也须排除敏感、高风险及系统专属项。
+- 回退不会撤销已保存的授权。若有异常，先暂停授权写入，核对权限审计与实际生效范围，优先向前修复；必须回退时按发布手册选择兼容当前结构的已验收镜像，旧版若缺少上述保护，不得在未排除风险前重开授权写入。
+- 后续按发布流程核对目标标签、镜像、环境隔离、数据库备份、迁移状态及业务时钟。`php artisan app:permission-baseline --summary` 只盘点代码；确认权限表已就绪后可加 `--stored`。确认撤销字段已就绪后，低峰执行 `php artisan app:business-group-diagnostics`；先在隔离副本评估排序开销。命令仅在包含本次实现的版本可用。
+- 对照[核验基线](../modules/auth-assignment-baseline.md)检查退出码和 JSON。未来配置、合法模板差异单独复核，不自动覆盖；非零退出须区分异常和检查失败。按身份与业务对象抽验权限，核对交接边界、撤销、历史快照及金额。诊断本身无数据需回退，停用命令即可；既有不可逆迁移按已验证备份恢复或向前修复，禁止直接降回单角色。
+
+## 2026-12-10 客户管理系统综合优化改造：本机实现与门禁完成，尚未发布
+
+分支 `feature/crm-optimization-plan` 已完成客户管理系统综合优化改造并通过本机完整门禁。以下状态与升级约束优先于历史记录：
+
+- 本机执行 `docker-compose exec -T app composer ci:check` 通过 689 项测试 / 5,923 条断言（含文档检查、Pint 695 文件、PHPStan 0 errors、模块边界检查），`docker-compose exec -T vite npm run build` 构建成功。不得把本机结果当作 UAT 或 Production 已验收。
+- 新增 PostgreSQL 迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php`（软撤销字段、索引、重建 4 条排他约束及触发器），尚未应用到开发库 `gn_system`（仅在独立测试库 `gn_system_test` 验证）；UAT 与 Production 未操作、未迁移、未部署。
+- 上线前需先完成数据库和私有文件备份，按标准不可变 RC 流程执行迁移；上线后建议执行只读命令 `php artisan app:business-anomalies` 核查存量缺少推广费快照的已完成代理商订单（命令只读，不自动修复历史数据）。
+- 历史数据导入升级口径：客户跟进与月明细模板中生成已完成代理商订单的行必须提供独立「实际消费日期」和原始推广费比例/金额，旧预检结果需重新上传解析；看板缓存键已升至 `v11`，升级后旧 Redis 缓存自然过期无需手工清库。
+- 产生已撤销归属记录后，迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php` 的 `down()` 会明确拒绝回滚；若需恢复，必须使用部署前已验证备份并匹配应用版本，或发布向前修复版本。
+
+## 2026-11-19 按模块权限改造：本机实现完成，尚未发布
+
+当前工作区已实现 scoped RBAC、个人权限覆盖、权限委托和业务组多岗位，并通过本机完整门禁。以下状态优先于历史发布记录：
+
+- 本机执行 `docker compose exec app composer ci:check` 通过：660 项测试 / 5,715 条断言，文档检查 51 Markdown / 12 ADR，Pint 687 个文件、PHPStan 573 个路径和模块边界检查均通过。`docker compose exec vite npm run build` 成功转换 597 个模块。不得把本机结果当作目标环境验收。
+- 新权限迁移尚未应用到本地 `gn_system` 开发库；测试仅使用独立测试数据库。UAT/Production 未操作、未迁移、未部署。
+- 新增迁移包含权限/角色/覆盖/委托和业务组岗位约束。正式执行前，先确认目标环境、数据库名称和当前发布标签，备份数据库与私有文件，核对用户、角色、个人覆盖、当前/未来岗位、BD 唯一性和直客负责人，再按标准不可变 RC 发布流程执行。测试只使用独立测试数据库。
+- 迁移过程中应按发布手册安排维护窗口，停止新的员工写入并排空或取消旧员工队列任务和调度；迁移后重启并核对应用、队列、调度、权限版本、导出/下载及通知。入队导入和人工月结保存发起人、操作类型、权限快照和 `task_token`；导出由独立的 export ID 标识，并保存已有权限快照和资源清单。执行、重试、下载时重新恢复发起人当前授权，缺少指纹或权限版本已失效的旧任务必须拒绝并重新发起，不能默认成功。不得使用 `migrate:fresh`、`docker compose down -v` 或直接 SQL 清空/修复数据。
+- `users.permission_version` 只能单调递增；撤权、停用、角色/覆盖/范围变化必须使旧任务 token 失效，不能因旧快照恢复授权。已在事务中完成的业务事实不因随后撤权自动回滚；尚未执行的任务应标记授权失效并保留审计。
+- 新权限表已有业务数据后，不能把旧应用切回单值 `users.role`。迁移 `down()` 的拒绝是保护措施；发生问题时使用经过验证的数据库/私有文件备份和明确恢复点，或发布向前修复版本，不依赖未经演练的回滚。恢复必须同时匹配应用版本、数据库、私有文件和队列处理状态，不能只切回旧镜像。
+- Web 请求不能通过 `actorId=null`、登录 HTTP 参数或无登录上下文取得系统权限。自动月结只能由受限的 `SystemOperation`/调度入口执行；提醒、预约同步等其他自动副作用也使用显式受限入口。人工发起的队列任务只能以发起人身份重新检查当前状态、权限、范围和指纹。
+
+本节只描述当前实施边界；实际 UAT/Production 操作仍须遵循本手册后续已有的 RC、备份、晋级和恢复章节，并在验收记录中明确哪些项目尚未验证。
+
+## 2026-11-03 v0.8.1 已正式发布，UAT RC1 验收完成，Production 未部署
+
+annotated 标签 `v0.8.1-rc.1` 指向 `93b394d4b231f6ba80f444598abaa6d79bc9de47`；
+[RC 发布工作流](https://github.com/Moh114514/GN-System/actions/runs/41474699540)门禁及 app/web 镜像构建成功。
+app/web manifest digest 分别为
+`sha256:1962dfaed3d74afd4ef828443af7d87da05d989fa4f856e201d3911da119bc2d`、
+`sha256:4a0f0431b46d26dc8f9cf501b8009889afb30e70888d0c9f6d8801bc82f02be4`。
+用户于 2026-11-03 指示创建正式版，确认 RC1 UAT 验收完成。annotated 标签 `v0.8.1` 与 RC1 指向同一提交；
+[正式镜像晋级工作流](https://github.com/Moh114514/GN-System/actions/runs/41550188872)成功，并核对正式 app/web
+manifest digest 与 RC1 完全一致，没有重新构建镜像。
+
+已按[局域网离线镜像部署](offline-deployment.md)下载、校验并导入 `linux/amd64` 镜像。
+本机忽略目录中的包 `docker-images/gn-system-v0.8.1-rc.1.tar` 为 369,918,464 bytes，
+SHA-256 `9ec9595f3c7c855347de0001cb5cdc980eb28ec4826add05c249d948297bdad7`；服务器
+`/tmp/gn-system-v0.8.1-rc.1.tar` 副本大小和 SHA-256 一致。导入后的 app/web 镜像 ID
+与上述 digest 一致，架构均为 `linux/amd64`。
+
+部署前备份 `/srv/gn-system/data/backups/GN-System UAT/2026-11-03-00-12-47.zip`
+大小为 71,238,483 bytes，含 255 个文件/目录，备份完整性校验通过。UAT 仓库干净且
+detached 于 `v0.8.1-rc.1`；`.env.uat` 权限为 `0600`，`COMPOSE_PROJECT_NAME=gn-system-uat`、
+`DB_DATABASE=gn_system_uat`、`APP_URL=https://gncrm-uat.local:8443`，当前 `RELEASE_TAG`
+为 `v0.8.1-rc.1`。迁移命令返回 `Nothing to migrate`，迁移状态均为 `Ran`。
+
+app、web、PostgreSQL、Redis 健康，queue 和 scheduler 正在运行；app/queue/scheduler 使用 RC1 app 镜像，
+web 使用 RC1 web 镜像。严格 TLS 下 `/up`、`/health`、`/health/operations` 均返回 HTTP 200，
+queue/scheduler 运维状态为 `ok`；HTTP 入口返回 301 并跳转至 `https://gncrm-uat.local:8443/`。
+
+部署前只读检查发现 `.env.uat` 和运行中的 app/web/queue/scheduler 都是 `v0.8.0-rc.4`，
+而 `current`/`history.tsv` 仍记录 RC3；本次将候选升级至 RC1，未改写旧发布台账。
+
+UAT 仍运行已验收的 RC1 镜像；`.env.uat` 的 `RELEASE_TAG` 为 `v0.8.1-rc.1`，运行镜像与正式版内容相同。
+验收后已按离线指南把 `/srv/gn-system/releases/current` 更新为 `v0.8.1-rc.1`，并在
+`history.tsv` 追加从 `v0.8.0-rc.3` 升级的记录；核对 SHA-256 后删除服务器临时传输包
+`/tmp/gn-system-v0.8.1-rc.1.tar`。部署前备份继续保留。Production 未修改或部署，仍须在独立生产发布流程中
+完成备份、台账、证书、环境和维护窗口核验。以下 RC3/RC2 记录为历史状态，不代表当前 UAT 版本。
+
+
 ## 2026-10-31 v0.8.0-rc.3 已构建，UAT 部署待管理员认证
 
 PR #67、#69 已合入 `develop`，PR #68 已合入 `main`。annotated `v0.8.0-rc.3` 指向
@@ -476,8 +576,8 @@ UAT 当前报告的容器为 `gn-system-uat-web`、`gn-system-uat-app`、
 |---|---|---|---|---|
 | 本地开发 | 编码、调试、自动化测试 | `feature/*` 源码与开发 Compose | 本地模拟或脱敏数据 | 可用 |
 | GitHub CI | PR、`develop`、`main` 和标签门禁 | GitHub checkout | 独立 `gn_system_test` | 可用 |
-| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 待目标服务器核验 |
-| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 待目标服务器核验 |
+| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 运行 `v0.8.1-rc.1` 且已验收；`v0.9.0-rc.1` 候选待部署 |
+| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 运行 `v0.6.2`（2026-10-30 预检）；未升级，台账与备份待核验 |
 | GHCR | 保存 app/web 不可变镜像 | 标签发布工作流 | 不保存业务数据 | 可用 |
 
 GitHub CI 和 GHCR 是发布基础设施，不是可登录的业务环境。
@@ -636,7 +736,7 @@ Dashboard 现在显示业务时钟当前自然月的机构销售横向对比条�
 | 证书 | `/srv/gn-system/tls/uat-fullchain.pem` |
 | 私钥 | `/srv/gn-system/tls/uat-privkey.pem` |
 | 备份 | `/srv/gn-system/data/backups` |
-| 当前服务状态 | 2026-10-30 六个服务运行，应用镜像为 `v0.8.0-rc.1`，严格 TLS 健康检查通过；业务验收待完成，发布标记暂保留 `v0.6.0-rc.1` |
+| 当前服务状态 | 2026-11-03 六个服务运行，app/web 为 `v0.8.1-rc.1`（与正式版内容相同），严格 TLS 健康检查通过，UAT 业务验收已通过；发布台账 `current`/`history.tsv` 为 `v0.8.1-rc.1` |
 
 Windows 客户端的 hosts 记录为：
 
@@ -659,7 +759,7 @@ Windows 客户端的 hosts 记录为：
 | HTTP/HTTPS 端口 | `80` / `443` |
 | 监听地址 | `192.168.0.141` |
 | 备份 | `/srv/gn-system/production/data/backups` |
-| 当前状态 | 待核验；历史记录为目录已初始化、尚未部署 |
+| 当前状态 | 2026-10-30 只读预检时运行 `v0.6.2` 且健康；尚未升级到 `v0.8.1`；`current`/`history.tsv` 缺失、备份完整性待核验；首次/后续部署按 §9 前置条件执行 |
 
 Production 规范地址使用 IP `192.168.0.141`，因此 TLS 证书必须包含
 `IP:192.168.0.141` SAN。若客户端还要使用 `gncrm.local` 别名，证书还须包含

@@ -5,10 +5,14 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Domain\UserRole;
+use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
+use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Order\Application\Contracts\BdCommissionOrderReader;
+use App\Modules\Order\Application\Services\DatabaseBdCommissionOrderReader;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Settlement\Application\Data\BdCommissionOrderData;
 use App\Modules\Settlement\Application\Services\BdQuarterlyCommissionDocumentGenerator;
@@ -42,6 +46,10 @@ final class BdQuarterlyCommissionTest extends TestCase
 
     private Customer $customer;
 
+    private BusinessGroup $firstGroup;
+
+    private BusinessGroup $secondGroup;
+
     private Institution $institution;
 
     protected function setUp(): void
@@ -49,8 +57,22 @@ final class BdQuarterlyCommissionTest extends TestCase
         parent::setUp();
         CarbonImmutable::setTestNow('2026-08-24 10:00:00');
         $this->admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($this->admin);
         $this->firstBd = User::factory()->create(['role' => UserRole::BdManager]);
         $this->secondBd = User::factory()->create(['role' => UserRole::BdManager]);
+        $this->firstGroup = BusinessGroup::query()->create(['code' => 'BD-Q-A', 'name' => 'BD季度组 A', 'is_active' => true, 'created_by' => $this->admin->id]);
+        $this->secondGroup = BusinessGroup::query()->create(['code' => 'BD-Q-B', 'name' => 'BD季度组 B', 'is_active' => true, 'created_by' => $this->admin->id]);
+        foreach ([[$this->firstBd, $this->firstGroup], [$this->secondBd, $this->secondGroup]] as [$bd, $group]) {
+            BusinessGroupMembership::query()->create([
+                'business_group_id' => $group->id,
+                'user_id' => $bd->id,
+                'member_role' => 'bd_manager',
+                'effective_from' => '2026-01-01',
+                'effective_until' => null,
+                'assigned_by' => $this->admin->id,
+                'reason' => 'BD commission scope test',
+            ]);
+        }
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $type = AgentTypeCode::query()->firstOrFail();
         $this->agent = Agent::query()->create([
@@ -170,8 +192,8 @@ final class BdQuarterlyCommissionTest extends TestCase
     public function test_bd_can_only_view_own_items_and_cannot_modify(): void
     {
         $this->reader->orders = [
-            $this->order(5001, 10000, '2026-07-15', $this->firstBd->id),
-            $this->order(5002, 20000, '2026-07-16', $this->secondBd->id),
+            $this->order(5001, 10000, '2026-07-15', $this->firstBd->id, (int) $this->firstGroup->id),
+            $this->order(5002, 20000, '2026-07-16', $this->secondBd->id, (int) $this->secondGroup->id),
         ];
         $period = $this->service()->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
 
@@ -189,6 +211,20 @@ final class BdQuarterlyCommissionTest extends TestCase
         } catch (HttpException $exception) {
             $this->assertSame(403, $exception->getStatusCode());
         }
+    }
+
+    public function test_database_bd_order_reader_filters_orders_by_current_group_snapshot(): void
+    {
+        $this->order(5101, 10000, '2026-07-15', $this->firstBd->id, (int) $this->firstGroup->id);
+        $this->order(5102, 20000, '2026-07-16', $this->secondBd->id, (int) $this->secondGroup->id);
+        $this->actingAs($this->firstBd);
+        $this->app->instance(BdCommissionOrderReader::class, new DatabaseBdCommissionOrderReader(app(AccessContextResolver::class)));
+
+        $preview = $this->service()->preview(CarbonImmutable::parse('2026-07-01'));
+
+        $this->assertSame(1, $preview['item_count']);
+        $this->assertSame(10000, $preview['basis_krw']);
+        $this->assertSame(1000, $preview['total_commission_krw']);
     }
 
     public function test_correction_difference_is_put_into_the_next_quarter(): void
@@ -254,8 +290,8 @@ final class BdQuarterlyCommissionTest extends TestCase
     public function test_bd_can_download_own_formal_documents_but_not_another_bd_document(): void
     {
         $this->reader->orders = [
-            $this->order(7001, 10000, '2026-07-15', $this->firstBd->id),
-            $this->order(7002, 20000, '2026-07-16', $this->secondBd->id),
+            $this->order(7001, 10000, '2026-07-15', $this->firstBd->id, (int) $this->firstGroup->id),
+            $this->order(7002, 20000, '2026-07-16', $this->secondBd->id, (int) $this->secondGroup->id),
         ];
         $period = $this->service()->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
         $route = fn (User $viewer, int $bdUserId, string $format) => $this->actingAs($viewer)
@@ -355,9 +391,9 @@ final class BdQuarterlyCommissionTest extends TestCase
         return app(BdQuarterlyCommissionService::class);
     }
 
-    private function order(int $id, int $amount, string $date, int $bdUserId, int $groupId = 1): BdCommissionOrderData
+    private function order(int $id, int $amount, string $date, int $bdUserId, ?int $groupId = null): BdCommissionOrderData
     {
-        Order::query()->firstOrCreate(['id' => $id], [
+        $order = Order::query()->firstOrCreate(['id' => $id], [
             'customer_id' => $this->customer->id,
             'institution_id' => $this->institution->id,
             'agent_id' => $this->agent->id,
@@ -372,21 +408,23 @@ final class BdQuarterlyCommissionTest extends TestCase
             'owner_id' => $this->admin->id,
             'business_attribution_snapshot' => [],
         ]);
+        $snapshot = [
+            'agent' => ['id' => $this->agent->id, 'code' => $this->agent->code, 'name' => '测试代理商'],
+            'business_group' => [
+                'business_group_id' => $groupId ?? ($bdUserId === $this->firstBd->id ? $this->firstGroup->id : $this->secondGroup->id),
+                'business_group_name' => '测试业务组',
+                'agent_id' => $this->agent->id,
+                'bd_manager' => ['user_id' => $bdUserId, 'user_name' => '测试BD'],
+            ],
+            'occurred_on' => $date,
+        ];
+        $order->forceFill(['business_attribution_snapshot' => $snapshot])->save();
 
         return new BdCommissionOrderData(
             orderId: $id,
             amountKrw: $amount,
             occurredOn: CarbonImmutable::parse($date),
-            attributionSnapshot: [
-                'agent' => ['id' => $this->agent->id, 'code' => $this->agent->code, 'name' => '测试代理商'],
-                'business_group' => [
-                    'business_group_id' => $groupId,
-                    'business_group_name' => '测试业务组',
-                    'agent_id' => $this->agent->id,
-                    'bd_manager' => ['user_id' => $bdUserId, 'user_name' => '测试BD'],
-                ],
-                'occurred_on' => $date,
-            ],
+            attributionSnapshot: $snapshot,
         );
     }
 }

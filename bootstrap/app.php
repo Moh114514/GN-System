@@ -7,6 +7,7 @@ use App\Modules\Auth\Http\Middleware\ApplyUserImpersonation;
 use App\Modules\Auth\Http\Middleware\EnsureAgentReadAccess;
 use App\Modules\Auth\Http\Middleware\EnsureConfigurationAccess;
 use App\Modules\Auth\Http\Middleware\EnsureInstitutionSalesReadAccess;
+use App\Modules\Auth\Http\Middleware\EnsurePermission;
 use App\Modules\Auth\Http\Middleware\EnsureSettlementReadAccess;
 use App\Modules\Auth\Http\Middleware\EnsureSuperAdmin;
 use App\Modules\Auth\Http\Middleware\EnsureUserIsActive;
@@ -38,6 +39,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->appendToGroup('web', EnsureUserIsActive::class);
         $middleware->appendToGroup('web', ApplyUserImpersonation::class);
         $middleware->alias([
+            'permission' => EnsurePermission::class,
             'super-admin' => EnsureSuperAdmin::class,
             'configuration.access' => EnsureConfigurationAccess::class,
             'agent.read' => EnsureAgentReadAccess::class,

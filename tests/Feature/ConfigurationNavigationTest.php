@@ -25,6 +25,7 @@ class ConfigurationNavigationTest extends TestCase
             ->assertOk()
             ->assertSee('data-test="configuration-nav-group"', false)
             ->assertSee('data-test="configuration-subnav-employees"', false)
+            ->assertSee('data-test="configuration-subnav-roles"', false)
             ->assertSee('data-test="configuration-subnav-institutions"', false)
             ->assertSee('data-test="configuration-subnav-commissions"', false)
             ->assertSee('data-test="configuration-subnav-basics"', false)
@@ -43,8 +44,9 @@ class ConfigurationNavigationTest extends TestCase
             ->assertSee('href="'.route('agent-configuration.index').'"', false)
             ->assertSee('href="'.route('reminder-configuration.index').'"', false)
             ->assertSee('href="'.route('configuration.users-and-notifications').'"', false)
+            ->assertSee('href="'.route('configuration.roles').'"', false)
             ->assertSee('href="'.route('bd-commissions.index').'"', false)
-            ->assertSee('href="'.route('configuration.index').'#configuration-employees"', false)
+            ->assertSee('data-test="configuration-card-roles"', false)
             ->assertSee('href="'.route('configuration.index').'#configuration-institutions"', false)
             ->assertSee('href="'.route('configuration.index').'#configuration-commissions"', false)
             ->assertSee('href="'.route('configuration.index').'#configuration-basics"', false)
@@ -65,8 +67,17 @@ class ConfigurationNavigationTest extends TestCase
             ->assertSee('href="'.route('agent-configuration.index').'"', false)
             ->assertSee('class="crm-nav-group-head is-active"', false);
 
+        $this->assertMatchesRegularExpression(
+            '/<a\s+[^>]*data-test="configuration-subnav-employees"[^>]*wire:navigate[^>]*>/s',
+            $response->getContent(),
+        );
+        $this->assertMatchesRegularExpression(
+            '/<a\s+[^>]*data-test="configuration-subnav-roles"[^>]*wire:navigate[^>]*>/s',
+            $response->getContent(),
+        );
+
         $this->assertDoesNotMatchRegularExpression(
-            '/<a\s+[^>]*data-test="configuration-subnav-(?:employees|institutions|commissions|basics)"[^>]*wire:navigate[^>]*>/s',
+            '/<a\s+[^>]*data-test="configuration-subnav-(?:institutions|commissions|basics)"[^>]*wire:navigate[^>]*>/s',
             $response->getContent(),
         );
 
@@ -157,7 +168,6 @@ class ConfigurationNavigationTest extends TestCase
             'offline-channel-customers',
             'offline-channel-orders',
             'institution-monthly-sales',
-            'institution-returns',
             'auxiliary-nav-group',
             'auxiliary-reminders',
             'auxiliary-reports',
@@ -211,6 +221,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringNotContainsString('data-test="offline-channel-bd-commissions"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="offline-channel-team-overview"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="institution-nav-group"', $customerServiceNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $customerServiceNavigation);
+        $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $customerServiceNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $customerServiceNavigation);
 
         $bd = User::factory()->create(['role' => UserRole::BdManager]);
@@ -222,6 +234,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringContainsString('data-test="offline-channel-agents"', $bdNavigation);
         $this->assertStringContainsString('data-test="offline-channel-bd-commissions"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="institution-nav-group"', $bdNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $bdNavigation);
+        $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="online-direct-nav-group"', $bdNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $bdNavigation);
 
@@ -235,6 +249,8 @@ class ConfigurationNavigationTest extends TestCase
         $this->assertStringContainsString('data-test="auxiliary-reminders"', $directNavigation);
         $this->assertStringContainsString('data-test="auxiliary-reports"', $directNavigation);
         $this->assertStringNotContainsString('data-test="institution-nav-group"', $directNavigation);
+        $this->assertStringNotContainsString('data-test="institution-returns"', $directNavigation);
+        $this->assertStringNotContainsString('data-test="institution-monthly-sales"', $directNavigation);
         $this->assertStringNotContainsString('data-test="offline-channel-nav-group"', $directNavigation);
         $this->assertStringNotContainsString('data-test="configuration-nav-group"', $directNavigation);
     }
@@ -257,7 +273,6 @@ class ConfigurationNavigationTest extends TestCase
             'offline-channel-agents',
             'offline-channel-customers',
             'institution-monthly-sales',
-            'institution-returns',
             'configuration-subnav-employees',
             'configuration-subnav-institutions',
             'configuration-subnav-commissions',
@@ -265,6 +280,7 @@ class ConfigurationNavigationTest extends TestCase
         ] as $testId) {
             $this->assertStringContainsString('data-test="'.$testId.'"', $navigation);
         }
+        $this->assertStringNotContainsString('configuration-subnav-roles', $navigation);
         $this->assertStringNotContainsString('configuration-subnav-data-maintenance', $navigation);
         $this->assertStringNotContainsString('configuration-subnav-time-travel', $navigation);
 
@@ -363,7 +379,8 @@ class ConfigurationNavigationTest extends TestCase
             route('customers.index'),
             route('team-overview.index'),
             route('reports.institution-sales'),
-            route('configuration.index').'#configuration-employees',
+            route('configuration.users-and-notifications'),
+            route('configuration.roles'),
         ] as $url) {
             $this->assertStringContainsString('href="'.$url.'"', $content);
         }

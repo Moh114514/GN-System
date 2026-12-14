@@ -100,6 +100,7 @@ class CustomerLifecycleTest extends TestCase
             'assigned_by' => $this->user->id,
             'reason' => 'lifecycle test scope',
         ]);
+        $this->actingAs($actor);
         $code = $manager->previewCode($this->agent->id);
         $customerId = $manager->create(
             profile: $this->profile(),
@@ -142,6 +143,7 @@ class CustomerLifecycleTest extends TestCase
 
     public function test_customer_number_preview_self_heals_from_existing_customer_codes(): void
     {
+        $this->actingAs($this->user);
         Customer::query()->create([
             'code' => 'TEST-JG-0007',
             'name' => '历史导入客户',
@@ -194,6 +196,7 @@ class CustomerLifecycleTest extends TestCase
 
     public function test_stale_generated_code_requires_new_confirmation(): void
     {
+        $this->actingAs($this->user);
         $manager = app(CustomerProfileManager::class);
         $staleCode = $manager->previewCode($this->agent->id);
         $manager->create(
@@ -226,6 +229,8 @@ class CustomerLifecycleTest extends TestCase
     {
         $manager = app(CustomerProfileManager::class);
         $customerId = $this->createCustomer();
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
 
         $this->assertSame(
             [$customerId],
@@ -339,6 +344,7 @@ class CustomerLifecycleTest extends TestCase
     public function test_status_flow_marks_current_completed_and_available_nodes_without_edit_controls(): void
     {
         $customerId = $this->createCustomer();
+        $this->actingAs($this->user);
         $directory = app(CustomerDirectory::class);
         $flow = $directory->statusFlow($customerId);
 
@@ -478,6 +484,8 @@ class CustomerLifecycleTest extends TestCase
     public function test_customer_list_masks_sensitive_values_and_supports_exact_contact_search(): void
     {
         $customerId = $this->createCustomer();
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $directory = app(CustomerDirectory::class);
         $page = $directory->paginate(['search' => '13800005678'], 20);
 
@@ -542,6 +550,7 @@ class CustomerLifecycleTest extends TestCase
     public function test_korean_locale_localizes_default_statuses_and_timeline_without_translating_custom_status_names(): void
     {
         $customerId = $this->createCustomer();
+        $this->actingAs($this->user);
         app()->setLocale('ko_KR');
         $directory = app(CustomerDirectory::class);
 
@@ -603,6 +612,7 @@ class CustomerLifecycleTest extends TestCase
         $inside = $this->createCustomer('范围内客户');
         Customer::query()->findOrFail($inside)->update(['created_at' => CarbonImmutable::parse('2026-08-01 00:00:00', 'Asia/Shanghai')]);
 
+        $this->actingAs($this->user);
         $page = app(CustomerDirectory::class)->paginate([
             'created_from' => '2026-08-01',
             'created_to' => '2026-08-01',
@@ -657,6 +667,7 @@ class CustomerLifecycleTest extends TestCase
     public function test_followup_is_written_by_owner_module_and_appears_on_timeline(): void
     {
         $customerId = $this->createCustomer();
+        $this->actingAs($this->user);
         app(CustomerFollowupManager::class)->record(
             customerId: $customerId,
             type: '术后回访',
@@ -678,6 +689,7 @@ class CustomerLifecycleTest extends TestCase
 
     public function test_audit_failure_rolls_back_customer_and_appointment(): void
     {
+        $this->actingAs($this->user);
         $audit = Mockery::mock(AuditRecorder::class);
         $audit->shouldReceive('record')->once()->andThrow(new RuntimeException('audit unavailable'));
         $this->app->instance(AuditRecorder::class, $audit);
@@ -820,6 +832,7 @@ class CustomerLifecycleTest extends TestCase
     public function test_customer_creation_rejects_an_ineligible_owner_before_writing_anything(): void
     {
         $actor = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($actor);
         $inactive = User::factory()->create(['is_active' => false]);
         $manager = app(CustomerProfileManager::class);
 
@@ -845,21 +858,68 @@ class CustomerLifecycleTest extends TestCase
         $this->assertDatabaseCount('activity_log', 0);
     }
 
+    public function test_changing_status_to_arrived_supports_historical_arrived_at_and_rejects_future_time(): void
+    {
+        $customerId = $this->createCustomer('历史到院客户');
+        $arrived = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+        $this->actingAs($this->user);
+
+        try {
+            app(CustomerStatusManager::class)->change(
+                customerId: $customerId,
+                targetStatusId: $arrived->id,
+                reason: '未来时间测试',
+                actor: $this->user,
+                ipAddress: null,
+                arrivedAt: CarbonImmutable::now()->addDay(),
+            );
+            $this->fail('Expected future arrived_at validation error.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('statusArrivedAt', $exception->errors());
+        }
+
+        $historicalArrival = CarbonImmutable::now()->subDays(3)->setTime(14, 30);
+        app(CustomerStatusManager::class)->change(
+            customerId: $customerId,
+            targetStatusId: $arrived->id,
+            reason: '补录历史到院时间',
+            actor: $this->user,
+            ipAddress: null,
+            arrivedAt: $historicalArrival,
+        );
+
+        $customer = Customer::query()->findOrFail($customerId);
+        $this->assertSame($historicalArrival->format('Y-m-d H:i'), $customer->arrived_at?->format('Y-m-d H:i'));
+        $this->assertDatabaseHas('appointments', [
+            'customer_id' => $customerId,
+            'status' => 'arrived',
+            'arrived_at' => $historicalArrival->format('Y-m-d H:i:s'),
+        ]);
+    }
+
     private function createCustomer(string $name = '测试客户'): int
     {
+        $previousActor = auth()->user();
+        $this->actingAs($this->user);
         $manager = app(CustomerProfileManager::class);
 
-        return $manager->create(
-            $this->profile($name),
-            $this->institution->id,
-            CarbonImmutable::parse('2026-08-01'),
-            null,
-            $this->user->id,
-            $this->user->id,
-            $manager->previewCode($this->agent->id),
-            true,
-            null,
-        );
+        try {
+            return $manager->create(
+                $this->profile($name),
+                $this->institution->id,
+                CarbonImmutable::parse('2026-08-01'),
+                null,
+                $this->user->id,
+                $this->user->id,
+                $manager->previewCode($this->agent->id),
+                true,
+                null,
+            );
+        } finally {
+            $previousActor === null
+                ? $this->app['auth']->logout()
+                : $this->actingAs($previousActor);
+        }
     }
 
     private function profile(string $name = '测试客户'): CustomerProfileData

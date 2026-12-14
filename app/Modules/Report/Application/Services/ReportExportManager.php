@@ -83,7 +83,7 @@ final readonly class ReportExportManager
     public function retry(User $user, string $id): void
     {
         $export = ReportExport::query()->where('created_by', $user->id)->findOrFail($id);
-        $this->assertCurrentAccess($export);
+        $this->assertCurrentAccess($export, 'retry');
         abort_unless($export->status === 'failed' && $export->expires_at->isFuture(), 422);
         $export->update([
             'status' => 'queued',
@@ -100,7 +100,7 @@ final readonly class ReportExportManager
     public function startInstitutionMonthlySales(User $user, string $month, ?int $institutionId = null, string $format = 'xlsx'): ReportExport
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess(), 403);
+        $context->authorize('institutions.sales.export');
         $this->assertCanExport();
         if (! in_array($format, ['xlsx', 'pdf'], true)) {
             throw new DomainException(__('institution_sales.errors.export_format'));
@@ -134,7 +134,7 @@ final readonly class ReportExportManager
                 '_locale' => (SupportedLocale::fromCandidate(app()->getLocale()) ?? SupportedLocale::default())->value,
                 '_access' => $context->toSnapshot(),
             ],
-            'data_snapshot' => $summary->toArray(),
+            'data_snapshot' => [...$summary->toArray(), '_authorization_manifest' => ['orders' => array_map(static fn (InstitutionMonthlySalesOrderData $order): int => $order->id, $detailOrders), 'customers' => array_map(static fn (InstitutionMonthlySalesOrderData $order): int => $order->customerId, $detailOrders)]],
             'expires_at' => now()->addHours(24),
         ]);
 
@@ -185,26 +185,37 @@ final readonly class ReportExportManager
         return app(ReportExportFailurePresenter::class)->present($export);
     }
 
-    public function assertCurrentAccess(ReportExport $export): void
+    public function assertCurrentAccess(ReportExport $export, string $operation = 'download'): void
     {
-        $snapshot = $export->criteria_snapshot;
-        $snapshot = $snapshot['_access'] ?? null;
-        if (! is_array($snapshot)) {
-            $snapshot = is_array($export->data_snapshot) ? $export->data_snapshot : [];
+        $current = $this->access->current();
+        $current->authorize('reports.export.'.$operation);
+        abort_unless($current->userId === (int) $export->created_by, 403);
+        $snapshot = $export->criteria_snapshot['_access'] ?? null;
+        abort_unless(is_array($snapshot), 403);
+        $this->access->fromSnapshot($snapshot);
+        if ($export->kind === 'institution_sales') {
+            $current->authorize('institutions.sales.export');
+        } elseif ($export->kind === 'dashboard') {
+            $current->authorize('dashboard.export');
+        } else {
+            $current->authorize('reports.query');
         }
-        $fingerprint = $snapshot['fingerprint'] ?? $snapshot['_permission_fingerprint'] ?? null;
-        abort_unless($fingerprint === null || (is_string($fingerprint) && hash_equals($fingerprint, $this->access->current()->fingerprint)), 403);
+        if ($operation === 'download') {
+            $manifest = $export->data_snapshot['_authorization_manifest'] ?? null;
+            abort_unless(is_array($manifest) && is_array($manifest['orders'] ?? null) && is_array($manifest['customers'] ?? null), 403);
+            foreach (array_chunk($manifest['orders'], 1000) as $ids) {
+                abort_unless(array_diff($ids, $this->orders->visibleOrderIds($ids)) === [], 403);
+            }
+            foreach (array_chunk($manifest['customers'], 1000) as $ids) {
+                abort_unless(array_diff($ids, $this->customers->visibleCustomerIds($ids)) === [], 403);
+            }
+        }
     }
 
     private function assertCanExport(): void
     {
+        $this->access->current()->authorize('reports.export.create');
         $context = $this->access->current();
-        abort_unless(
-            $context->hasOrganizationWideReadAccess()
-                || ($context->isBdManager() && $context->hasEffectiveBusinessScope())
-                || ($context->isCustomerService() && $context->userId !== null && $this->customers->hasScopedCustomers())
-                || ($context->isDirectCustomerManager() && $context->userId !== null && $this->customers->hasScopedCustomers()),
-            403,
-        );
+        abort_unless($context->isSuperAdmin() || $context->hasScope('direct.customers.view', 'organization_read') || $context->hasScope('offline.customers.view', 'organization_read') || $this->customers->hasScopedCustomers(), 403);
     }
 }

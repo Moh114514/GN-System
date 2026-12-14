@@ -33,6 +33,7 @@ final readonly class DirectCustomerChannelManager
 
     public function save(?int $id, string $code, string $name, int $sortOrder, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->current()->authorize('config.direct_channels.manage');
         $actorId = $this->actorId();
         DB::transaction(function () use ($id, $code, $name, $sortOrder, $ipAddress, $actorId): void {
             $channel = $id === null
@@ -66,6 +67,7 @@ final readonly class DirectCustomerChannelManager
 
     public function toggle(int $id, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->current()->authorize('config.direct_channels.manage');
         $actorId = $this->actorId();
         DB::transaction(function () use ($id, $ipAddress, $actorId): void {
             $channel = DirectCustomerChannel::query()->lockForUpdate()->findOrFail($id);
@@ -87,7 +89,8 @@ final readonly class DirectCustomerChannelManager
     private function actorId(): int
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() && $context->userId !== null, 403);
+        $context->authorize('config.direct_channels.manage');
+        abort_unless($context->authenticated && $context->userId !== null, 403);
 
         return $context->userId;
     }

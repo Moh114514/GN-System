@@ -4,6 +4,7 @@ namespace App\Modules\Report\Presentation\Livewire;
 
 use App\Models\User;
 use App\Modules\Report\Application\Services\ReportExportManager;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use App\Modules\Report\Application\Services\ReportSearch;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
@@ -132,6 +133,7 @@ class ReportSearchPage extends Component
     public function render(
         ReportSearch $search,
         ReportExportManager $exports,
+        ReportPermissionAccess $access,
     ): View {
         $result = $search->paginate($this->criteria(), $this->perPage, $this->page);
         $recentExports = $exports->recent($this->user());
@@ -142,6 +144,7 @@ class ReportSearchPage extends Component
         return view('livewire.reports.search', [
             'result' => $result,
             'recentExports' => $recentExports,
+            'canFilterAgents' => $access->allows('offline.agents.view'),
         ])->title(__('search.page.title'));
     }
 

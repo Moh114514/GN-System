@@ -5,6 +5,7 @@ namespace App\Modules\Settlement\Application\Services;
 use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
@@ -37,6 +38,7 @@ final readonly class SettlementWorkflow
 
     public function reject(int $settlementId, string $reason, int $actorId, ?string $ipAddress): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.reject', $actorId);
         $reason = trim($reason);
         if ($reason === '') {
             throw new DomainException(__('settlements.errors.rejection_reason_required'));
@@ -56,6 +58,7 @@ final readonly class SettlementWorkflow
 
     public function approve(int $settlementId, string $exchangeRate, int $actorId, ?string $ipAddress, string $currency = 'CNY'): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.approve', $actorId);
         $currency = strtoupper(trim($currency));
         if (! in_array($currency, ['KRW', 'CNY'], true)) {
             throw new DomainException(__('settlements.errors.invalid_currency'));
@@ -68,6 +71,14 @@ final readonly class SettlementWorkflow
             }
             if ($settlement->generation_status !== 'generated') {
                 throw new DomainException(__('settlements.errors.generation_required'));
+            }
+            if ($currency === 'CNY') {
+                $manualOverride = $settlement->exchange_rate_quote_status !== 'available'
+                    || $settlement->exchange_rate_krw_per_cny === null
+                    || (string) $settlement->exchange_rate_krw_per_cny !== (string) $rate;
+                if ($manualOverride) {
+                    app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.settlement_exchange_rates.manage');
+                }
             }
             $this->assertFresh($settlement);
             if ($currency === 'KRW') {
@@ -123,6 +134,7 @@ final readonly class SettlementWorkflow
 
     public function settle(int $settlementId, int $actorId, ?string $ipAddress): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.payment.record', $actorId);
         DB::transaction(function () use ($settlementId, $actorId, $ipAddress): void {
             $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
             if ($settlement->status !== 'approved') {
@@ -141,6 +153,7 @@ final readonly class SettlementWorkflow
 
     public function correctStatus(int $settlementId, string $targetStatus, string $reason, int $actorId, ?string $ipAddress): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.status.correct', $actorId);
         $targetStatus = trim($targetStatus);
         $reason = trim($reason);
         if ($reason === '') {
@@ -229,6 +242,7 @@ final readonly class SettlementWorkflow
 
     public function regenerateDocuments(int $settlementId): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.documents.regenerate', null);
         $settlement = Settlement::query()->findOrFail($settlementId);
         $historicalDocumentStatus = in_array($settlement->status, self::HISTORICAL_DOCUMENTABLE_STATUSES, true)
             && $settlement->generation_status === 'not_applicable';
@@ -240,6 +254,7 @@ final readonly class SettlementWorkflow
 
     public function refreshSettlement(int $settlementId, string $reason, int $actorId, ?string $ipAddress): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.refresh', $actorId);
         $reason = trim($reason);
         if ($reason === '') {
             throw new DomainException(__('settlements.refresh.errors.reason_required'));
@@ -376,7 +391,7 @@ final readonly class SettlementWorkflow
 
     public function recoverUnverifiedAsHistorical(int $settlementId, string $basis, int $actorId, ?string $ipAddress): void
     {
-        $this->assertSuperAdmin($actorId);
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.recovery.historical', $actorId);
         $basis = $this->normaliseRecoveryBasis($basis);
 
         DB::transaction(function () use ($settlementId, $basis, $actorId, $ipAddress): void {
@@ -411,6 +426,7 @@ final readonly class SettlementWorkflow
 
     public function recoverUnverifiedWithBatch(int $settlementId, string $basis, int $actorId, ?string $ipAddress): void
     {
+        app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.recovery.batch', $actorId);
         $this->assertSuperAdmin($actorId);
         $basis = $this->normaliseRecoveryBasis($basis);
 
@@ -436,10 +452,11 @@ final readonly class SettlementWorkflow
                     'status' => 'running',
                     'total_agents' => 1,
                     'progress_key' => 'settlement:recovery:'.Str::uuid(),
-                    'initiated_by' => $actorId,
+                    ...app(SettlementTaskAuthorization::class)->capture('settlements.recovery.batch'),
                     'started_at' => now(),
                 ]);
             }
+            $run->update(app(SettlementTaskAuthorization::class)->capture('settlements.recovery.batch'));
             $before = $this->generationSnapshot($settlement);
             $settlement->update(['settlement_run_id' => $run->id]);
             $this->generator->generate((string) $run->id, (int) $settlement->agent_id);
@@ -507,7 +524,7 @@ final readonly class SettlementWorkflow
     private function assertSuperAdmin(int $actorId): void
     {
         $actor = User::query()->find($actorId);
-        if ($actor?->is_super_admin !== true) {
+        if ($actor?->isSuperAdmin() !== true) {
             throw new DomainException(__('settlements.errors.super_admin_recovery_only'));
         }
     }

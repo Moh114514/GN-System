@@ -4,6 +4,9 @@ namespace App\Modules\Agent\Application\Contracts;
 
 interface AgentReferenceReader
 {
+    /** Minimal rule input for an already accessible customer; does not grant agent profile access. */
+    public function cooperationStatusForCustomer(int $customerId): ?string;
+
     /** @return array<int, array{id: int, code: string, name: string, cooperation_status: string}> */
     public function activeAgents(): array;
 

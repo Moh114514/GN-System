@@ -53,17 +53,14 @@
         <p class="mt-1 text-sm text-zinc-500">{{ __('orders.institution_return.upload_description') }}</p>
         <div class="mt-5 max-w-xl">
             <flux:input type="file" wire:model="upload" accept=".xlsx,.xlsm,.xls" :label="__('orders.institution_return.file')" required />
-            @error('upload') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
         </div>
         <div class="mt-5 grid gap-4 sm:grid-cols-2">
             <div>
                 <flux:input type="file" wire:model="communicationScreenshots" accept=".jpg,.jpeg,.png,.webp,.pdf" multiple :label="__('orders.registration.communication_screenshot')" />
-                @error('communicationScreenshots') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
                 @error('communicationScreenshots.*') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
             </div>
             <div>
                 <flux:input type="file" wire:model="settlementReceipts" accept=".jpg,.jpeg,.png,.webp,.pdf" multiple :label="__('orders.registration.settlement_receipt')" />
-                @error('settlementReceipts') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
                 @error('settlementReceipts.*') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
             </div>
         </div>

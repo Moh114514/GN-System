@@ -31,6 +31,7 @@ use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\DB;
@@ -48,6 +49,8 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     private User $user;
 
+    private User $admin;
+
     private Customer $customer;
 
     private int $institutionId;
@@ -59,9 +62,10 @@ class PhaseSixReportingConfigurationTest extends TestCase
         parent::setUp();
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $this->user = User::factory()->create(['role' => UserRole::BdManager]);
+        $this->admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $groups = app(BusinessGroupManagementGateway::class);
-        $groupId = $groups->create('P6-TEST', 'Phase Six test group', $this->user->id, null)['id'];
-        $groups->assignMember($groupId, $this->user->id, '2026-01-01', null, 'Phase Six test scope', $this->user->id, null);
+        $groupId = $groups->create('P6-TEST', 'Phase Six test group', $this->admin->id, null)['id'];
+        $groups->assignMember($groupId, $this->user->id, '2026-01-01', null, 'Phase Six test scope', $this->admin->id, null);
         $this->institutionId = (int) DB::table('institutions')->value('id');
         $this->agentId = (int) DB::table('agents')->insertGetId([
             'agent_type_code_id' => DB::table('agent_type_codes')->value('id'),
@@ -71,7 +75,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        app(AgentBusinessGroupAssignmentGateway::class)->assign($this->agentId, $groupId, '2026-01-01', null, 'Phase Six test scope', $this->user->id, null);
+        app(AgentBusinessGroupAssignmentGateway::class)->assign($this->agentId, $groupId, '2026-01-01', null, 'Phase Six test scope', $this->admin->id, null);
         $statusId = (int) CustomerStatus::query()->where('key', 'booked')->value('id');
         $this->customer = Customer::query()->create([
             'code' => 'P6-AGENT-0001',
@@ -86,6 +90,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'number_encrypted' => 'M123-4567',
             'lookup_hash' => app(BlindIndex::class)->for('M123-4567'),
         ]);
+        $this->actingAs($this->user);
     }
 
     protected function tearDown(): void
@@ -395,7 +400,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $this->assertArrayNotHasKey('online_revenue', $snapshot['metrics']);
         $this->assertFalse($snapshot['visibility']['customer_channel_share']);
         $this->assertArrayNotHasKey('customer_channel_share', $snapshot['panels']);
-        $this->assertArrayHasKey('calendar_new_customers', $snapshot['panels']);
+        $this->assertArrayNotHasKey('calendar_new_customers', $snapshot['panels']);
         $this->assertSame(1, $snapshot['metrics']['overdue_customers']['value']);
         $this->assertCount(8, $snapshot['charts']);
         $this->assertSame(880000, $snapshot['charts']['agent_sales_ranking'][0]['value']);
@@ -451,7 +456,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('href="'.e(route('customers.index', ['createdFrom' => '2026-07-01', 'createdTo' => '2026-07-30'])).'"', false)
             ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
             ->assertSee('href="'.e(route('reminders.index')).'"', false)
-            ->assertDontSee('href="'.e(route('settlements.index')).'"', false)
+            ->assertSee('href="'.e(route('settlements.index')).'"', false)
             ->assertSee('href="'.e(route('agents.index')).'"', false)
             ->assertDontSee('href="'.e(route('agents.index')).'?search=', false);
 
@@ -708,16 +713,16 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $this->assertSame(700000, $snapshot['metrics']['offline_revenue']['value']);
         $this->assertSame([
             'direct_count' => 1,
-            'agent_count' => 2,
-            'total' => 3,
-            'direct_percentage' => 33.3,
-            'agent_percentage' => 66.7,
+            'agent_count' => 1,
+            'total' => 2,
+            'total_customers' => 3,
+            'direct_percentage' => 50.0,
+            'agent_percentage' => 50.0,
             'sources' => [
-                ['key' => 'direct', 'count' => 1, 'percentage' => 33.3],
-                ['key' => 'agent', 'count' => 2, 'percentage' => 66.7],
+                ['key' => 'direct', 'count' => 1, 'percentage' => 50.0],
+                ['key' => 'agent', 'count' => 1, 'percentage' => 50.0],
             ],
         ], $snapshot['panels']['customer_channel_share']);
-        $this->assertSame(['month' => 2, 'quarter' => 2], $snapshot['panels']['calendar_new_customers']);
         $this->get(route('dashboard', ['date' => '2026-10-31']))
             ->assertOk()
             ->assertSee('线上销售额（直客）')
@@ -727,21 +732,24 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('data-test="customer-source-row-direct"', false)
             ->assertSee('data-test="customer-source-row-agent"', false)
             ->assertSee('href="'.route('customers.all', ['createdTo' => '2026-10-31']).'"', false)
-            ->assertSee('sourceType=direct&amp;createdTo=', false)
-            ->assertSee('本月新增')
-            ->assertSee('本季度新增');
+            ->assertSee('sourceType=direct&amp;createdFrom=2026-10-31&amp;createdTo=2026-10-31', false)
+            ->assertDontSee('本月新增')
+            ->assertDontSee('本季度新增');
 
         $html = app(DashboardExportGenerator::class)->generate($admin, 'html', $snapshot);
         $content = Storage::disk('local')->get($html->path);
         $this->assertStringContainsString('线上销售额（直客）', $content);
         $this->assertStringContainsString('线下销售额（代理商）', $content);
-        $this->assertStringContainsString('33.3%', $content);
-        $this->assertStringContainsString('66.7%', $content);
+        $this->assertStringContainsString('50.0%', $content);
+        $this->assertStringNotContainsString('33.3%', $content);
+        $this->assertStringNotContainsString('66.7%', $content);
 
         $nextMonth = CarbonImmutable::parse('2026-11-01 12:00:00', 'Asia/Shanghai');
         CarbonImmutable::setTestNow($nextMonth);
         $nextDaySnapshot = app(DashboardService::class)->snapshot($range)->toArray();
-        $this->assertSame(['month' => 0, 'quarter' => 2], $nextDaySnapshot['panels']['calendar_new_customers']);
+        $this->assertSame(2, $nextDaySnapshot['metrics']['new_customers']['value']);
+        $this->assertSame(3, $nextDaySnapshot['panels']['customer_channel_share']['total_customers']);
+        $this->assertArrayNotHasKey('calendar_new_customers', $nextDaySnapshot['panels']);
     }
 
     public function test_dashboard_customer_channel_share_has_an_empty_state(): void
@@ -756,6 +764,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'direct_count' => 0,
             'agent_count' => 0,
             'total' => 0,
+            'total_customers' => 0,
             'direct_percentage' => 0.0,
             'agent_percentage' => 0.0,
             'sources' => [
@@ -867,7 +876,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $snapshotId = $history->capture($admin->id);
         $status->update(['name' => 'Changed']);
         OrderCommission::query()->first()?->update(['amount_krw' => 123]);
-        $history->rollback($snapshotId, $admin->id, null);
+        $history->rollback($snapshotId, $admin->id, null, '恢复测试快照');
         $this->assertNotSame('Changed', $status->fresh()->name);
         $this->assertDatabaseHas('customer_configuration_snapshots', [
             'action' => 'rollback',
@@ -877,20 +886,18 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     public function test_user_management_protects_self_and_last_active_super_admin(): void
     {
-        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $users = app(UserManagementGateway::class);
 
         try {
-            $users->setActive($admin->id, false, $admin->id, null);
+            $users->setActive($this->admin->id, false, $this->admin->id, null);
             $this->fail('Self-deactivation should have failed.');
         } catch (DomainException $exception) {
             $this->assertSame('不能停用当前登录账号。', $exception->getMessage());
         }
 
-        $actor = User::factory()->create();
         $this->expectException(DomainException::class);
         $this->expectExceptionMessage('不能降级最后一个启用中的超级管理员。');
-        $users->changeRole($admin->id, false, $actor->id, null);
+        $users->changeRole($this->admin->id, false, $this->admin->id, null);
     }
 
     public function test_operations_director_cannot_create_or_manage_super_admin_accounts(): void
@@ -911,8 +918,12 @@ class PhaseSixReportingConfigurationTest extends TestCase
             try {
                 $operation();
                 $this->fail('Operations director should not manage super admin accounts.');
-            } catch (DomainException $exception) {
-                $this->assertSame($expected, $exception->getMessage());
+            } catch (DomainException|AuthorizationException $exception) {
+                if ($exception instanceof DomainException) {
+                    $this->assertSame($expected, $exception->getMessage());
+                } else {
+                    $this->assertStringContainsString('Missing permission:', $exception->getMessage());
+                }
             }
         }
 
@@ -940,6 +951,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
     public function test_phase_six_migration_backfills_local_midnight_and_can_roll_back_without_dropping_completed_on(): void
     {
+        DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
         $order = Order::query()->create([
             'customer_id' => $this->customer->id,
             'institution_id' => $this->institutionId,
@@ -978,6 +990,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
                 'orders_amount_krw_index',
             ])
             ->count());
+        DB::statement('SET CONSTRAINTS ALL DEFERRED');
     }
 
     public function test_structured_failure_migration_is_additive_and_reversible(): void

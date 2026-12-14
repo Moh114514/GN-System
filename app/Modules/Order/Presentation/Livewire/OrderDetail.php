@@ -30,28 +30,24 @@ class OrderDetail extends Component
 
     public function cancel(OrderManagementWorkspace $workspace): void
     {
-        $this->requireAdmin();
         $this->validate(['reason' => ['required', 'string', 'max:1000']]);
         $this->runAction(fn (): int => $workspace->cancel($this->orderId, (int) Auth::id(), $this->reason, request()->ip()), 'orders.messages.cancelled', $workspace);
     }
 
     public function reopen(OrderManagementWorkspace $workspace): void
     {
-        $this->requireAdmin();
         $this->validate(['reason' => ['required', 'string', 'max:1000']]);
         $this->runAction(fn (): int => $workspace->reopen($this->orderId, (int) Auth::id(), $this->reason, request()->ip()), 'orders.messages.reopened', $workspace);
     }
 
     public function softDelete(OrderManagementWorkspace $workspace): void
     {
-        $this->requireAdmin();
         $this->validate(['reason' => ['required', 'string', 'max:1000']]);
         $this->runAction(fn (): int => $workspace->softDelete($this->orderId, (int) Auth::id(), $this->reason, request()->ip()), 'orders.messages.soft_deleted', $workspace);
     }
 
     public function restore(OrderManagementWorkspace $workspace): void
     {
-        $this->requireAdmin();
         $this->runAction(fn (): int => $workspace->restore($this->orderId, (int) Auth::id(), request()->ip()), 'orders.messages.restored', $workspace);
     }
 
@@ -71,7 +67,6 @@ class OrderDetail extends Component
         }
 
         if ($target === 'cancelled') {
-            $this->requireAdmin();
             $this->validate(['reason' => ['required', 'string', 'max:1000']]);
             $this->runAction(fn (): int => $workspace->cancel($this->orderId, (int) Auth::id(), $this->reason, request()->ip()), 'orders.messages.cancelled', $workspace);
 
@@ -79,7 +74,6 @@ class OrderDetail extends Component
         }
 
         if ($target === 'pending') {
-            $this->requireAdmin();
             $this->validate(['reason' => ['required', 'string', 'max:1000']]);
             if ($this->orderDetails['status'] === 'completed') {
                 $this->runAction(fn (): int => $workspace->rollbackCompleted($this->orderId, (int) Auth::id(), $this->reason, request()->ip()), 'orders.messages.rolled_back', $workspace);
@@ -96,13 +90,8 @@ class OrderDetail extends Component
 
     private function load(OrderManagementWorkspace $workspace): void
     {
-        $this->orderDetails = $workspace->detail($this->orderId, (bool) Auth::user()?->is_super_admin);
+        $this->orderDetails = $workspace->detail($this->orderId);
         $this->statusSelection = (string) $this->orderDetails['status'];
-    }
-
-    private function requireAdmin(): void
-    {
-        abort_unless((bool) Auth::user()?->is_super_admin, 403);
     }
 
     /** @param callable(): int $action */

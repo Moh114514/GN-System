@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Presentation\Livewire;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Settlement\Application\Contracts\DirectCommissionConfigurationGateway;
+use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Flux\Flux;
@@ -62,7 +63,12 @@ class DirectCustomerConfiguration extends Component
 
     public function render(): View
     {
-        return view('livewire.configuration.direct-customer-configuration')
+        $access = app(SettlementPermissionAccess::class);
+        $access->authorize('config.direct_commission_rates.manage');
+
+        return view('livewire.configuration.direct-customer-configuration', [
+            'canManageChannels' => $access->allows('config.direct_channels.manage'),
+        ])
             ->title(__('config.direct_customer.title'));
     }
 

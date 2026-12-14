@@ -18,7 +18,7 @@ final class BdQuarterlyCommissionDocumentController
         BdQuarterlyCommissionDocumentGenerator $generator,
     ): Response|StreamedResponse {
         abort_unless(in_array($format, ['xlsx', 'pdf'], true), 404);
-        $detail = $service->visibleDetail((int) $period->id, $bdUserId);
+        $detail = $service->exportDetail((int) $period->id, $bdUserId);
         $data = $generator->data($detail, $bdUserId);
         $filename = __('settlements.bd_commission.documents.filename', ['period' => $period->id, 'bd' => $bdUserId, 'format' => $format]);
 

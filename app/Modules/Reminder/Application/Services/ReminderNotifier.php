@@ -3,8 +3,10 @@
 namespace App\Modules\Reminder\Application\Services;
 
 use App\Models\User;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\NotificationRecipientGateway;
 use App\Modules\Customer\Application\Contracts\ReminderCustomerReader;
+use App\Modules\Reminder\Application\Contracts\ReportReminderReader;
 use App\Modules\Reminder\Application\Contracts\StaffNotificationSender;
 use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Reminder\Infrastructure\Models\ReminderEvent;
@@ -19,6 +21,20 @@ final readonly class ReminderNotifier
     ) {}
 
     public function send(int $reminderId): void
+    {
+        $reminder = Reminder::query()->findOrFail($reminderId);
+        $userId = $reminder->assigned_to === null ? null : (int) $reminder->assigned_to;
+        if ($userId === null || ! app(ReportReminderReader::class)->canReceiveNotification($reminderId, $userId)) {
+            $reminder->update(['notification_status' => 'disabled']);
+            $this->event($reminder, 'notification_disabled', ['reason' => 'authorization_revoked']);
+
+            return;
+        }
+        $resolver = app(AccessContextResolver::class);
+        $resolver->using($resolver->forUserId($userId), fn () => $this->sendAuthorized($reminderId));
+    }
+
+    private function sendAuthorized(int $reminderId): void
     {
         $reminder = Reminder::query()->findOrFail($reminderId);
         if ($reminder->notification_status === 'sent' || ! in_array($reminder->status, ['pending', 'snoozed', 'transferred'], true)) {

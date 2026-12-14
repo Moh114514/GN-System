@@ -152,6 +152,7 @@ class ConfigurationUserExperienceTest extends TestCase
             'is_active' => true,
         ]);
 
+        $this->actingAs($admin);
         $state = app(AgentConfigurationCoordinator::class)->state();
         $this->assertSame('2026-11-01', $state['rules'][0]['effective_month']);
 

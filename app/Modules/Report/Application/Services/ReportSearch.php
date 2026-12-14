@@ -5,7 +5,6 @@ namespace App\Modules\Report\Application\Services;
 use App\Modules\Agent\Application\Contracts\ReportAgentReader;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\ReportConfigReader;
-use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Customer\Application\Contracts\ReportCustomerReader;
 use App\Modules\Order\Application\Contracts\ReportOrderReader;
 use App\Modules\Report\Application\Data\ReportOrderData;
@@ -18,7 +17,6 @@ final readonly class ReportSearch
     public function __construct(
         private ReportOrderReader $orders,
         private ReportCustomerReader $customers,
-        private CustomerOrderReferenceReader $customerOrders,
         private ReportAgentReader $agents,
         private ReportConfigReader $config,
         private AccessContextResolver $access,
@@ -27,20 +25,15 @@ final readonly class ReportSearch
     /** @return array<string, array<int, array{id: int, name: string}>> */
     public function options(): array
     {
+        app(AccessContextResolver::class)->current()->authorize('reports.query');
         $context = $this->access->current();
         $institutions = $this->config->activeInstitutions();
-        if (! $context->hasOrganizationWideReadAccess()) {
-            $visibleIds = array_fill_keys($this->orders->visibleInstitutionIds(), true);
-            $institutions = array_values(array_filter(
-                $institutions,
-                static fn (array $institution): bool => isset($visibleIds[(int) $institution['id']]),
-            ));
-        }
-        $agents = $context->isDirectCustomerManager() ? [] : $this->agents->activeAgents();
-        if ($context->isCustomerService() && $context->userId !== null) {
-            $ownerAgentIds = array_fill_keys($this->customerOrders->agentIdsForOwner($context->userId), true);
-            $agents = array_values(array_filter($agents, static fn (array $agent): bool => isset($ownerAgentIds[(int) $agent['id']])));
-        }
+        $visibleIds = array_fill_keys($this->orders->visibleInstitutionIds(), true);
+        $institutions = array_values(array_filter(
+            $institutions,
+            static fn (array $institution): bool => isset($visibleIds[(int) $institution['id']]),
+        ));
+        $agents = $this->agents->activeAgents();
 
         return [
             'customers' => $this->customers->customerOptions(),
@@ -60,14 +53,26 @@ final readonly class ReportSearch
      */
     public function paginate(array $criteria, int $perPage, int $page): array
     {
+        app(AccessContextResolver::class)->current()->authorize('reports.query');
         $result = $this->orders->paginate($this->queryData($criteria), $perPage, $page);
 
         return ['page' => $result, 'rows' => $this->decorate($result->items)];
     }
 
+    /** @return array{total: int, items: array<int, array<string, int|string|null>>} */
+    public function globalSearch(string $query, int $limit): array
+    {
+        $this->access->current()->authorize('search.global.use');
+        $result = $this->orders->paginate(new ReportQueryData(projectName: $query), max(1, $limit), 1);
+
+        return ['total' => $result->total, 'items' => $this->decorate($result->items)];
+    }
+
     /** @param array<string, int|string|null> $criteria */
     public function count(array $criteria): int
     {
+        app(AccessContextResolver::class)->current()->authorize('reports.query');
+
         return $this->orders->count($this->queryData($criteria));
     }
 
@@ -77,12 +82,15 @@ final readonly class ReportSearch
      */
     public function rows(array $criteria): array
     {
+        app(AccessContextResolver::class)->current()->authorize('reports.query');
+
         return $this->decorate($this->orders->rows($this->queryData($criteria)));
     }
 
     /** @param array<string, int|string|null> $criteria */
     public function queryData(array $criteria): ReportQueryData
     {
+        app(AccessContextResolver::class)->current()->authorize('reports.query');
         $passport = trim((string) ($criteria['passport'] ?? ''));
         $customerId = $this->nullableInt($criteria['customer_id'] ?? null);
         if ($passport !== '') {

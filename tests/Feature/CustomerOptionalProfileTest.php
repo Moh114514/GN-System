@@ -212,7 +212,12 @@ class CustomerOptionalProfileTest extends TestCase
         $actor = $source === 'agent' ? $this->bd : $this->admin;
         $show = $source === 'agent' ? 'customers.show' : 'direct-customers.show';
         $list = $source === 'agent' ? 'customers.index' : 'direct-customers.index';
-        $this->actingAs($target)->get(route($show, $customer))->assertNotFound();
+        if ($source === 'agent') {
+            $this->actingAs($target)->get(route($show, $customer))->assertOk();
+            $this->actingAs($target)->get(route('customers.edit', $customer))->assertNotFound();
+        } else {
+            $this->actingAs($target)->get(route($show, $customer))->assertNotFound();
+        }
         $this->actingAs($actor)->get(route($list))->assertOk()->assertSee($customer->code);
         app(ReminderScheduler::class)->materialize();
         $this->assertSame(2, Reminder::query()->where('customer_id', $customer->id)->whereNull('assigned_to')->count());

@@ -18,39 +18,55 @@
     </section>
     @endunless
 
+    @if(auth()->user()->hasPermission('config.users.invite'))
     <form wire:submit="invite" class="w-full max-w-[720px] rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.user_management.invite_heading') }}</h3>
         <p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{{ __('config.user_management.invite_description') }}</p>
         <div class="mt-5 grid gap-4 sm:grid-cols-[1fr_1.5fr]">
             <flux:input wire:model="name" :label="__('config.user_management.name')" class="min-w-0" />
             <flux:input wire:model="email" type="email" :label="__('config.user_management.email')" class="min-w-0" />
-            <flux:select wire:model="inviteRole" :label="__('config.user_management.role')">
+            <flux:select wire:model="inviteRole" :label="__('config.user_management.system_identity')">
+                <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
                 @if (auth()->user()->isSuperAdmin())
                     <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
+                    <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
                 @endif
-                <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
-                <flux:select.option value="bd_manager">{{ __('config.user_management.roles.bd_manager') }}</flux:select.option>
-                <flux:select.option value="customer_service">{{ __('config.user_management.roles.customer_service') }}</flux:select.option>
-                <flux:select.option value="direct_customer_manager">{{ __('config.user_management.roles.direct_customer_manager') }}</flux:select.option>
             </flux:select>
         </div>
         <div class="mt-5 flex justify-end">
             <flux:button type="submit" variant="primary" class="w-auto shrink-0">{{ __('config.user_management.create_invitation') }}</flux:button>
         </div>
     </form>
+    @endif
 
     <section class="mt-6 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.user_management.list_heading') }}</h3>
         <div class="crm-table-wrap mt-4">
             <table class="crm-table">
-                <thead><tr><th>{{ __('config.user_management.table.user') }}</th><th>{{ __('config.user_management.dingtalk_mention') }}</th><th>{{ __('config.user_management.table.role') }}</th><th>{{ __('config.user_management.table.account') }}</th><th>{{ __('config.user_management.table.invitation') }}</th><th>{{ __('config.user_management.table.actions') }}</th></tr></thead>
+                <thead><tr><th>{{ __('config.user_management.table.user') }}</th><th>{{ __('config.user_management.dingtalk_mention') }}</th><th>{{ __('config.user_management.system_identity') }}</th><th>{{ __('config.user_management.table.account') }}</th><th>{{ __('config.user_management.table.invitation') }}</th><th>{{ __('config.user_management.table.actions') }}</th></tr></thead>
                 <tbody>
+                    @php
+                        $canLinkPermissions = auth()->user()->hasPermission('auth.roles.view')
+                            || auth()->user()->hasPermission('auth.roles.assign')
+                            || auth()->user()->hasPermission('auth.permissions.assign')
+                            || auth()->user()->hasPermission('auth.scopes.assign');
+                    @endphp
                     @foreach ($users as $user)
                         <tr>
-                            <td><strong>{{ $user['name'] }}</strong><br><span class="text-xs text-zinc-500">{{ $user['email'] }}</span></td>
+                            <td>
+                                <strong>{{ $user['name'] }}</strong>
+                                @if(!empty($user['business_roles']))
+                                    <div class="mt-1 flex flex-wrap gap-1">
+                                        @foreach ($user['business_roles'] as $roleKey)
+                                            <span class="crm-pill tone-blue">{{ __('config.user_management.roles.'.$roleKey) === 'config.user_management.roles.'.$roleKey ? $roleKey : __('config.user_management.roles.'.$roleKey) }}</span>
+                                        @endforeach
+                                    </div>
+                                @endif
+                                <div class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{{ $user['email'] }}</div>
+                            </td>
                             <td>
                                 <div class="flex items-end gap-2">
-                                    @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
+                                    @if (auth()->user()->isSuperAdmin() || $user['system_role'] === null)
                                         <flux:select wire:model="dingtalkMentionTypes.{{ $user['id'] }}" :label="__('config.user_management.dingtalk_mention_type')" size="sm">
                                             <flux:select.option value="">{{ __('config.user_management.dingtalk_mention_empty') }}</flux:select.option>
                                             <flux:select.option value="user_id">{{ __('config.user_management.dingtalk_mention_types.user_id') }}</flux:select.option>
@@ -65,30 +81,36 @@
                             </td>
                             <td>
                                 <div class="flex items-end gap-2">
-                                    @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
-                                        <flux:select wire:model="roleSelections.{{ $user['id'] }}" :label="__('config.user_management.role')" size="sm">
-                                            @if (auth()->user()->isSuperAdmin())
-                                                <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
-                                            @endif
-                                            <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
-                                            <flux:select.option value="bd_manager">{{ __('config.user_management.roles.bd_manager') }}</flux:select.option>
-                                            <flux:select.option value="customer_service">{{ __('config.user_management.roles.customer_service') }}</flux:select.option>
-                                            <flux:select.option value="direct_customer_manager">{{ __('config.user_management.roles.direct_customer_manager') }}</flux:select.option>
-                                        </flux:select>
-                                        <flux:button wire:click="saveRole({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.save_role') }}</flux:button>
+                                    @if ($user['system_role'] === 'super_admin')
+                                        <span class="crm-pill tone-amber">{{ __('config.user_management.roles.super_admin') }}</span>
+                                    @elseif ($user['system_role'] === 'operations_director')
+                                        <span class="crm-pill tone-blue">{{ __('config.user_management.roles.operations_director') }}</span>
                                     @else
-                                        <span>{{ __('config.user_management.roles.super_admin') }}</span>
+                                        <span class="text-sm text-zinc-500 dark:text-zinc-400">{{ __('permissions.employee_without_role') }}</span>
+                                    @endif
+                                    @if (auth()->user()->isSuperAdmin())
+                                        <div class="flex items-end gap-2">
+                                            <flux:select wire:model="systemIdentitySelections.{{ $user['id'] }}" :label="__('config.user_management.system_identity')" size="sm">
+                                                <flux:select.option value="employee">{{ __('permissions.employee_without_role') }}</flux:select.option>
+                                                <flux:select.option value="super_admin">{{ __('config.user_management.roles.super_admin') }}</flux:select.option>
+                                                <flux:select.option value="operations_director">{{ __('config.user_management.roles.operations_director') }}</flux:select.option>
+                                            </flux:select>
+                                            <flux:button wire:click="saveSystemIdentity({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.save_system_identity') }}</flux:button>
+                                        </div>
                                     @endif
                                 </div>
                             </td>
-                            <td>{{ $user['is_active'] ? __('config.status.enabled') : __('config.status.disabled') }}</td>
+                            <td><span class="crm-pill {{ $user['is_active'] ? 'tone-green' : 'tone-red' }}">{{ $user['is_active'] ? __('config.status.enabled') : __('config.status.disabled') }}</span></td>
                             <td>
                                 {{ __('config.invitation_status.'.$user['invitation_status']) }}
-                                @if ($user['invitation_sent_at'])<br><span class="text-xs text-zinc-500">{{ $user['invitation_sent_at'] }}</span>@endif
+                                @if ($user['invitation_sent_at'])<br><span class="text-xs text-zinc-500 dark:text-zinc-400">{{ $user['invitation_sent_at'] }}</span>@endif
                             </td>
                             <td>
-                                @if (! auth()->user()->isOperationsDirector() || $user['role'] !== 'super_admin')
-                                    <div class="flex flex-wrap gap-2">
+                                <div class="flex flex-wrap gap-2">
+                                    @if ($canLinkPermissions && (auth()->user()->isSuperAdmin() || $user['system_role'] === null))
+                                        <flux:button :href="route('configuration.roles', ['tab' => 'users', 'userId' => $user['id']])" variant="ghost" size="sm" wire:navigate>{{ __('config.user_management.actions.manage_permissions') }}</flux:button>
+                                    @endif
+                                    @if (auth()->user()->isSuperAdmin() || $user['system_role'] === null)
                                         <flux:button wire:click="toggleActive({{ $user['id'] }}, {{ $user['is_active'] ? 'false' : 'true' }})" variant="ghost" size="sm">
                                             {{ $user['is_active'] ? __('config.user_management.actions.disable') : __('config.user_management.actions.enable') }}
                                         </flux:button>
@@ -97,8 +119,8 @@
                                         @elseif ($user['invitation_status'] === 'accepted')
                                             <flux:button wire:click="resetPassword({{ $user['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.toast.password_reset_action') }}</flux:button>
                                         @endif
-                                    </div>
-                                @endif
+                                    @endif
+                                </div>
                             </td>
                         </tr>
                     @endforeach
@@ -126,7 +148,7 @@
                             <td>{{ $group['customer_service_count'] }}</td>
                             <td>{{ $group['agent_count'] }}</td>
                             <td>{{ $group['is_active'] ? __('config.status.enabled') : __('config.status.disabled') }}</td>
-                            <td><div class="flex flex-wrap gap-2"><flux:button wire:click="viewBusinessGroup({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.view_business_group') }}</flux:button>@if ($group['is_active'])<flux:button wire:click="editBusinessGroup({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.edit_business_group') }}</flux:button><flux:button wire:click="beginReplaceBusinessGroupBd({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.replace_bd') }}</flux:button><flux:button wire:click="beginBusinessGroupDeactivation({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.deactivate_business_group') }}</flux:button>@endif</div></td>
+                            <td><div class="flex flex-wrap gap-2"><flux:button wire:click="viewBusinessGroup({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.view_business_group') }}</flux:button>@if ($group['is_active'])<flux:button wire:click="editBusinessGroup({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.edit_business_group') }}</flux:button><flux:button wire:click="beginReplaceBusinessGroupBd({{ $group['id'] }})" size="sm" variant="ghost">{{ __('config.user_management.actions.replace_bd') }}</flux:button>@if (auth()->user()->hasPermission('config.business_groups.deactivate'))<flux:button wire:click="beginBusinessGroupDeactivation({{ $group['id'] }})" size="sm" variant="ghost" data-test="deactivate-business-group-{{ $group['id'] }}">{{ __('config.user_management.actions.deactivate_business_group') }}</flux:button>@endif @endif</div></td>
                         </tr>
                     @empty
                         <tr><td colspan="6">{{ __('config.user_management.empty.business_groups') }}</td></tr>
@@ -145,12 +167,32 @@
                 <div class="mt-4 flex justify-end gap-2"><flux:button type="submit" variant="primary">{{ __('config.user_management.actions.confirm_replace_bd') }}</flux:button><flux:button wire:click="cancelReplaceBusinessGroupBd" type="button" variant="ghost">{{ __('config.user_management.actions.cancel') }}</flux:button></div>
             </form>
         @endif
-        @if ($deactivatingBusinessGroupId !== null)
+        @if ($deactivationPreview !== null)
             <form wire:submit="deactivateBusinessGroup" class="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/30">
                 <h4 class="font-semibold">{{ __('config.user_management.deactivate_heading') }}</h4>
                 <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ __('config.user_management.deactivate_description') }}</p>
+                <p class="mt-2 text-sm">{{ __('config.user_management.lifecycle.impact', ['bd' => $deactivationPreview['bd_count'], 'cs' => $deactivationPreview['service_count'], 'agents' => $deactivationPreview['agent_count']]) }}</p>
+                @if ($deactivationPreview['future_memberships'] !== [])
+                    <p class="mt-2 font-medium">{{ __('config.user_management.lifecycle.future_members') }}</p>
+                    <ul class="list-disc pl-5 text-sm">
+                        @foreach ($deactivationPreview['future_memberships'] as $future)
+                            <li>{{ $future['user_name'] }} · {{ $future['effective_from'] }} — {{ $future['effective_until'] ?? __('config.user_management.open_ended') }}</li>
+                        @endforeach
+                    </ul>
+                    <flux:checkbox wire:model="confirmCancelFutureMemberships" :label="__('config.user_management.lifecycle.confirm_future')" class="mt-2" />
+                @endif
+                @foreach ($deactivationPreview['blockers'] as $blocker)
+                    <div class="mt-2" data-test="deactivation-blocker-{{ $blocker['code'] }}">
+                        <p class="font-medium" role="alert">{{ $blocker['message'] }}</p>
+                        <ul class="list-disc pl-5 text-sm">
+                            @foreach ($blocker['assignments'] as $blocked)
+                                <li>{{ $blocked['agent_name'] }} · {{ $blocked['effective_from'] }} — {{ $blocked['effective_until'] ?? __('config.user_management.open_ended') }}</li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endforeach
                 <div class="mt-4"><flux:input wire:model="businessGroupDeactivateReason" :label="__('config.user_management.reason')" /></div>
-                <div class="mt-4 flex justify-end gap-2"><flux:button type="submit" variant="primary">{{ __('config.user_management.actions.confirm_deactivate_business_group') }}</flux:button><flux:button wire:click="cancelBusinessGroupDeactivation" type="button" variant="ghost">{{ __('config.user_management.actions.cancel') }}</flux:button></div>
+                <div class="mt-4 flex justify-end gap-2"><flux:button type="submit" variant="danger" :disabled="$deactivationPreview['blockers'] !== []">{{ __('config.user_management.actions.confirm_deactivate_business_group') }}</flux:button><flux:button wire:click="cancelBusinessGroupDeactivation" type="button" variant="ghost">{{ __('config.user_management.actions.cancel') }}</flux:button></div>
             </form>
         @endif
         @if ($businessGroupDetails)
@@ -164,10 +206,10 @@
                     </div>
                 @endif
                 <div class="mt-4 grid gap-4 lg:grid-cols-3">
-                    @php($currentBd = collect($businessGroupDetails['memberships'])->first(fn (array $membership): bool => $membership['member_role'] === 'bd_manager' && $membership['is_current']))
+                    @php($currentBd = collect($businessGroupDetails['memberships'])->first(fn (array $membership): bool => in_array('bd_manager', $membership['roles'], true) && $membership['is_current']))
                     <div><h5 class="font-semibold">{{ __('config.user_management.current_bd') }}</h5><p class="mt-2 text-sm {{ $currentBd === null ? 'text-zinc-500' : '' }}">{{ $currentBd['user_name'] ?? __('config.user_management.unassigned') }}</p></div>
-                    <div><h5 class="font-semibold">{{ __('config.user_management.detail_members') }}</h5><ul class="mt-2 space-y-1 text-sm">@forelse ($businessGroupDetails['memberships'] as $membership)<li>{{ $membership['user_name'] }} · {{ __('config.user_management.roles.'.$membership['member_role']) }} · {{ $membership['effective_from'] }} — {{ $membership['effective_until'] ?? __('config.user_management.open_ended') }}</li>@empty<li class="text-zinc-500">{{ __('config.user_management.empty.memberships') }}</li>@endforelse</ul></div>
-                    <div><h5 class="font-semibold">{{ __('config.user_management.detail_agents') }}</h5><ul class="mt-2 space-y-1 text-sm">@forelse ($businessGroupDetails['assignments'] as $assignment)<li>{{ $assignment['agent_code'] }} · {{ $assignment['agent_name'] }} · {{ $assignment['effective_from'] }} — {{ $assignment['effective_until'] ?? __('config.user_management.open_ended') }}</li>@empty<li class="text-zinc-500">{{ __('config.user_management.empty.agent_assignments') }}</li>@endforelse</ul></div>
+                    <div><h5 class="font-semibold">{{ __('config.user_management.detail_members') }}</h5><ul class="mt-2 space-y-1 text-sm">@forelse ($businessGroupDetails['memberships'] as $membership)<li class="{{ $membership['cancelled_at'] ? 'text-zinc-400 line-through dark:text-zinc-500' : '' }}">{{ $membership['user_name'] }} · {{ $membership['position_roles'] === [] ? '—' : implode(' / ', array_map(static fn (string $key): string => __('config.user_management.roles.'.$key), $membership['position_roles'])) }} · {{ $membership['effective_from'] }} — {{ $membership['effective_until'] ?? __('config.user_management.open_ended') }}@if ($membership['cancelled_at'])<span class="ml-1 rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-500 no-underline dark:bg-zinc-800 dark:text-zinc-400">{{ __('config.user_management.lifecycle.cancelled') }}</span>@endif</li>@empty<li class="text-zinc-500">{{ __('config.user_management.empty.memberships') }}</li>@endforelse</ul></div>
+                    <div><h5 class="font-semibold">{{ __('config.user_management.detail_agents') }}</h5><ul class="mt-2 space-y-1 text-sm">@forelse ($businessGroupDetails['assignments'] as $assignment)<li class="{{ $assignment['cancelled_at'] ? 'text-zinc-400 line-through dark:text-zinc-500' : '' }}">{{ $assignment['agent_code'] }} · {{ $assignment['agent_name'] }} · {{ $assignment['effective_from'] }} — {{ $assignment['effective_until'] ?? __('config.user_management.open_ended') }}@if ($assignment['cancelled_at'])<span class="ml-1 rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-500 no-underline dark:bg-zinc-800 dark:text-zinc-400">{{ __('config.user_management.lifecycle.cancelled') }}</span>@endif</li>@empty<li class="text-zinc-500">{{ __('config.user_management.empty.agent_assignments') }}</li>@endforelse</ul></div>
                 </div>
             </section>
         @endif
@@ -207,11 +249,26 @@
                         <tr>
                             <td><strong>{{ $membership['group_code'] }}</strong><br><span class="text-xs text-zinc-500">{{ $membership['group_name'] }}</span></td>
                             <td>{{ $membership['user_name'] }}</td>
-                            <td>{{ __('config.user_management.roles.'.$membership['member_role']) }}</td>
-                            <td>{{ $membership['effective_from'] }} — {{ $membership['effective_until'] ?? __('config.user_management.open_ended') }} @if ($membership['is_current'])<span class="text-xs text-teal-700">({{ __('config.user_management.current') }})</span>@endif</td>
-                            <td>{{ $membership['reason'] }}</td>
+                            <td>{{ $membership['position_roles'] === [] ? '—' : implode(' / ', array_map(static fn (string $key): string => __('config.user_management.roles.'.$key), $membership['position_roles'])) }}</td>
+                            <td>{{ $membership['effective_from'] }} — {{ $membership['effective_until'] ?? __('config.user_management.open_ended') }} @if ($membership['is_current'])<span class="text-xs text-teal-700 dark:text-teal-300">({{ __('config.user_management.current') }})</span>@endif</td>
+                            <td>{{ $membership['reason'] }}
+                                @if ($membership['cancelled_at'])<div class="text-xs text-zinc-500 dark:text-zinc-400">{{ __('config.user_management.lifecycle.cancelled') }} · {{ $membership['cancellation_reason'] }}</div>@endif
+                            </td>
                             <td>
-                                @if ($membership['effective_until'] === null)
+                                <div class="flex flex-wrap items-center gap-1">
+                                @if (! $membership['cancelled_at'] && auth()->user()->hasPermission('config.business_groups.members.end'))
+                                    @if ($membership['effective_from'] >= $businessDate)
+                                        <flux:button wire:click="beginLifecycle('cancel_member', {{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.cancel_member') }}</flux:button>
+                                    @endif
+                                    {{-- Open-ended current rows use the dedicated end-membership form, so the period editor is only offered for bounded, future, or ended history rows. --}}
+                                    @if (($membership['is_current'] && $membership['effective_until'] !== null) || $membership['is_future'] || (! $membership['is_current'] && ! $membership['is_future'] && auth()->user()->isSuperAdmin()))
+                                        <flux:button wire:click="beginLifecycle('edit', {{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.edit') }}</flux:button>
+                                    @endif
+                                    @if ($membership['is_current'] && auth()->user()->hasPermission('config.business_groups.members.assign'))
+                                        <flux:button wire:click="beginLifecycle('transfer', {{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.transfer') }}</flux:button>
+                                    @endif
+                                @endif
+                                @if (! $membership['cancelled_at'] && $membership['is_current'] && $membership['effective_until'] === null && auth()->user()->hasPermission('config.business_groups.members.end'))
                                     @if ($endingMembershipId === $membership['id'])
                                         <div class="min-w-56 space-y-2">
                                             <flux:input wire:model="membershipEndDate" type="date" :label="__('config.user_management.end_date')" />
@@ -225,6 +282,7 @@
                                         <flux:button wire:click="beginMembershipEnd({{ $membership['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.actions.end_membership') }}</flux:button>
                                     @endif
                                 @endif
+                                </div>
                             </td>
                         </tr>
                     @empty
@@ -233,6 +291,36 @@
                 </tbody>
             </table>
         </div>
+        @if ($lifecycleId !== null)
+            <form wire:submit="saveLifecycle" class="crm-card mt-5 grid gap-3 sm:grid-cols-2" id="membership-lifecycle-form">
+                <div class="sm:col-span-2">
+                    <h4 class="font-semibold">{{ __('config.user_management.lifecycle.'.$lifecycleAction) }}</h4>
+                    <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300" data-test="lifecycle-target-context">
+                        {{ $lifecycleContext['subject'] }}@if ($lifecycleContext['roles'] !== '') · {{ $lifecycleContext['roles'] }}@endif · {{ $lifecycleContext['group'] }}
+                    </p>
+                    <p class="text-xs text-zinc-500 dark:text-zinc-400">{{ $lifecycleContext['period'] }}</p>
+                </div>
+                @if ($lifecycleAction === 'edit' || $lifecycleAction === 'transfer')
+                    <flux:input wire:model="lifecycleFrom" type="date" :label="__('config.user_management.lifecycle.from')" :disabled="$lifecycleAction === 'edit' && $lifecycleContext['is_current']" />
+                @endif
+                @if ($lifecycleAction === 'edit')
+                    <flux:input wire:model="lifecycleUntil" type="date" :label="__('config.user_management.end_date')" />
+                @endif
+                @if ($lifecycleAction === 'transfer')
+                    <flux:select wire:model="lifecycleTarget" :label="__('config.user_management.lifecycle.target')">
+                        <flux:select.option value="">—</flux:select.option>
+                        @foreach ($businessGroups as $group)
+                            @if ($group['is_active'])<flux:select.option value="{{ $group['id'] }}">{{ $group['code'] }} · {{ $group['name'] }}</flux:select.option>@endif
+                        @endforeach
+                    </flux:select>
+                @endif
+                <flux:input wire:model="lifecycleReason" :label="__('config.user_management.reason')" class="sm:col-span-2" />
+                <div class="flex flex-wrap gap-2 sm:col-span-2">
+                    <flux:button type="submit" :variant="str_starts_with($lifecycleAction, 'cancel') ? 'danger' : 'primary'">{{ __('config.user_management.lifecycle.'.$lifecycleAction) }}</flux:button>
+                    <flux:button type="button" wire:click="closeLifecycle" variant="ghost">{{ __('config.user_management.actions.cancel') }}</flux:button>
+                </div>
+            </form>
+        @endif
     </section>
 
     <section class="mt-6 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
@@ -267,9 +355,16 @@
                             <td><strong>{{ $assignment['agent_code'] }}</strong><br><span class="text-xs text-zinc-500">{{ $assignment['agent_name'] }}</span></td>
                             <td>{{ $assignment['group_code'] }} · {{ $assignment['group_name'] }}</td>
                             <td>{{ $assignment['effective_from'] }} — {{ $assignment['effective_until'] ?? __('config.user_management.open_ended') }}</td>
-                            <td>{{ $assignment['reason'] }}</td>
+                            <td>{{ $assignment['reason'] }}
+                                @if ($assignment['cancelled_at'])<div class="text-xs text-zinc-500">{{ __('config.user_management.lifecycle.cancelled') }} · {{ $assignment['cancellation_reason'] }}</div>@endif
+                            </td>
                             <td>
-                                @if ($assignment['effective_until'] === null)
+                                @if (! $assignment['cancelled_at'] && auth()->user()->hasPermission('config.business_groups.agents.end'))
+                                    @if ($assignment['effective_from'] >= $businessDate)
+                                        <flux:button wire:click="beginLifecycle('cancel_agent', {{ $assignment['id'] }})" variant="ghost" size="sm">{{ __('config.user_management.lifecycle.cancel_agent') }}</flux:button>
+                                    @endif
+                                @endif
+                                @if (! $assignment['cancelled_at'] && $assignment['effective_until'] === null && auth()->user()->hasPermission('config.business_groups.agents.end'))
                                     @if ($endingAssignmentId === $assignment['id'])
                                         <div class="min-w-56 space-y-2">
                                             <flux:input wire:model="assignmentEndDate" type="date" :label="__('config.user_management.end_date')" />

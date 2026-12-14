@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
@@ -111,6 +112,7 @@ final class SettlementDocumentGenerator
 
     public function archiveRun(string $runId): string
     {
+        app(PermissionChecker::class)->authorize('settlements.archive.download');
         $documents = SettlementDocument::query()
             ->whereIn('settlement_id', SettlementRunMember::query()
                 ->where('settlement_run_id', $runId)
@@ -119,6 +121,11 @@ final class SettlementDocumentGenerator
             ->orderBy('settlement_id')
             ->orderBy('format')
             ->get();
+        abort_if($documents->isEmpty(), 404);
+        foreach ($documents as $document) {
+            app(SettlementReadScope::class)->authorizeOperation((int) $document->settlement_id, 'settlements.archive.download');
+            abort_unless(Storage::disk('local')->exists($document->path), 404);
+        }
         $path = "settlements/runs/{$runId}.zip";
         Storage::disk('local')->makeDirectory('settlements/runs');
         $archive = new ZipArchive;

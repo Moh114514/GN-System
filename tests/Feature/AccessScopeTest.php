@@ -130,7 +130,7 @@ class AccessScopeTest extends TestCase
             ->assertDontSee('客户 B');
         $this->actingAs($this->peer)->get(route('customers.index'))
             ->assertOk()
-            ->assertDontSee('客户 A')
+            ->assertSee('客户 A')
             ->assertDontSee('客户 B');
         foreach ([$this->bd, $this->owner, $this->peer] as $user) {
             $this->actingAs($user)->get(route('customers.show', $this->groupBCustomer->id))->assertNotFound();
@@ -140,10 +140,21 @@ class AccessScopeTest extends TestCase
     public function test_customer_service_non_owner_gets_no_sensitive_customer_values_and_cannot_export(): void
     {
         $this->actingAs($this->peer);
-        $this->get(route('customers.show', $this->groupACustomer->id))->assertNotFound();
+        $this->get(route('customers.show', $this->groupACustomer->id))
+            ->assertOk()
+            ->assertSee('客户 A')
+            ->assertSee(__('customers.fallback.restricted'));
+        $this->get(route('customers.edit', $this->groupACustomer->id))->assertNotFound();
 
+        $profile = app(CustomerDirectory::class)->profile($this->groupACustomer->id);
+        $this->assertFalse($profile['can_view_sensitive']);
+        $this->assertNull($profile['contact']);
+        $this->assertNull($profile['identity_document']);
+
+        $unassigned = User::factory()->create(['role' => UserRole::CustomerService]);
+        $this->actingAs($unassigned);
         $this->expectException(HttpException::class);
-        app(ReportExportManager::class)->queueSearch($this->peer, []);
+        app(ReportExportManager::class)->queueSearch($unassigned, []);
     }
 
     public function test_customer_list_agent_options_follow_owned_customers_without_restricting_creation_candidates(): void
@@ -161,9 +172,15 @@ class AccessScopeTest extends TestCase
             'source_agent_id' => $peerAgent->id, 'owner_id' => $this->peer->id,
         ]);
         $ownerList = Livewire::actingAs($this->owner)->test(CustomerList::class);
-        $this->assertSame([(int) $this->groupACustomer->source_agent_id], array_column($ownerList->get('options')['agents'], 'id'));
-        $ownerList->assertDontSee($peerAgent->name)->assertDontSee('代理商 B');
-        $this->assertSame([$peerAgent->id], array_column(Livewire::actingAs($this->peer)->test(CustomerList::class)->get('options')['agents'], 'id'));
+        $this->assertEqualsCanonicalizing(
+            [(int) $this->groupACustomer->source_agent_id, $peerAgent->id],
+            array_column($ownerList->get('options')['agents'], 'id'),
+        );
+        $ownerList->assertDontSee('代理商 B');
+        $this->assertEqualsCanonicalizing(
+            [(int) $this->groupACustomer->source_agent_id, $peerAgent->id],
+            array_column(Livewire::actingAs($this->peer)->test(CustomerList::class)->get('options')['agents'], 'id'),
+        );
         $this->assertContains($peerAgent->id, array_column(Livewire::actingAs($this->owner)->test(CustomerForm::class)->get('options')['agents'], 'id'));
         $this->assertContains($peerAgent->id, array_column(Livewire::actingAs($this->bd)->test(CustomerList::class)->get('options')['agents'], 'id'));
         $this->assertCount(3, Livewire::actingAs($this->admin)->test(CustomerList::class)->get('options')['agents']);
@@ -206,7 +223,7 @@ class AccessScopeTest extends TestCase
         );
     }
 
-    public function test_customer_list_supports_owner_only_customer_service_scope(): void
+    public function test_customer_list_supports_group_visible_customer_service_scope_with_own_first_order(): void
     {
         $peerCustomer = Customer::query()->create([
             'code' => 'SCOPE-CUSTOMER-A-PEER',
@@ -223,8 +240,8 @@ class AccessScopeTest extends TestCase
         $directory = app(CustomerDirectory::class);
 
         $page = $directory->paginate([], 20);
-        $this->assertSame([$this->groupACustomer->id], $page->getCollection()->pluck('id')->all());
-        $this->assertSame([], $directory->paginate(['owner_id' => $this->peer->id], 20)->getCollection()->pluck('id')->all());
+        $this->assertSame([$this->groupACustomer->id, $peerCustomer->id], $page->getCollection()->pluck('id')->all());
+        $this->assertSame([$peerCustomer->id], $directory->paginate(['owner_id' => $this->peer->id], 20)->getCollection()->pluck('id')->all());
         $this->assertEqualsCanonicalizing(
             [$this->owner->id, $this->peer->id],
             array_column($directory->ownerCandidates(), 'id'),
@@ -577,6 +594,17 @@ class AccessScopeTest extends TestCase
         $this->assertSame([], app(CustomerDirectory::class)->ownerCandidates());
         $this->assertSame(0, app(CustomerDirectory::class)->paginate([], 15)->total());
         $this->assertSame([], app(ReminderWorkspace::class)->assigneeCandidates());
+    }
+
+    public function test_customer_creation_can_resolve_only_agents_in_the_current_business_scope(): void
+    {
+        $this->actingAs($this->owner);
+
+        $agents = app(AgentReferenceReader::class)->activeAgents();
+
+        $this->assertArrayHasKey($this->groupACustomer->source_agent_id, $agents);
+        $this->assertArrayNotHasKey($this->groupBCustomer->source_agent_id, $agents);
+        $this->assertFalse(app(AccessContextResolver::class)->current()->allows('offline.agents.view'));
     }
 
     public function test_permission_effective_dates_follow_business_clock(): void

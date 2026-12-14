@@ -57,13 +57,17 @@ final class DingTalkClient implements StaffNotificationSender
             $sign = base64_encode(hash_hmac('sha256', $timestamp."\n".$secret, $secret, true));
             $url .= (str_contains($url, '?') ? '&' : '?').'timestamp='.$timestamp.'&sign='.urlencode($sign);
         }
+        // Group robots cannot restrict who reads a message. Keep all business details inside authenticated pages.
+        $title = __('permissions.notification_title');
+        $text = __('permissions.notification_external');
+        $link = url('/');
         $content = "### {$title}\n\n{$text}";
         if ($mentionLabels !== []) {
             $content .= "\n\n".implode(' ', $mentionLabels);
         }
-        if ($link !== null) {
-            $content .= "\n\n[".__('common.open_system')."]({$link})";
-        }
+
+        $content .= "\n\n[".__('common.open_system')."]({$link})";
+
         $at = [];
         if ($atMobiles !== []) {
             $at['atMobiles'] = $atMobiles;

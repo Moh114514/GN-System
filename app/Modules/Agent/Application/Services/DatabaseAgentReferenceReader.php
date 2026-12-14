@@ -5,12 +5,26 @@ namespace App\Modules\Agent\Application\Services;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 
 final class DatabaseAgentReferenceReader implements AgentReferenceReader
 {
-    public function __construct(private readonly AccessContextResolver $access) {}
+    public function cooperationStatusForCustomer(int $customerId): ?string
+    {
+        $customer = app(CustomerOrderReferenceReader::class)->customerForOrder($customerId);
+        if ($customer['source_agent_id'] === null) {
+            return null;
+        }
+
+        return (string) Agent::query()->findOrFail($customer['source_agent_id'], ['id', 'cooperation_status'])->cooperation_status;
+    }
+
+    public function __construct(
+        private readonly AccessContextResolver $access,
+        private readonly CustomerOrderReferenceReader $customers,
+    ) {}
 
     public function activeAgents(): array
     {
@@ -93,12 +107,21 @@ final class DatabaseAgentReferenceReader implements AgentReferenceReader
     private function scoped(Builder $query): Builder
     {
         $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
+        if ($context->isSuperAdmin() || $context->hasScope('offline.agents.view', 'organization_read')) {
             return $query;
         }
+        if ($context->allows('offline.agents.view')) {
+            return ! $context->hasEffectiveBusinessScope()
+                ? $query->whereRaw('1 = 0')
+                : $query->whereKey($context->agentIds);
+        }
 
-        return ! $context->hasEffectiveBusinessScope()
-            ? $query->whereRaw('1 = 0')
-            : $query->whereKey($context->agentIds);
+        if ($context->allows('offline.customers.create')) {
+            return $query->whereKey($context->agentIds);
+        }
+
+        return $context->allows('offline.customers.view')
+            ? $query->whereKey($this->customers->visibleAgentIds())
+            : $query->whereRaw('1 = 0');
     }
 }

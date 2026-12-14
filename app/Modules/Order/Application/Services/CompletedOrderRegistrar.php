@@ -6,6 +6,8 @@ use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\AgentBusinessAttributionReader;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Customer\Application\Contracts\CustomerTreatmentCompletionGateway;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
@@ -52,6 +54,12 @@ final readonly class CompletedOrderRegistrar
     public function register(CompletedOrderRegistrationData $data): int
     {
         $customer = $this->customers->customerForOrder($data->customerId);
+        $context = app(AccessContextResolver::class)->forUserId($data->actorId);
+        $prefix = AccessContext::businessPrefix((string) $customer['source_type']);
+        $context->authorizeResource($prefix.'.orders.create', $customer['owner_id'], $customer['source_agent_id']);
+        if ($data->evidence !== []) {
+            $context->authorizeResource($prefix.'.order_evidence.upload', $customer['owner_id'], $customer['source_agent_id']);
+        }
         $occurredOn = $data->occurredOn->startOfDay();
         $idempotencyKey = $data->sourceReturnFileId ?? $data->idempotencyKey;
         if ($idempotencyKey !== null && ! Str::isUuid($idempotencyKey)) {

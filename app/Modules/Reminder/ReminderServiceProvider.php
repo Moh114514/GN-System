@@ -39,10 +39,11 @@ class ReminderServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
-            Route::get('/reminders', ReminderCenter::class)->name('reminders.index');
-            Route::get('/reminders/create', ReminderCreate::class)->name('reminders.create');
-            Route::get('/reminders/history', ReminderHistory::class)->name('reminders.history');
-            Route::middleware('configuration.access')->get('/admin/reminder-configuration', ReminderConfiguration::class)
+            Route::get('/reminders', ReminderCenter::class)->name('reminders.index')->middleware('permission:reminders.view');
+            Route::get('/reminders/create', ReminderCreate::class)->name('reminders.create')->middleware('permission:reminders.create');
+            Route::get('/reminders/history', ReminderHistory::class)->name('reminders.history')->middleware('permission:reminders.history.view');
+            Route::middleware(['configuration.access', 'permission:config.reminder_rules.manage,config.reminder_templates.manage'])
+                ->get('/admin/reminder-configuration', ReminderConfiguration::class)
                 ->name('reminder-configuration.index');
         });
     }

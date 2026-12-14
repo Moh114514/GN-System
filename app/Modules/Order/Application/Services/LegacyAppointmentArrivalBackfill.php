@@ -20,7 +20,7 @@ final readonly class LegacyAppointmentArrivalBackfill
         if ($reason === '' || mb_strlen($reason) > 2000 || $arrivedAt->gt($this->clock->now())) {
             throw new DomainException(__('orders.errors.legacy_arrival_invalid'));
         }
-        abort_unless(User::query()->whereKey($actorId)->where('is_super_admin', true)->where('is_active', true)->exists(), 403, __('orders.errors.legacy_arrival_admin_required'));
+        abort_unless(User::query()->whereKey($actorId)->where('system_role', 'super_admin')->where('is_active', true)->exists(), 403, __('orders.errors.legacy_arrival_admin_required'));
 
         DB::transaction(function () use ($appointmentId, $arrivedAt, $actorId, $reason): void {
             $appointment = Appointment::query()->lockForUpdate()->findOrFail($appointmentId);

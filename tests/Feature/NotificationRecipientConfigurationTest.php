@@ -3,14 +3,20 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Modules\Agent\Infrastructure\Models\Agent;
+use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Config\Application\Contracts\NotificationRecipientGateway;
 use App\Modules\Config\Application\Jobs\SendDingTalkNotification;
+use App\Modules\Config\Application\Services\NotificationVisibility;
 use App\Modules\Config\Infrastructure\Models\NotificationDelivery;
 use App\Modules\Config\Infrastructure\Models\NotificationRecipientConfig;
 use App\Modules\Config\Presentation\Livewire\NotificationRecipientConfiguration;
 use App\Modules\Config\Presentation\Livewire\UserManagement;
+use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Reminder\Application\Contracts\StaffNotificationSender;
+use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -62,6 +68,20 @@ class NotificationRecipientConfigurationTest extends TestCase
             'dingtalk_mention_type' => 'user_id',
             'dingtalk_mention_value' => 'dt-user-1',
         ]);
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->value('id'),
+            'code' => 'DING-AGENT-001',
+            'name' => '通知关联代理商',
+            'cooperation_status' => 'active',
+        ]);
+        $customer = Customer::query()->create([
+            'code' => 'DING-OWNED-001',
+            'name' => '通知权限测试客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $user->id,
+        ]);
         NotificationRecipientConfig::query()->create([
             'event_type' => 'agent_grade_adjustment',
             'user_id' => $user->id,
@@ -71,11 +91,13 @@ class NotificationRecipientConfigurationTest extends TestCase
         Queue::fake();
         Http::fake(['oapi.dingtalk.com/*' => Http::response(['errcode' => 0, 'errmsg' => 'ok'])]);
 
-        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'settlement:1', '等级调整', '请审核', null);
+        $link = route('customers.show', $customer);
+        $this->assertTrue(app(NotificationVisibility::class)->allows($user->id, 'customer:'.$customer->id, $link));
+        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'customer:'.$customer->id, '等级调整', '请审核', $link);
 
         $delivery = NotificationDelivery::query()->firstOrFail();
         $this->assertSame('queued', $delivery->status);
-        $this->assertSame([['type' => 'user_id', 'value' => 'dt-user-1']], $delivery->recipients);
+        $this->assertSame([['user_id' => $user->id, 'type' => 'user_id', 'value' => 'dt-user-1']], $delivery->recipients);
         Queue::assertPushed(SendDingTalkNotification::class, fn (SendDingTalkNotification $job): bool => $job->deliveryId === $delivery->id);
 
         (new SendDingTalkNotification($delivery->id))->handle(app(StaffNotificationSender::class));
@@ -193,6 +215,20 @@ class NotificationRecipientConfigurationTest extends TestCase
             'dingtalk_mention_type' => 'mobile',
             'dingtalk_mention_value' => '13982227918',
         ]);
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->value('id'),
+            'code' => 'DING-AGENT-002',
+            'name' => '通知关联代理商',
+            'cooperation_status' => 'active',
+        ]);
+        $customer = Customer::query()->create([
+            'code' => 'DING-OWNED-002',
+            'name' => '通知权限测试客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $user->id,
+        ]);
         NotificationRecipientConfig::query()->create([
             'event_type' => 'agent_grade_adjustment',
             'user_id' => $user->id,
@@ -202,7 +238,7 @@ class NotificationRecipientConfigurationTest extends TestCase
         Queue::fake();
         Http::fake(['oapi.dingtalk.com/*' => Http::response(['errcode' => 500, 'errmsg' => 'failed'], 500)]);
 
-        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'settlement:2', '等级调整', '请审核', null);
+        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'customer:'.$customer->id, '等级调整', '请审核', route('customers.show', $customer));
         $delivery = NotificationDelivery::query()->firstOrFail();
 
         try {
@@ -218,7 +254,7 @@ class NotificationRecipientConfigurationTest extends TestCase
             'attempts' => 1,
         ]);
 
-        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'settlement:2', '等级调整', '请审核', null);
+        app(NotificationRecipientGateway::class)->notify('agent_grade_adjustment', 'customer:'.$customer->id, '等级调整', '请审核', route('customers.show', $customer));
         $this->assertDatabaseHas('notification_deliveries', ['id' => $delivery->id, 'status' => 'queued']);
         Queue::assertPushed(SendDingTalkNotification::class, 2);
     }
@@ -229,6 +265,7 @@ class NotificationRecipientConfigurationTest extends TestCase
             'dingtalk_mention_type' => 'user_id',
             'dingtalk_mention_value' => 'legacy-user-1',
         ]);
+        DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
         $migration = require database_path('migrations/2026_08_20_000100_add_dingtalk_mention_configuration_to_users.php');
 
         $migration->down();
@@ -240,6 +277,7 @@ class NotificationRecipientConfigurationTest extends TestCase
         ]);
 
         $migration->up();
+        DB::statement('SET CONSTRAINTS ALL DEFERRED');
 
         self::assertFalse(Schema::hasColumn('users', 'dingtalk_user_id'));
         $this->assertDatabaseHas('users', [
@@ -272,7 +310,7 @@ class NotificationRecipientConfigurationTest extends TestCase
         ]);
     }
 
-    public function test_legacy_string_delivery_recipients_are_sent_as_user_ids(): void
+    public function test_legacy_string_delivery_recipients_are_rejected_without_a_verifiable_user(): void
     {
         config([
             'dingtalk.enabled' => true,
@@ -293,9 +331,8 @@ class NotificationRecipientConfigurationTest extends TestCase
 
         (new SendDingTalkNotification($delivery->id))->handle(app(StaffNotificationSender::class));
 
-        Http::assertSent(fn ($request): bool => $request->data()['at'] === [
-            'atUserIds' => ['legacy-user-1'],
-            'isAtAll' => false,
-        ]);
+        Http::assertNothingSent();
+        $this->assertSame('failed', $delivery->fresh()->status);
+        $this->assertSame('Notification authorization expired.', $delivery->fresh()->last_error);
     }
 }

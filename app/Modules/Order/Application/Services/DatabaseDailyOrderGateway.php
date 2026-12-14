@@ -7,6 +7,7 @@ use App\Modules\Agent\Application\Contracts\AgentBusinessAttributionReader;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\DailyOrderGateway;
 use App\Modules\Order\Application\Data\DailyOrderData;
@@ -40,6 +41,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
     public function create(DailyOrderData $data): int
     {
         $customer = $this->customers->customerForOrder($data->customerId);
+        $this->access->current()->authorizeResource(AccessContext::businessPrefix((string) $customer['source_type']).'.orders.create', $customer['owner_id'], $customer['source_agent_id']);
         $sourceType = (string) $customer['source_type'];
         if ($sourceType === 'direct') {
             if ($data->status === 'completed' && ($customer['owner_id'] ?? null) === null) {
@@ -49,7 +51,9 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
                 throw new DomainException(__('orders.errors.agent_not_allowed_for_direct_customer'));
             }
         } else {
-            $this->assertOrderAgentAccess($data->agentId);
+            if ($customer['source_agent_id'] === null || (int) $customer['source_agent_id'] !== $data->agentId) {
+                throw new DomainException(__('orders.errors.agent_required'));
+            }
             $this->assertAgent($data->agentId, $data->status === 'completed' ? $data->completedOn : null);
         }
 
@@ -124,6 +128,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
         return DB::transaction(function () use ($orderId, $occurredOn, $completedAt, $actorId, $ipAddress): int {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            app(OrderAccessScope::class)->authorize($order, 'update');
             $this->assertOrderVisible($order);
             if ($order->status === 'completed') {
                 return (int) $order->id;
@@ -211,14 +216,6 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
         }
     }
 
-    private function assertOrderAgentAccess(int $agentId): void
-    {
-        $context = $this->access->current();
-        if (! $context->isSuperAdmin() && ! $context->canViewAgent($agentId)) {
-            throw new DomainException(__('orders.errors.agent_required'));
-        }
-    }
-
     private function assertOrderVisible(Order $order): void
     {
         $context = $this->access->current();
@@ -295,8 +292,10 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
         return $orders->map(function (Order $order) use ($commissions, $directCommissions, $context): OrderSummaryData {
             $commission = $commissions->get($order->id);
             $directCommission = $directCommissions->get($order->id);
-            $canViewDirectCommission = $context->hasOrganizationWideReadAccess()
-                || ($context->userId !== null && (int) ($directCommission->owner_id ?? 0) === $context->userId);
+            $canViewDirectCommission = $context->canAccess(
+                'direct.commissions.view',
+                $directCommission?->owner_id === null ? null : (int) $directCommission->owner_id,
+            );
             $showDirectCommission = $order->source_type !== 'direct' || $canViewDirectCommission;
 
             return new OrderSummaryData(

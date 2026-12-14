@@ -3,6 +3,7 @@
 namespace App\Modules\Order\Application\Services;
 
 use App\Infrastructure\Time\BusinessClock;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
@@ -21,6 +22,7 @@ use Throwable;
 final readonly class InstitutionReturnProcessor
 {
     public function __construct(
+        private AccessContextResolver $access,
         private InstitutionReturnParser $parser,
         private InstitutionReturnStorage $storage,
         private InstitutionReferenceReader $institutions,
@@ -31,6 +33,15 @@ final readonly class InstitutionReturnProcessor
     ) {}
 
     public function upload(InstitutionReturnUploadData $data): int
+    {
+        $actor = $this->access->forUserId($data->actorId);
+        $actor->authorize('institutions.returns.upload');
+        $actor->authorize('institutions.returns.process');
+
+        return $this->access->using($actor, fn (): int => $this->processUpload($data));
+    }
+
+    private function processUpload(InstitutionReturnUploadData $data): int
     {
         if (! isset($this->institutions->activeInstitutions()[$data->institutionId])) {
             throw new DomainException(__('orders.errors.institution_unavailable'));

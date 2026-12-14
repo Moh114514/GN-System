@@ -51,7 +51,7 @@ final class BackfillOrderAttributionSnapshotsCommand extends Command
 
             return self::FAILURE;
         }
-        if (! User::query()->whereKey($actorId)->where('is_super_admin', true)->where('is_active', true)->exists()) {
+        if (! User::query()->whereKey($actorId)->where('system_role', 'super_admin')->where('is_active', true)->exists()) {
             $this->error('The --actor must be an active super administrator.');
 
             return self::FAILURE;

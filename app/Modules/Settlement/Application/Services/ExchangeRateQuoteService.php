@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Application\Contracts\KrwCnyQuoteProvider;
 use App\Modules\Settlement\Application\Data\KrwCnyQuoteData;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -14,6 +15,8 @@ final readonly class ExchangeRateQuoteService
 
     public function refreshFor(Settlement $settlement, bool $force = false): Settlement
     {
+        app(PermissionChecker::class)->authorize('config.settlement_exchange_rates.manage');
+        app(SettlementReadScope::class)->authorizeOperation((int) $settlement->id, 'settlements.detail.view');
         if (! in_array($settlement->status, ['pending_review', 'rejected'], true)) {
             return $settlement;
         }

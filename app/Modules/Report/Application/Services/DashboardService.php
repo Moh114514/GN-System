@@ -37,8 +37,9 @@ final readonly class DashboardService
 
     public function snapshot(DashboardRangeData $range, bool $force = false): DashboardSnapshotData
     {
+        app(AccessContextResolver::class)->current()->authorize('dashboard.view');
         $asOf = $this->clock->now();
-        $key = 'report:dashboard:v10:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
+        $key = 'report:dashboard:v11:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
         if ($force) {
             try {
                 Cache::forget($key);
@@ -74,20 +75,19 @@ final readonly class DashboardService
     private function aggregate(DashboardRangeData $range, CarbonImmutable $asOf): DashboardSnapshotData
     {
         $context = $this->access->current();
-        $agentFinance = $context->hasOrganizationWideReadAccess() || $context->isBdManager();
-        $directOwnerId = $context->isDirectCustomerManager() ? $context->userId : null;
-        $onlineRevenue = $context->hasOrganizationWideReadAccess() || $directOwnerId !== null;
-        $offlineRevenue = $agentFinance || $context->isCustomerService();
+        $agentFinance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
+        $directOwnerId = $context->allows('direct.commissions.view') && ! $context->isSuperAdmin() && ! $context->hasScope('direct.commissions.view', 'organization_read') && $context->hasScope('direct.commissions.view', 'own') ? $context->userId : null;
+        $onlineRevenue = $context->allows('direct.orders.view');
+        $offlineRevenue = $context->allows('offline.orders.view');
         $current = $this->period($range->from, $range->to);
         $previous = $this->period($range->previousFrom, $range->previousTo);
-        $calendarNewCustomers = $this->customers->calendarNewCustomers($asOf);
         $agentRanking = $agentFinance ? $this->orders->agentSalesRanking($range->from, $range->to) : [];
         $agentNames = $agentFinance ? $this->agents->namesByIds(array_column($agentRanking, 'agent_id')) : [];
         $institutionMonth = $asOf;
-        $institutionRevenue = $this->institutionRevenue($this->orders->institutionRevenue(
+        $institutionRevenue = $context->allowsAny(['direct.orders.view', 'offline.orders.view']) ? $this->institutionRevenue($this->orders->institutionRevenue(
             $institutionMonth->startOfMonth(),
             $institutionMonth,
-        ));
+        )) : [];
         $monthlyOrders = [];
         foreach ($current['order']['monthly_orders'] as $monthlyOrder) {
             $monthlyOrders[(string) $monthlyOrder['key']] = (int) $monthlyOrder['value'];
@@ -99,7 +99,7 @@ final readonly class DashboardService
         ], $current['order']['monthly_consumption']);
 
         $metrics = [
-            'new_customers' => $this->metric($current['customer']['new_customers'], $previous['customer']['new_customers']),
+            'new_customers' => $this->metric($current['customer']['period_total'], $previous['customer']['period_total']),
             'completed_customers' => $this->metric($current['customer']['total_customers'], $previous['customer']['total_customers']),
             'completed_orders' => $this->metric($current['order']['completed_orders'], $previous['order']['completed_orders']),
             'completed_amount' => $this->metric($current['order']['completed_amount'], $previous['order']['completed_amount']),
@@ -116,7 +116,6 @@ final readonly class DashboardService
         $panels = [
             'monthly_revenue_orders' => $monthlyTrend,
             'institution_revenue_month' => $institutionMonth->format('Y-m'),
-            'calendar_new_customers' => $calendarNewCustomers,
         ];
         if ($onlineRevenue) {
             $metrics['online_revenue'] = $this->metric($current['order']['direct_amount'], $previous['order']['direct_amount']);
@@ -124,7 +123,9 @@ final readonly class DashboardService
         if ($offlineRevenue) {
             $metrics['offline_revenue'] = $this->metric($current['order']['agent_amount'], $previous['order']['agent_amount']);
         }
-        if ($context->hasOrganizationWideReadAccess()) {
+        $canViewOrganizationDashboard = $context->isSuperAdmin()
+            || $context->hasScope('dashboard.organization.view', 'organization_read');
+        if ($canViewOrganizationDashboard && $context->allowsAny(['direct.customers.view', 'offline.customers.view'])) {
             $sourceCounts = $current['customer']['customer_source_counts'];
             $sourceTotal = array_sum($sourceCounts);
             $sources = array_map(fn (string $sourceType, int $count): array => [
@@ -136,6 +137,7 @@ final readonly class DashboardService
                 'direct_count' => $sourceCounts['direct'] ?? 0,
                 'agent_count' => $sourceCounts['agent'] ?? 0,
                 'total' => $sourceTotal,
+                'total_customers' => (int) $current['customer']['total_customers'],
                 'direct_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['direct'] ?? 0) / $sourceTotal * 100, 1),
                 'agent_percentage' => $sourceTotal === 0 ? 0.0 : round(($sourceCounts['agent'] ?? 0) / $sourceTotal * 100, 1),
                 'sources' => $sources,
@@ -168,6 +170,24 @@ final readonly class DashboardService
             $metrics['direct_commission_orders'] = $this->metric($currentCommission['order_count'], $previousCommission['order_count']);
         }
 
+        if (! $context->allowsAny(['direct.customers.view', 'offline.customers.view'])) {
+            foreach (['new_customers', 'completed_customers', 'active_customers'] as $key) {
+                unset($metrics[$key]);
+            }
+        }
+        if (! $context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
+            foreach (['completed_orders', 'completed_amount', 'revenue'] as $key) {
+                unset($metrics[$key]);
+            }
+            unset($charts['monthly_consumption'], $charts['repurchase_rate'], $panels['monthly_revenue_orders']);
+        }
+        if (! $context->allows('reminders.view')) {
+            unset($metrics['overdue_customers'], $charts['followup_completion_rate']);
+        }
+        if (! $context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
+            unset($charts['institution_revenue'], $panels['institution_revenue_month']);
+        }
+
         return new DashboardSnapshotData(
             range: $range,
             metrics: $metrics,
@@ -176,12 +196,12 @@ final readonly class DashboardService
             visibility: [
                 'agent_finance' => $agentFinance,
                 'agent_operations' => $agentFinance,
-                'institution_revenue' => true,
+                'institution_revenue' => $context->allowsAny(['direct.orders.view', 'offline.orders.view']),
                 'direct_commission' => $directOwnerId !== null,
                 'settlement_progress' => $agentFinance,
                 'online_revenue' => $onlineRevenue,
                 'offline_revenue' => $offlineRevenue,
-                'customer_channel_share' => $context->hasOrganizationWideReadAccess(),
+                'customer_channel_share' => $canViewOrganizationDashboard,
             ],
             generatedAt: now('Asia/Shanghai')->toIso8601String(),
         );
@@ -190,15 +210,16 @@ final readonly class DashboardService
     /** @return array<string, array<string, mixed>> */
     private function period(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $orderMonths = $this->orders->completedOrderMonths($from, $to);
+        $context = $this->access->current();
+        $orders = $context->allowsAny(['direct.orders.view', 'offline.orders.view']);
+        $customers = $context->allowsAny(['direct.customers.view', 'offline.customers.view']);
+        $finance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
 
         return [
-            'customer' => $this->customers->dashboard($from, $to),
-            'order' => $this->orders->dashboard($from, $to),
-            'settlement' => $this->access->current()->hasOrganizationWideReadAccess() || $this->access->current()->isBdManager()
-                ? $this->settlements->dashboard($orderMonths, $to)
-                : [],
-            'reminder' => $this->reminders->dashboard($from, $to),
+            'customer' => $customers ? $this->customers->dashboard($from, $to) : ['period_total' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'source_distribution' => []],
+            'order' => $orders ? $this->orders->dashboard($from, $to) : ['completed_orders' => 0, 'completed_amount' => 0, 'direct_amount' => 0, 'agent_amount' => 0, 'monthly_orders' => [], 'monthly_consumption' => [], 'repurchase_rate' => 0.0],
+            'settlement' => $finance ? $this->settlements->dashboard($this->orders->completedOrderMonths($from, $to), $to) : [],
+            'reminder' => $context->allows('reminders.view') ? $this->reminders->dashboard($from, $to) : ['overdue_customers' => 0, 'followup_completion_rate' => 0.0],
         ];
     }
 
@@ -219,7 +240,7 @@ final readonly class DashboardService
     private function institutionRevenue(array $aggregates): array
     {
         $context = $this->access->current();
-        $visibleIds = $context->hasOrganizationWideReadAccess()
+        $visibleIds = $context->isSuperAdmin() || $context->hasScope('dashboard.organization.view', 'organization_read')
             ? null
             : array_fill_keys($this->orders->visibleInstitutionIds(), true);
         $amounts = [];

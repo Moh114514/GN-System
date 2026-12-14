@@ -17,11 +17,11 @@ use App\Modules\Customer\Presentation\Livewire\DirectCustomerForm;
 use App\Modules\Order\Infrastructure\Models\Order;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Spatie\Activitylog\Models\Activity;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class DirectCustomerChannelConfigurationTest extends TestCase
@@ -122,8 +122,8 @@ class DirectCustomerChannelConfigurationTest extends TestCase
                 try {
                     $action();
                     $this->fail('Non-admin access must be rejected.');
-                } catch (HttpException $exception) {
-                    $this->assertSame(403, $exception->getStatusCode());
+                } catch (AuthorizationException $exception) {
+                    $this->assertStringContainsString('Missing permission', $exception->getMessage());
                 }
             }
         }

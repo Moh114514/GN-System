@@ -4,8 +4,10 @@ namespace App\Modules\Report\Jobs;
 
 use App\Modules\Report\Application\Services\ReportSearchExportGenerator;
 use App\Modules\Report\Infrastructure\Models\ReportExport;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Throwable;
 
 final class GenerateReportExport implements ShouldQueue
@@ -27,7 +29,11 @@ final class GenerateReportExport implements ShouldQueue
 
             return;
         }
-        $generator->generate($export);
+        try {
+            $generator->generate($export);
+        } catch (AuthorizationException|HttpException $exception) {
+            $export->update(['status' => 'failed', 'failure_reason_key' => 'permissions.export_revoked', 'failure_reason_parameters' => []]);
+        }
     }
 
     public function failed(Throwable $exception): void

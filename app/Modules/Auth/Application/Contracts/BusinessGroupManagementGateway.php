@@ -28,7 +28,16 @@ interface BusinessGroupManagementGateway extends BusinessGroupReferenceReader
         ?string $ipAddress,
     ): void;
 
-    public function deactivate(int $businessGroupId, string $reason, int $actorId, ?string $ipAddress): void;
+    /** @return array{bd_count: int, service_count: int, agent_count: int, future_memberships: list<array<string, mixed>>, future_assignments: list<array<string, mixed>>, blockers: list<array<string, mixed>>} */
+    public function deactivationPreview(int $businessGroupId, int $actorId): array;
+
+    public function deactivate(int $businessGroupId, string $reason, int $actorId, ?string $ipAddress, bool $confirmCancelFutureMemberships = false): void;
+
+    public function updateMembershipPeriod(int $membershipId, string $effectiveFrom, ?string $effectiveUntil, string $reason, int $actorId, ?string $ipAddress): void;
+
+    public function cancelMembership(int $membershipId, string $reason, int $actorId, ?string $ipAddress): void;
+
+    public function transferMember(int $membershipId, int $targetGroupId, string $effectiveFrom, string $reason, int $actorId, ?string $ipAddress): void;
 
     public function assignMember(
         int $businessGroupId,

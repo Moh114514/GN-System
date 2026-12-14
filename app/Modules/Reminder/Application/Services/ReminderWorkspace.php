@@ -69,6 +69,7 @@ final readonly class ReminderWorkspace
     /** @return LengthAwarePaginator<int, Reminder> */
     public function paginate(User $user, bool $history, ?string $type = null, bool $overdueOnly = false, ?int $businessGroupId = null, ?int $customerId = null): LengthAwarePaginator
     {
+        $this->access->forUser($user)->authorize($history ? 'reminders.history.view' : 'reminders.view');
         $customerIds = $businessGroupId === null ? null : $this->customerIdsForBusinessGroup($businessGroupId);
         /** @var LengthAwarePaginator<int, Reminder> $page */
         $page = $this->visible(Reminder::query(), $user)
@@ -125,7 +126,8 @@ final readonly class ReminderWorkspace
         ?int $templateId,
         int $actorId,
     ): int {
-        $this->customers->byId($customerId);
+        $customer = $this->customers->byId($customerId);
+        $this->access->forUserId($actorId)->authorizeResource('reminders.create', $actorId, $customer->sourceAgentId);
         if (! $this->isEligibleAssignee($assignedTo)) {
             throw new DomainException(__('reminders.errors.assignee_unavailable'));
         }
@@ -162,7 +164,7 @@ final readonly class ReminderWorkspace
     public function complete(int $id, User $actor, ?string $notes): void
     {
         DB::transaction(function () use ($id, $actor, $notes): void {
-            $reminder = $this->findVisible($id, $actor);
+            $reminder = $this->findVisible($id, $actor, 'complete');
             if (! in_array($reminder->status, ['pending', 'snoozed', 'transferred'], true)) {
                 throw new DomainException(__('reminders.errors.invalid_completion_status'));
             }
@@ -185,7 +187,7 @@ final readonly class ReminderWorkspace
         if (trim($reason) === '' || $until->isBefore($this->clock->now())) {
             throw new DomainException(__('reminders.errors.snooze_reason_and_future'));
         }
-        $reminder = $this->findVisible($id, $actor);
+        $reminder = $this->findVisible($id, $actor, 'snooze');
         $before = $reminder->due_at->toIso8601String();
         $reminder->update(['status' => 'snoozed', 'due_at' => $until, 'notification_status' => 'pending']);
         $this->event($reminder, 'snoozed', (int) $actor->id, ['before' => $before, 'after' => $until->toIso8601String(), 'reason' => trim($reason)]);
@@ -196,7 +198,7 @@ final readonly class ReminderWorkspace
         if (! $this->isEligibleAssignee($assigneeId)) {
             throw new DomainException(__('reminders.errors.assignee_unavailable'));
         }
-        $reminder = $this->findVisible($id, $actor);
+        $reminder = $this->findVisible($id, $actor, 'transfer');
         $before = $reminder->assigned_to;
         if ($before !== null) {
             $this->notifications->markReminderNotificationReadForUser((int) $reminder->id, (int) $before);
@@ -210,7 +212,7 @@ final readonly class ReminderWorkspace
         if (trim($reason) === '') {
             throw new DomainException(__('reminders.errors.cancel_reason_required'));
         }
-        $reminder = $this->findVisible($id, $actor);
+        $reminder = $this->findVisible($id, $actor, 'cancel');
         if ($reminder->assigned_to !== null) {
             $this->notifications->markReminderNotificationReadForUser((int) $reminder->id, (int) $reminder->assigned_to);
         }
@@ -230,10 +232,15 @@ final readonly class ReminderWorkspace
         ];
     }
 
-    private function findVisible(int $id, User $user): Reminder
+    public function authorizeAction(int $id, User $user, string $operation): void
+    {
+        $this->findVisible($id, $user, $operation);
+    }
+
+    private function findVisible(int $id, User $user, string $operation): Reminder
     {
         /** @var Reminder $reminder */
-        $reminder = $this->visible(Reminder::query(), $user)->findOrFail($id);
+        $reminder = $this->visible(Reminder::query(), $user, $operation)->findOrFail($id);
 
         return $reminder;
     }
@@ -242,23 +249,31 @@ final readonly class ReminderWorkspace
      * @param  Builder<Reminder>  $query
      * @return Builder<Reminder>
      */
-    private function visible(Builder $query, User $user): Builder
+    private function visible(Builder $query, User $user, string $operation = 'view'): Builder
     {
         $context = $this->access->forUser($user);
-        if ($context->isSuperAdmin()) {
+        $key = 'reminders.'.$operation;
+        if (! $context->allows($key)) {
+            return $query->whereRaw('1 = 0');
+        }
+        if ($context->isSuperAdmin() || $context->hasScope($key, 'organization_read')) {
             return $query;
         }
-
-        return $query->where(function (Builder $inner) use ($user, $context): void {
-            $inner->where('assigned_to', $user->id)->orWhere('created_by', $user->id);
-            if ($context->isBdManager()) {
-                $customerIds = $this->access->using($context, fn (): array => collect($this->customers->candidates())
-                    ->pluck('id')->map(fn ($id): int => (int) $id)->all());
-                if ($customerIds !== []) {
-                    $inner->orWhereIn('customer_id', $customerIds);
-                }
+        $query->where(function (Builder $inner) use ($user, $context, $key): void {
+            $inner->whereRaw('1 = 0');
+            if ($context->hasScope($key, 'own')) {
+                $inner->orWhere('assigned_to', $user->id)->orWhere('created_by', $user->id);
+            }
+            if ($context->hasScope($key, 'group')) {
+                $customerIds = $this->access->using($context, fn (): array => collect($this->customers->candidates())->pluck('id')->map(fn ($id): int => (int) $id)->all());
+                $inner->orWhereIn('customer_id', $customerIds);
             }
         });
+        if ($operation !== 'view') {
+            return $this->visible($query, $user);
+        }
+
+        return $query;
     }
 
     /** @param array<string, mixed> $properties */

@@ -3,10 +3,12 @@
 namespace App\Modules\DataImport\Jobs;
 
 use App\Infrastructure\Localization\SupportedLocale;
+use App\Modules\DataImport\Application\Services\ImportAuthorization;
 use App\Modules\DataImport\Application\Services\ImportBatchCommitter;
 use App\Modules\DataImport\Application\Services\SpreadsheetImportParser;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
 use App\Modules\DataImport\Infrastructure\Models\ImportBatch;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
@@ -14,10 +16,17 @@ class ParseImportBatch implements ShouldQueue
 {
     use Queueable;
 
+    /** @var array<string, mixed>|null */
+    public ?array $authorization = null;
+
+    /** @param array<string, mixed>|null $authorization */
     public function __construct(
         public readonly string $batchId,
         public readonly ?string $locale = null,
-    ) {}
+        ?array $authorization = null,
+    ) {
+        $this->authorization = $authorization;
+    }
 
     public function handle(SpreadsheetImportParser $parser, ImportBatchCommitter $committer): void
     {
@@ -25,19 +34,30 @@ class ParseImportBatch implements ShouldQueue
         app()->setLocale((SupportedLocale::fromCandidate($this->locale) ?? SupportedLocale::default())->value);
         try {
             $batch = ImportBatch::query()->with('files')->findOrFail($this->batchId);
-            $parser->parse($batch);
+            try {
+                app(ImportAuthorization::class)->execute($batch, $this->authorization, function () use ($batch, $parser, $committer): void {
+                    $parser->parse($batch);
 
-            $batch->refresh();
-            if ($batch->status === ImportBatchStatus::Validated) {
-                try {
-                    $committer->dryRun($batch, 100);
-                } catch (\Throwable $exception) {
-                    $batch->update([
-                        'status' => ImportBatchStatus::Failed,
-                    ]);
+                    $batch->refresh();
+                    if ($batch->status === ImportBatchStatus::Validated) {
+                        try {
+                            $committer->dryRun($batch, 100);
+                        } catch (\Throwable $exception) {
+                            $batch->update([
+                                'status' => ImportBatchStatus::Failed,
+                            ]);
 
-                    throw $exception;
+                            throw $exception;
+                        }
+                    }
+                });
+            } catch (AuthorizationException $exception) {
+                if ($this->job !== null) {
+                    $this->fail($exception);
+
+                    return;
                 }
+                throw $exception;
             }
         } finally {
             app()->setLocale($previousLocale);

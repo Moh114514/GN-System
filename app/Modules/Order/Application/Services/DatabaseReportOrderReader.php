@@ -3,7 +3,7 @@
 namespace App\Modules\Order\Application\Services;
 
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
-use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
+use App\Modules\Customer\Application\Contracts\ReportCustomerReader;
 use App\Modules\Order\Application\Contracts\ReportOrderReader;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
@@ -22,9 +22,21 @@ use Illuminate\Support\Facades\DB;
 
 final class DatabaseReportOrderReader implements ReportOrderReader
 {
+    /**
+     * @param  list<int>|null  $ids
+     * @return list<int>
+     */
+    public function visibleOrderIds(?array $ids = null): array
+    {
+        $query = Order::query()->when($ids !== null, fn ($q) => $q->whereKey($ids));
+        app(OrderAccessScope::class)->apply($query);
+
+        return $query->orderBy('id')->pluck('id')->map(fn ($id): int => (int) $id)->all();
+    }
+
     public function __construct(
         private readonly AccessContextResolver $access,
-        private readonly CustomerOrderReferenceReader $customers,
+        private readonly ReportCustomerReader $customers,
     ) {}
 
     public function paginate(ReportQueryData $query, int $perPage, int $page): ReportPageData
@@ -164,8 +176,7 @@ final class DatabaseReportOrderReader implements ReportOrderReader
     {
         $context = $this->access->current();
         abort_unless(
-            $context->hasOrganizationWideReadAccess()
-                || ($context->isBdManager() && in_array($businessGroupId, $context->businessGroupIds, true)),
+            $context->allows('offline.team.view') && ($context->isSuperAdmin() || $context->hasScope('offline.team.view', 'organization_read') || in_array($businessGroupId, $context->businessGroupIds, true)),
             403,
         );
         $ownerIds = array_values(array_unique(array_filter(array_map('intval', $ownerIds), fn (int $id): bool => $id > 0)));
@@ -211,7 +222,7 @@ final class DatabaseReportOrderReader implements ReportOrderReader
     {
         $context = $this->access->current();
         abort_unless(
-            $context->hasOrganizationWideReadAccess() || ($context->isBdManager() && in_array($businessGroupId, $context->businessGroupIds, true)),
+            $context->allows('offline.team.view') && ($context->isSuperAdmin() || $context->hasScope('offline.team.view', 'organization_read') || in_array($businessGroupId, $context->businessGroupIds, true)),
             403,
         );
         $agentIds = array_values(array_unique(array_filter(array_map('intval', $agentIds), static fn (int $id): bool => $id > 0)));
@@ -253,9 +264,9 @@ final class DatabaseReportOrderReader implements ReportOrderReader
     public function directTeamOverview(array $ownerIds, CarbonImmutable $from, CarbonImmutable $to): array
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 403);
+        $context->authorize('direct.team.view');
         $ownerIds = array_values(array_unique(array_filter(array_map('intval', $ownerIds), fn (int $id): bool => $id > 0)));
-        if ($context->isDirectCustomerManager()) {
+        if (! $context->isSuperAdmin() && ! $context->hasScope('direct.team.view', 'organization_read')) {
             $ownerIds = $context->userId === null ? [] : array_values(array_intersect($ownerIds, [$context->userId]));
         }
 
@@ -618,51 +629,18 @@ final class DatabaseReportOrderReader implements ReportOrderReader
     /** @param Builder<Order>|QueryBuilder $query */
     private function applyScope(Builder|QueryBuilder $query): void
     {
-        $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return;
-        }
-
-        if ($context->isDirectCustomerManager()) {
-            $customerIds = $context->userId === null ? [] : $this->customers->directCustomerIdsForOwner($context->userId);
-            $query->where('source_type', 'direct')->whereIn('customer_id', $customerIds);
-
-            return;
-        }
-        if ($context->isCustomerService()) {
-            $query->where('source_type', 'agent')->where('owner_id', $context->userId);
-
-            return;
-        }
-        if (! $context->isBdManager() || $context->agentIds === []) {
-            $query->whereRaw('1 = 0');
-
-            return;
-        }
-
-        $query->where('source_type', 'agent')->whereIn('agent_id', $context->agentIds);
+        app(OrderAccessScope::class)->apply($query);
     }
 
     /** @return Builder<Appointment> */
     private function scopedAppointments(): Builder
     {
-        $context = $this->access->current();
+        $customerIds = $this->customers->visibleCustomerIds();
         $query = Appointment::query();
-        if (! $context->hasOrganizationWideReadAccess()) {
-            if (! $context->hasEffectiveBusinessScope()) {
-                return $query->whereRaw('1 = 0');
-            }
-
-            $query->where(function ($scope) use ($context): void {
-                if ($context->userId !== null) {
-                    $scope->where('owner_id', $context->userId);
-                }
-                if ($context->agentIds !== []) {
-                    $scope->orWhereIn('owner_id', $context->groupUserIds);
-                }
-            });
+        if ($customerIds === []) {
+            return $query->whereRaw('1 = 0');
         }
 
-        return $query;
+        return $query->whereIn('customer_id', $customerIds);
     }
 }

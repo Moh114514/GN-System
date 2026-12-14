@@ -63,7 +63,7 @@ final readonly class CustomerDirectory
             $this->assertAgentCustomerAccess();
         } elseif (($filters['source_type'] ?? null) === 'direct') {
             $context = $this->access->current();
-            abort_unless($context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 403);
+            $context->authorize('direct.customers.view');
         }
         $query = Customer::query()->with(['primaryContact', 'identityDocument', 'currentStatus', 'directChannel']);
         $this->applyScope($query);
@@ -74,9 +74,11 @@ final readonly class CustomerDirectory
         $search = trim((string) ($filters['search'] ?? ''));
         if ($search !== '') {
             $hash = $this->blindIndex->for($search);
+            $sensitive = Customer::query()->select('customers.id');
+            app(CustomerAccessScope::class)->apply($sensitive, 'sensitive.view');
             $contactCustomerIds = $hash === null
                 ? []
-                : CustomerContact::query()->where('lookup_hash', $hash)->pluck('customer_id')->all();
+                : CustomerContact::query()->where('lookup_hash', $hash)->whereIn('customer_id', $sensitive)->pluck('customer_id')->all();
             $query->where(function ($inner) use ($search, $contactCustomerIds): void {
                 $inner->where('name', 'ilike', '%'.$search.'%')
                     ->orWhere('code', 'ilike', '%'.strtoupper($search).'%');
@@ -122,7 +124,9 @@ final readonly class CustomerDirectory
             $validOwnerIds = $this->memberships->activeCustomerServiceUserIds(
                 $businessGroupId !== null
                     ? [$businessGroupId]
-                    : ($context->hasOrganizationWideReadAccess() ? null : $context->businessGroupIds),
+                    : ($context->isSuperAdmin() || $context->hasScope('offline.customers.view', 'organization_read')
+                        ? null
+                        : $context->businessGroupIds),
                 $this->clock->now()->toDateString(),
             );
             $query->whereNotNull('owner_id');
@@ -146,6 +150,9 @@ final readonly class CustomerDirectory
             $query->where('created_at', '<', $createdRange->endExclusive);
         }
         if (($filters['source_type'] ?? null) === 'direct' && ($filters['followup_status'] ?? null) !== null) {
+            $context = $this->access->current();
+            $context->authorize('direct.followups.view');
+            app(CustomerAccessScope::class)->apply($query, 'followups.view');
             $status = (string) $filters['followup_status'];
             $customerIds = $this->followups->customerIdsWithFollowupStatus($status === 'none' ? 'pending' : $status, $this->clock->now());
             if ($status === 'none') {
@@ -157,7 +164,12 @@ final readonly class CustomerDirectory
             }
         }
 
-        if ($context->isCustomerService() && $context->userId !== null) {
+        if (($context->hasScope('offline.customers.view', 'own') || $context->hasScope('offline.customers.view', 'group'))
+            && ! $context->hasScope('offline.customers.view', 'organization_read')
+            && $context->hasScope('offline.customers.update', 'own')
+            && ! $context->hasScope('offline.customers.update', 'group')
+            && ! $context->hasScope('offline.customers.update', 'organization_read')
+            && $context->userId !== null) {
             $query->orderByRaw('CASE WHEN owner_id = ? THEN 0 ELSE 1 END', [$context->userId]);
         }
         $page = $query->orderByDesc('customers.created_at')->orderByDesc('customers.id')->paginate($perPage);
@@ -167,15 +179,25 @@ final readonly class CustomerDirectory
         $ownerIds = $page->getCollection()->pluck('owner_id')->filter()->map(fn ($id): int => (int) $id)->all();
         $ownerLabels = $this->userNames->namesByIds($ownerIds);
 
-        $items = $page->getCollection()->map(function (Customer $customer) use ($agentLabels, $bdLabels, $ownerLabels): array {
+        $items = $page->getCollection()->map(function (Customer $customer) use ($agentLabels, $bdLabels, $ownerLabels, $context): array {
             $bd = $bdLabels[(int) $customer->source_agent_id] ?? null;
+            $prefix = AccessContext::businessPrefix((string) $customer->source_type);
+            $canViewSensitive = $context->canAccess(
+                $prefix.'.customers.sensitive.view',
+                $customer->owner_id === null ? null : (int) $customer->owner_id,
+                $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
+            );
 
             return [
                 'id' => $customer->id,
                 'code' => $customer->code,
                 'name' => $customer->name,
-                'contact_masked' => $this->masker->mask(data_get($customer->primaryContact, 'value_encrypted')),
-                'document_masked' => $this->masker->mask(data_get($customer->identityDocument, 'number_encrypted'), 1, 3),
+                'contact_masked' => $canViewSensitive
+                    ? $this->masker->mask(data_get($customer->primaryContact, 'value_encrypted'))
+                    : __('customers.fallback.restricted'),
+                'document_masked' => $canViewSensitive
+                    ? $this->masker->mask(data_get($customer->identityDocument, 'number_encrypted'), 1, 3)
+                    : __('customers.fallback.restricted'),
                 'status' => $customer->currentStatus === null
                     ? __('customers.fallback.unset')
                     : $this->labels->status((string) $customer->currentStatus->key, $customer->currentStatus->name),
@@ -193,7 +215,7 @@ final readonly class CustomerDirectory
             ];
         });
 
-        if (($filters['source_type'] ?? null) === 'direct') {
+        if (($filters['source_type'] ?? null) === 'direct' && $this->access->current()->allows('direct.followups.view')) {
             $summaries = $this->followups->summariesForCustomers(
                 $items->pluck('id')->map(fn (mixed $id): int => (int) $id)->all(),
                 $this->clock->now(),
@@ -220,7 +242,7 @@ final readonly class CustomerDirectory
     private function assertBusinessGroupVisible(int $businessGroupId, AccessContext $context): void
     {
         abort_unless(
-            $context->hasOrganizationWideReadAccess()
+            ($context->isSuperAdmin() || $context->hasScope('offline.customers.view', 'organization_read'))
                 ? $this->groups->exists($businessGroupId, true)
                 : in_array($businessGroupId, $context->businessGroupIds, true),
             404,
@@ -232,13 +254,14 @@ final readonly class CustomerDirectory
     {
         $this->assertAgentCustomerAccess();
         $agents = array_values($this->agents->activeAgents());
-        $context = $this->access->current();
-        if ($forCustomerList && $context->isCustomerService()) {
-            $ownedAgentIds = Customer::query()->where('source_type', 'agent')
-                ->where('owner_id', $context->userId)->whereNotNull('source_agent_id')
-                ->distinct()->pluck('source_agent_id')->map(fn ($id): int => (int) $id)->all();
-            $ownedAgents = array_fill_keys($ownedAgentIds, true);
-            $agents = array_values(array_filter($agents, static fn (array $agent): bool => isset($ownedAgents[(int) $agent['id']])));
+        if ($forCustomerList) {
+            $visibleCustomers = Customer::query()->where('source_type', 'agent')->whereNotNull('source_agent_id');
+            $this->applyScope($visibleCustomers);
+            $visibleAgentIds = array_fill_keys(
+                $visibleCustomers->distinct()->pluck('source_agent_id')->map(static fn (mixed $id): int => (int) $id)->all(),
+                true,
+            );
+            $agents = array_values(array_filter($agents, static fn (array $agent): bool => isset($visibleAgentIds[(int) $agent['id']])));
         }
 
         return [
@@ -277,8 +300,10 @@ final readonly class CustomerDirectory
     public function directCustomerOptions(bool $includeOwnerCandidates = false): array
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 403);
-        abort_unless(! $includeOwnerCandidates || $context->hasOrganizationWideReadAccess(), 403);
+        $context->authorize('direct.customers.view');
+        abort_unless(! $includeOwnerCandidates
+            || $context->isSuperAdmin()
+            || $context->hasScope('direct.customers.view', 'organization_read'), 403);
         $options = [
             'institutions' => array_values($this->institutions->activeInstitutions()),
             'direct_channels' => DirectCustomerChannel::query()
@@ -317,14 +342,17 @@ final readonly class CustomerDirectory
     public function assertAgentCustomerAccess(): void
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isBdManager() || $context->isCustomerService(), 403);
+        $context->authorize('offline.customers.view');
     }
 
     /** @return array{today: int, overdue: int, upcoming: int} */
     public function directFollowupStats(?int $ownerId = null): array
     {
         $context = $this->access->current();
-        abort_unless($context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 403);
+        $context->authorize('direct.customers.view');
+        if (! $context->allows('direct.followups.view')) {
+            return ['today' => 0, 'overdue' => 0, 'upcoming' => 0];
+        }
         $query = Customer::query()->where('source_type', 'direct');
         $this->applyScope($query);
         if ($ownerId !== null) {
@@ -341,13 +369,28 @@ final readonly class CustomerDirectory
     {
         $users = $this->assignableUsers->eligibleUsers();
         $context = $this->access->current();
-        $groupIds = $context->hasOrganizationWideReadAccess()
+        $groupIds = $context->isSuperAdmin() || $context->hasScope('offline.customers.create', 'organization_read')
             ? null
             : $context->businessGroupIds;
         $allowedIds = $this->memberships->activeCustomerServiceUserIds($groupIds, $this->clock->now()->toDateString());
         $allowed = array_flip($allowedIds);
 
         return array_values(array_filter($users, fn (array $user): bool => isset($allowed[(int) $user['id']])));
+    }
+
+    /** @return list<array{id: int, name: string}> */
+    public function visibleOwnerFilterOptions(): array
+    {
+        $query = Customer::query()->where('source_type', 'agent')->whereNotNull('owner_id');
+        $this->applyScope($query);
+        $ownerIds = $query->distinct()->pluck('owner_id')->map(static fn (mixed $id): int => (int) $id)->all();
+        $names = $this->userNames->namesByIds($ownerIds);
+
+        return collect($names)
+            ->map(fn (string $name, int|string $id): array => ['id' => (int) $id, 'name' => $name])
+            ->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)
+            ->values()
+            ->all();
     }
 
     /** @param list<int|string> $agentIds
@@ -403,7 +446,7 @@ final readonly class CustomerDirectory
     {
         $context = $this->access->current();
         $agentIds = array_column($agents, 'id');
-        if (! $context->hasOrganizationWideReadAccess()) {
+        if (! $context->isSuperAdmin() && ! $context->hasScope('offline.customers.view', 'organization_read')) {
             $agentIds = array_values(array_intersect($agentIds, $context->agentIds));
         }
         $labels = $this->bdLabelsForAgents($agentIds);
@@ -421,6 +464,13 @@ final readonly class CustomerDirectory
         return $options;
     }
 
+    public function canReadCompanyCustomers(): bool
+    {
+        $context = $this->access->current();
+
+        return $context->canAccess('direct.customers.view') || $context->canAccess('offline.customers.view');
+    }
+
     /** @return list<array{id: int, name: string}> */
     public function directOwnerCandidates(): array
     {
@@ -428,14 +478,24 @@ final readonly class CustomerDirectory
     }
 
     /** @return array<string, mixed> */
-    public function profile(int $customerId): array
+    public function profile(int $customerId, string $operation = 'view'): array
     {
         $customer = Customer::query()->with(['primaryContact', 'identityDocument', 'currentStatus', 'directChannel']);
-        $this->applyScope($customer);
+        $this->applyScope($customer, $operation);
         $customer = $customer->findOrFail($customerId);
         $context = $this->access->current();
-        abort_unless($customer->source_type === 'agent' || $context->hasOrganizationWideReadAccess() || $context->isDirectCustomerManager(), 404);
-        $canViewSensitive = $context->canDownloadSensitiveCustomerData($customer->owner_id === null ? null : (int) $customer->owner_id);
+        abort_unless($context->canViewCustomer((string) $customer->source_type, $customer->source_agent_id, $customer->owner_id), 404);
+        if ($operation !== 'view') {
+            abort_unless(
+                $context->canAccess(
+                    AccessContext::businessPrefix((string) $customer->source_type).'.customers.'.$operation,
+                    $customer->owner_id === null ? null : (int) $customer->owner_id,
+                    $customer->source_agent_id === null ? null : (int) $customer->source_agent_id,
+                ),
+                404,
+            );
+        }
+        $canViewSensitive = $context->canAccess(AccessContext::businessPrefix((string) $customer->source_type).'.customers.sensitive.view', $customer->owner_id === null ? null : (int) $customer->owner_id, $customer->source_agent_id === null ? null : (int) $customer->source_agent_id);
 
         $bd = $customer->source_agent_id === null
             ? null
@@ -462,6 +522,7 @@ final readonly class CustomerDirectory
                 : $this->labels->status((string) $customer->currentStatus->key, $customer->currentStatus->name),
             'contact' => $canViewSensitive ? data_get($customer->primaryContact, 'value_encrypted') : null,
             'identity_document' => $canViewSensitive ? data_get($customer->identityDocument, 'number_encrypted') : null,
+            'can_view_sensitive' => $canViewSensitive,
             'project_intention' => $customer->project_intention,
             'notes' => $customer->notes,
             'owner_id' => $customer->owner_id,
@@ -606,10 +667,14 @@ final readonly class CustomerDirectory
         $customer = Customer::query();
         $this->applyScope($customer);
         $customer = $customer->findOrFail($customerId);
+        $context = $this->access->current();
+        $prefix = AccessContext::businessPrefix((string) $customer->source_type);
+        $ownerId = $customer->owner_id === null ? null : (int) $customer->owner_id;
+        $agentId = $customer->source_agent_id === null ? null : (int) $customer->source_agent_id;
         /** @var array<int, array<string, mixed>> $events */
         $events = [
-            ...$this->orders->timelineForCustomer($customerId),
-            ...$this->followups->timelineForCustomer($customerId),
+            ...($context->canAccess($prefix.'.orders.view', $ownerId, $agentId) ? $this->orders->timelineForCustomer($customerId) : []),
+            ...($context->canAccess($prefix.'.followups.view', $ownerId, $agentId) ? $this->followups->timelineForCustomer($customerId) : []),
         ];
 
         $statusIds = CustomerStatusHistory::query()
@@ -734,33 +799,9 @@ final readonly class CustomerDirectory
     }
 
     /** @param Builder<Customer> $query */
-    private function applyScope(Builder $query): void
+    private function applyScope(Builder $query, string $operation = 'view'): void
     {
-        $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return;
-        }
-
-        if ($context->isDirectCustomerManager()) {
-            $query->where('source_type', 'direct')
-                ->where('owner_id', $context->userId);
-
-            return;
-        }
-
-        if ($context->isCustomerService()) {
-            $query->where('owner_id', $context->userId);
-
-            return;
-        }
-
-        if (! $context->isBdManager() || $context->agentIds === []) {
-            $query->whereRaw('1 = 0');
-
-            return;
-        }
-
-        $query->where('source_type', 'agent')->whereIn('source_agent_id', $context->agentIds);
+        app(CustomerAccessScope::class)->apply($query, $operation);
     }
 
     private function statusTransitionKey(int $fromStatusId, int $toStatusId): string

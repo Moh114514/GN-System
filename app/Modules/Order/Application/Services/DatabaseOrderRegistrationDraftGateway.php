@@ -17,6 +17,7 @@ final readonly class DatabaseOrderRegistrationDraftGateway implements OrderRegis
         array $payload,
         int $actorId,
     ): void {
+        app(CustomerOrderRegistrationWorkspace::class)->assertCanSaveDraft($customerId);
         DB::transaction(function () use ($draftId, $customerId, $appointmentId, $institutionId, $payload, $actorId): void {
             $draft = OrderRegistrationDraft::query()->lockForUpdate()->find($draftId);
             if ($draft !== null && ((int) $draft->customer_id !== $customerId || $draft->completed_at !== null)) {
@@ -40,6 +41,7 @@ final readonly class DatabaseOrderRegistrationDraftGateway implements OrderRegis
 
     public function latestOpen(int $customerId): ?array
     {
+        app(CustomerOrderRegistrationWorkspace::class)->assertCanSaveDraft($customerId);
         $draft = OrderRegistrationDraft::query()
             ->where('customer_id', $customerId)
             ->whereNull('completed_at')

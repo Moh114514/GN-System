@@ -8,29 +8,24 @@
                     <h2 class="text-lg font-semibold">{{ __('customers.detail.profile.heading') }}</h2>
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="crm-pill tone-blue">{{ $customer['current_status'] }}</span>
-                        @php
-                            $currentUser = auth()->user();
-                            $isDirectCustomer = ($customer['source_type'] ?? 'agent') === 'direct';
-                            $canOperateCustomer = $currentUser->is_super_admin
-                                || (! $isDirectCustomer && $currentUser->isBdManager())
-                                || ($currentUser->isCustomerService() && (int) $customer['owner_id'] === (int) $currentUser->id)
-                                || ($isDirectCustomer && $currentUser->isDirectCustomerManager() && (int) $customer['owner_id'] === (int) $currentUser->id);
-                            $canReviewCustomer = $currentUser->is_super_admin || (! $isDirectCustomer && $currentUser->isBdManager());
-                        @endphp
-                        @if ($canOperateCustomer)
+                        @if ($canCreateReminder)
                             <flux:button :href="route('reminders.create', ['customer' => $customer['id']])" size="sm" icon="bell-alert" wire:navigate>{{ __('customers.detail.actions.add_followup_reminder') }}</flux:button>
+                        @endif
+                        @if ($canCreateOrder)
                             <flux:modal.trigger name="customer-order-registration">
                                 <flux:button type="button" size="sm" icon="banknotes">{{ __('customers.detail.actions.register_order') }}</flux:button>
                             </flux:modal.trigger>
-                            <flux:button :href="$isDirectCustomer ? route('direct-customers.edit', $customer['id']) : route('customers.edit', $customer['id'])" size="sm" icon="pencil-square" wire:navigate>{{ __('customers.detail.actions.edit_profile') }}</flux:button>
+                        @endif
+                        @if ($canEditProfile)
+                            <flux:button :href="$customer['source_type'] === 'direct' ? route('direct-customers.edit', $customer['id']) : route('customers.edit', $customer['id'])" size="sm" icon="pencil-square" wire:navigate>{{ __('customers.detail.actions.edit_profile') }}</flux:button>
                         @endif
                     </div>
                 </div>
                 <dl class="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.name') }}</dt><dd class="mt-1 font-semibold">{{ $customer['name'] }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.code') }}</dt><dd class="mt-1 font-medium">{{ $customer['code'] }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.contact') }}</dt><dd class="mt-1 font-medium">{{ $customer['contact'] ?: __('customers.fallback.unset') }}</dd></div>
-                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.identity_document') }}</dt><dd class="mt-1 font-medium">{{ $customer['identity_document'] }}</dd></div>
+                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.contact') }}</dt><dd class="mt-1 font-medium">@if (! ($customer['can_view_sensitive'] ?? true))<span class="text-zinc-400 dark:text-zinc-500">{{ __('customers.fallback.restricted') }}</span>@else{{ $customer['contact'] ?: __('customers.fallback.unset') }}@endif</dd></div>
+                    <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.identity_document') }}</dt><dd class="mt-1 font-medium">@if (! ($customer['can_view_sensitive'] ?? true))<span class="text-zinc-400 dark:text-zinc-500">{{ __('customers.fallback.restricted') }}</span>@else{{ $customer['identity_document'] ?: __('customers.fallback.unset') }}@endif</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.birth_date') }}</dt><dd class="mt-1 font-medium">{{ $customer['birth_date'] ?: __('customers.fallback.unset') }}</dd></div>
                     <div><dt class="text-xs text-zinc-500">{{ __('customers.detail.profile.source_type') }}</dt><dd class="mt-1 font-medium">{{ $customer['source_type'] === 'direct' ? ($customer['direct_channel_name'] ?? __('customers.fallback.unknown_source')) : ($customer['source_agent_name'] ?? __('customers.fallback.unknown_agent')) }}</dd></div>
                     @if (($customer['source_type'] ?? 'agent') === 'agent')
@@ -114,7 +109,9 @@
                 @endif
             </section>
 
-            @livewire(\App\Modules\Order\Presentation\Livewire\CustomerAppointmentSchedule::class, ['customerId' => $customer['id']])
+            @if ($canViewAppointment)
+                @livewire(\App\Modules\Order\Presentation\Livewire\CustomerAppointmentSchedule::class, ['customerId' => $customer['id']])
+            @endif
 
             <section class="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <div class="flex flex-wrap items-center justify-between gap-3">
@@ -137,7 +134,7 @@
                                 <h4 class="font-semibold">{{ $event['title'] }}</h4>
                                 <time class="text-xs text-zinc-500">{{ \Carbon\CarbonImmutable::parse($event['occurred_at'])->format('Y-m-d H:i') }}</time>
                             </div>
-                            <p class="mt-1 text-sm text-zinc-600">{{ $event['content'] }}</p>
+                            <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ $event['content'] }}</p>
                             @if (!empty($event['meta']['result']))
                                 <p class="mt-1 text-sm text-zinc-500"><span class="font-medium">{{ __('customers.detail.followup.result') }}:</span> {{ $event['meta']['result'] }}</p>
                             @endif
@@ -158,9 +155,10 @@
         <aside class="space-y-6">
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.status.heading') }}</h3>
-                @if ($canOperateCustomer)
+                @if ($canChangeStatus)
+                    @php($selectedTargetStatus = collect($options['statuses'])->firstWhere('id', (int) $targetStatusId))
                     <form wire:submit="changeStatus" class="mt-4 space-y-3">
-                        <flux:select wire:model="targetStatusId" :label="__('customers.detail.status.target')" required>
+                        <flux:select wire:model.live="targetStatusId" :label="__('customers.detail.status.target')" required>
                             <flux:select.option value="">{{ __('customers.form.select') }}</flux:select.option>
                             @foreach ($options['statuses'] as $status)
                                 @if ($status['key'] !== 'treatment_completed')
@@ -168,6 +166,12 @@
                                 @endif
                             @endforeach
                         </flux:select>
+                        @if (($selectedTargetStatus['key'] ?? null) === 'arrived')
+                            <div>
+                                <flux:input wire:model="statusArrivedAt" type="datetime-local" :label="__('customers.detail.status.arrived_at')" />
+                                <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{{ __('customers.detail.status.arrived_at_hint') }}</p>
+                            </div>
+                        @endif
                         <flux:textarea wire:model="statusReason" :label="__('customers.detail.status.reason')" rows="3" required />
                         <flux:button type="submit" variant="primary" class="w-full">{{ __('customers.detail.status.submit') }}</flux:button>
                     </form>
@@ -175,14 +179,22 @@
                     <p class="mt-3 text-sm text-zinc-500">{{ __('customers.detail.status.read_only') }}</p>
                 @endif
             </section>
-            @if ($canOperateCustomer && (auth()->user()->isCustomerService() || auth()->user()->isDirectCustomerManager()) && (int) $customer['owner_id'] === (int) auth()->id())
+            @if ($rollbackRequest || $canRequestRollback)
                 <section class="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 shadow-sm dark:border-amber-900 dark:bg-amber-950/20">
                     <h3 class="font-semibold">{{ __('customers.detail.status_approval.heading') }}</h3>
                     @if ($rollbackRequest)
                         @php($rollbackStatus = collect($options['statuses'])->firstWhere('id', $rollbackRequest['to_status_id']))
-                        <p class="mt-3 text-sm text-zinc-600">{{ __('customers.detail.status_approval.pending', ['status' => $rollbackStatus['name'] ?? __('customers.fallback.unknown_status'), 'reason' => $rollbackRequest['reason']]) }}</p>
-                        <flux:button wire:click="withdrawRollback" class="mt-3 w-full" variant="ghost">{{ __('customers.detail.status_approval.withdraw') }}</flux:button>
-                    @else
+                        <p class="mt-3 text-sm text-zinc-600 dark:text-zinc-300">{{ __('customers.detail.status_approval.pending', ['status' => $rollbackStatus['name'] ?? __('customers.fallback.unknown_status'), 'reason' => $rollbackRequest['reason']]) }}</p>
+                        @if ($canWithdrawRollback)
+                            <flux:button wire:click="withdrawRollback" class="mt-3 w-full" variant="ghost">{{ __('customers.detail.status_approval.withdraw') }}</flux:button>
+                        @elseif ($canReviewRollback)
+                            <flux:textarea wire:model="rollbackReviewReason" class="mt-3" :label="__('customers.detail.status_approval.review_reason')" rows="2" required />
+                            <div class="mt-3 grid grid-cols-2 gap-2">
+                                <flux:button wire:click="approveRollback" variant="primary">{{ __('customers.detail.status_approval.approve') }}</flux:button>
+                                <flux:button wire:click="rejectRollback" variant="ghost">{{ __('customers.detail.status_approval.reject') }}</flux:button>
+                            </div>
+                        @endif
+                    @elseif ($canRequestRollback)
                         <form wire:submit="requestRollback" class="mt-4 space-y-3">
                             <flux:select wire:model="targetStatusId" :label="__('customers.detail.status_approval.target')" required>
                                 <flux:select.option value="">{{ __('customers.form.select') }}</flux:select.option>
@@ -198,13 +210,14 @@
                     @endif
                 </section>
             @endif
+            @if ($transferRequest || $canExecuteTransfer || $canRequestTransfer)
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.transfer.heading') }}</h3>
                 @if ($transferRequest)
-                    <p class="mt-3 text-sm text-zinc-600">{{ __('customers.detail.transfer.pending', ['owner' => $transferRequest['to_owner_name'], 'reason' => $transferRequest['reason']]) }}</p>
-                    @if ((auth()->user()->isCustomerService() || auth()->user()->isDirectCustomerManager()) && (int) $transferRequest['requested_by'] === (int) auth()->id())
+                    <p class="mt-3 text-sm text-zinc-600 dark:text-zinc-300">{{ __('customers.detail.transfer.pending', ['owner' => $transferRequest['to_owner_name'], 'reason' => $transferRequest['reason']]) }}</p>
+                    @if ($canWithdrawTransfer)
                         <flux:button wire:click="withdrawTransfer" class="mt-3 w-full" variant="ghost">{{ __('customers.detail.transfer.withdraw') }}</flux:button>
-                    @elseif ($canReviewCustomer)
+                    @elseif ($canReviewTransfer)
                         <div class="mt-4 space-y-3">
                             <flux:textarea wire:model="transferReviewReason" :label="__('customers.detail.transfer.review_reason')" rows="2" required />
                             <div class="grid grid-cols-2 gap-2">
@@ -213,8 +226,8 @@
                             </div>
                         </div>
                     @endif
-                @elseif ($canReviewCustomer || (($customer['source_type'] === 'direct' ? auth()->user()->isDirectCustomerManager() : auth()->user()->isCustomerService()) && (int) $customer['owner_id'] === (int) auth()->id()))
-                    <form wire:submit="{{ $canReviewCustomer ? 'directTransfer' : 'requestTransfer' }}" class="mt-4 space-y-3">
+                @elseif ($canExecuteTransfer || $canRequestTransfer)
+                    <form wire:submit="{{ $canExecuteTransfer ? 'directTransfer' : 'requestTransfer' }}" class="mt-4 space-y-3">
                         <flux:select wire:model="transferTargetOwnerId" :label="__('customers.detail.transfer.target')" required>
                             <flux:select.option value="">{{ __('customers.form.select') }}</flux:select.option>
                             @forelse ($ownerCandidates as $owner)
@@ -224,39 +237,28 @@
                             @endforelse
                         </flux:select>
                         <flux:textarea wire:model="transferReason" :label="__('customers.detail.transfer.reason')" rows="3" required />
-                        <flux:button type="submit" class="w-full" variant="{{ $canReviewCustomer ? 'primary' : 'ghost' }}">{{ __('customers.detail.transfer.'.($canReviewCustomer ? 'submit_direct' : 'submit_request')) }}</flux:button>
+                        <flux:button type="submit" class="w-full" variant="{{ $canExecuteTransfer ? 'primary' : 'ghost' }}">{{ __('customers.detail.transfer.'.($canExecuteTransfer ? 'submit_direct' : 'submit_request')) }}</flux:button>
                     </form>
                 @endif
             </section>
-            @if ($canReviewCustomer && $rollbackRequest)
-                <section class="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 shadow-sm dark:border-amber-900 dark:bg-amber-950/20">
-                    <h3 class="font-semibold">{{ __('customers.detail.status_approval.heading') }}</h3>
-                    @php($rollbackStatus = collect($options['statuses'])->firstWhere('id', $rollbackRequest['to_status_id']))
-                    <p class="mt-3 text-sm text-zinc-600">{{ __('customers.detail.status_approval.pending', ['status' => $rollbackStatus['name'] ?? __('customers.fallback.unknown_status'), 'reason' => $rollbackRequest['reason']]) }}</p>
-                    <flux:textarea wire:model="rollbackReviewReason" class="mt-3" :label="__('customers.detail.status_approval.review_reason')" rows="2" required />
-                    <div class="mt-3 grid grid-cols-2 gap-2">
-                        <flux:button wire:click="approveRollback" variant="primary">{{ __('customers.detail.status_approval.approve') }}</flux:button>
-                        <flux:button wire:click="rejectRollback" variant="ghost">{{ __('customers.detail.status_approval.reject') }}</flux:button>
-                    </div>
-                </section>
             @endif
+            @if ($canCreateFollowup)
             <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
                 <h3 class="font-semibold">{{ __('customers.detail.followup.heading') }}</h3>
-                @if ($canOperateCustomer)
-                    <form wire:submit="recordFollowup" class="mt-4 space-y-3">
-                        <flux:input wire:model="followupType" :label="__('customers.detail.followup.type')" required />
-                        <x-date-time-picker wire:model="followedUpOn" :value="$followedUpOn" :label="__('customers.detail.followup.date')" required />
-                        <flux:textarea wire:model="followupContent" :label="__('customers.detail.followup.content')" rows="4" required />
-                        <flux:textarea wire:model="followupResult" :label="__('customers.detail.followup.result')" rows="3" required />
-                        <x-date-time-picker wire:model="nextFollowupAt" mode="datetime" :label="__('customers.detail.followup.next_at')" />
-                        <flux:button type="submit" class="w-full">{{ __('customers.detail.followup.submit') }}</flux:button>
-                    </form>
-                @endif
+                <form wire:submit="recordFollowup" class="mt-4 space-y-3">
+                    <flux:input wire:model="followupType" :label="__('customers.detail.followup.type')" required />
+                    <x-date-time-picker wire:model="followedUpOn" :value="$followedUpOn" :label="__('customers.detail.followup.date')" required />
+                    <flux:textarea wire:model="followupContent" :label="__('customers.detail.followup.content')" rows="4" required />
+                    <flux:textarea wire:model="followupResult" :label="__('customers.detail.followup.result')" rows="3" required />
+                    <x-date-time-picker wire:model="nextFollowupAt" mode="datetime" :label="__('customers.detail.followup.next_at')" />
+                    <flux:button type="submit" class="w-full">{{ __('customers.detail.followup.submit') }}</flux:button>
+                </form>
             </section>
+            @endif
         </aside>
     </div>
 
-    @if ($canOperateCustomer)
+    @if ($canCreateOrder)
         @livewire(\App\Modules\Order\Presentation\Livewire\CustomerOrderRegistration::class, ['customerId' => $customer['id']])
     @endif
 </div>

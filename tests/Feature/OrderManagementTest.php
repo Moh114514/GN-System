@@ -10,6 +10,7 @@ use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Config\Infrastructure\Models\DictionaryItem;
 use App\Modules\Config\Infrastructure\Models\Institution;
@@ -26,6 +27,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -82,7 +84,7 @@ class OrderManagementTest extends TestCase
             ->assertSee('#'.$order->id);
     }
 
-    public function test_order_center_filters_by_creation_or_completion_date_in_application_timezone(): void
+    public function test_order_center_filters_by_creation_or_consumption_date_in_application_timezone(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $user = User::factory()->create();
@@ -129,14 +131,10 @@ class OrderManagementTest extends TestCase
             ->set('dateTo', '2026-09-02')
             ->assertSee('#'.$inside->id)
             ->assertDontSee('#'.$outside->id);
-        $component
-            ->set('dateTo', '')
-            ->set('dateFrom', '')
-            ->set('dateField', 'completed_at')
-            ->set('dateFrom', '2026-09-02')
-            ->set('dateTo', '2026-09-02')
-            ->assertSee('#'.$inside->id)
-            ->assertDontSee('#'.$outside->id);
+        $component->assertDontSee(__('orders.fields.completed_date'));
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage(__('orders.errors.invalid_date_field'));
+        app(OrderManagementWorkspace::class)->paginate(['date_field' => 'completed_at'], 20);
     }
 
     public function test_direct_order_owner_filter_drills_down_without_exposing_other_managers_orders(): void
@@ -201,7 +199,7 @@ class OrderManagementTest extends TestCase
             ->assertDontSee('#'.$orderB->id);
     }
 
-    public function test_completed_order_card_shows_business_date_and_completion_time_separately(): void
+    public function test_completed_order_card_shows_consumption_and_expected_settlement_without_first_registration_time(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $user = User::factory()->create();
@@ -224,8 +222,10 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($user)->test(OrderCenter::class)
             ->assertSee('消费日期')
             ->assertSee('2026-09-22')
-            ->assertSee('首次登记时间')
-            ->assertSee('2026-09-23 14:05')
+            ->assertDontSee('首次登记时间')
+            ->assertDontSee('2026-09-23 14:05')
+            ->assertSee('预计结算日期')
+            ->assertSee('2026-10-10')
             ->assertSee('#'.$order->id);
         $this->assertSame('agent', app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['source_type']);
     }
@@ -251,14 +251,14 @@ class OrderManagementTest extends TestCase
         ]);
 
         Livewire::actingAs($user)->test(OrderCenter::class)
-            ->assertSee('完成日期')
+            ->assertSee('消费日期')
             ->assertSee('2026-09-22')
             ->assertDontSee('2026-09-22 00:00')
             ->assertSee(__('orders.sources.agent').' · '.$agent->name)
             ->assertSee('→')
             ->assertDontSee(__('orders.center.view_details'));
 
-        $this->assertSame('date', app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['completion_precision']);
+        $this->assertSame('date', $order->refresh()->completion_precision);
         $this->assertSame((int) $order->id, (int) app(OrderManagementWorkspace::class)->paginate([], 20)->getCollection()->first()['id']);
     }
 
@@ -550,6 +550,7 @@ class OrderManagementTest extends TestCase
 
     public function test_order_edit_rejects_a_stale_optimistic_lock(): void
     {
+        $this->freezeSecond();
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $admin = User::factory()->superAdmin()->withTwoFactor()->create();
         $owner = User::factory()->create();
@@ -568,11 +569,12 @@ class OrderManagementTest extends TestCase
         $first = Livewire::actingAs($admin)->test(OrderEdit::class, ['order' => $order->id]);
         $stale = Livewire::actingAs($admin)->test(OrderEdit::class, ['order' => $order->id]);
 
+        $this->travel(1)->seconds();
         $first->set('notes', '第一次保存')
             ->set('reason', '先提交的更正')
             ->call('save')
-            ->assertHasNoErrors();
-        $order->newQuery()->whereKey($order->id)->update(['updated_at' => now()->addSecond()]);
+            ->assertHasNoErrors()
+            ->assertRedirect(route('orders.show', $order->id));
         $stale->set('translatorName', '不应保存')
             ->set('reason', '使用过期页面提交')
             ->call('save');
@@ -749,7 +751,7 @@ class OrderManagementTest extends TestCase
             'owner_id' => $user->id,
         ]);
 
-        $this->actingAs($user)->get(route('orders.edit', $order))->assertNotFound();
+        $this->actingAs($user)->get(route('orders.edit', $order))->assertForbidden();
     }
 
     public function test_bd_can_edit_only_orders_for_assigned_agents(): void
@@ -948,6 +950,49 @@ class OrderManagementTest extends TestCase
         $this->actingAs($admin)->get(route('orders.show', $order->id))->assertOk();
     }
 
+    public function test_authorized_employee_can_view_and_restore_only_in_scope_deleted_orders(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $employee = User::factory()->create();
+        $institution = Institution::query()->firstOrFail();
+        $agent = $this->agent();
+        $this->scope($agent, $employee->id);
+        $customer = Customer::query()->create([
+            'code' => 'TEST-JG-0099',
+            'name' => '授权回收站客户',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $employee->id,
+        ]);
+        $order = Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institution->id,
+            'agent_id' => $agent->id,
+            'project_name' => '授权回收站订单',
+            'amount_krw' => 100000,
+            'status' => 'cancelled',
+            'owner_id' => $employee->id,
+            'cancellation_reason' => '客户取消',
+        ]);
+        $order->delete();
+
+        $permissions = app(PermissionManagementGateway::class);
+        foreach (['offline.orders.recycle_bin.view', 'offline.orders.restore'] as $permission) {
+            $permissions->setOverride($employee->id, $permission, 'grant', ['group'], '授权组内回收站恢复', $admin->id, $employee->fresh()->permission_version);
+        }
+
+        $this->actingAs($employee)->get(route('orders.recycle-bin'))
+            ->assertOk()
+            ->assertSee('授权回收站订单');
+
+        Livewire::actingAs($employee)
+            ->test(OrderDetail::class, ['order' => $order->id])
+            ->call('restore')
+            ->assertHasNoErrors();
+
+        $this->assertNotSoftDeleted('orders', ['id' => $order->id]);
+    }
+
     public function test_order_lifecycle_migration_refuses_rollback_when_business_data_exists(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
@@ -1041,6 +1086,45 @@ class OrderManagementTest extends TestCase
         return [$order, $commission];
     }
 
+    public function test_order_center_hides_institution_returns_button_without_permission_and_detail_highlights_settlement_date(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->create(['role' => UserRole::CustomerService]);
+        $institution = Institution::query()->firstOrFail();
+        $agent = $this->agent();
+        $customer = $this->customer($agent, $user->id);
+
+        app(PermissionManagementGateway::class)->setOverride(
+            userId: $user->id,
+            permission: 'institutions.returns.view',
+            effect: 'deny',
+            scopes: [],
+            reason: 'Verify order center button respects institutions.returns.view permission',
+            actorId: User::factory()->superAdmin()->withTwoFactor()->create()->id,
+            expectedVersion: (int) $user->fresh()->permission_version,
+        );
+
+        $this->actingAs($user->fresh())->get(route('orders.index'))
+            ->assertOk()
+            ->assertDontSee(route('institution-returns.index'), false);
+
+        $order = Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institution->id,
+            'agent_id' => $agent->id,
+            'project_name' => '结算高亮订单',
+            'amount_krw' => 150000,
+            'status' => 'completed',
+            'occurred_on' => '2026-08-03',
+            'completed_on' => '2026-08-03',
+            'owner_id' => $user->id,
+        ]);
+
+        $this->actingAs($user)->get(route('orders.show', $order))
+            ->assertOk()
+            ->assertSee('text-red-600', false);
+    }
+
     private function customer(Agent $agent, int $ownerId): Customer
     {
         $this->scope($agent, $ownerId);
@@ -1055,9 +1139,11 @@ class OrderManagementTest extends TestCase
 
     private function scope(Agent $agent, int $ownerId): void
     {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
         $groups = app(BusinessGroupManagementGateway::class);
-        $groupId = $groups->create('ORDER-'.$ownerId.'-'.$agent->id, 'Order test scope', $ownerId, null)['id'];
-        $groups->assignMember($groupId, $ownerId, '2026-01-01', null, 'Order test scope', $ownerId, null);
-        app(AgentBusinessGroupAssignmentGateway::class)->assign($agent->id, $groupId, '2026-01-01', null, 'Order test scope', $ownerId, null);
+        $groupId = $groups->create('ORDER-'.$ownerId.'-'.$agent->id, 'Order test scope', $admin->id, null)['id'];
+        $groups->assignMember($groupId, $ownerId, '2026-01-01', null, 'Order test scope', $admin->id, null);
+        app(AgentBusinessGroupAssignmentGateway::class)->assign($agent->id, $groupId, '2026-01-01', null, 'Order test scope', $admin->id, null);
     }
 }

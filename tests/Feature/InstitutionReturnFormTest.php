@@ -9,6 +9,7 @@ use App\Modules\Agent\Infrastructure\Models\AgentGradeAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
 use App\Modules\Config\Infrastructure\Models\Institution;
@@ -180,7 +181,7 @@ class InstitutionReturnFormTest extends TestCase
         $this->arrive($customer, $user);
         $customer->refresh();
 
-        $generated = app(InstitutionFormTemplateService::class)->generate($institution->id, $customer->id);
+        $generated = $this->generateTemplate($institution->id, $customer->id);
         $spreadsheet = IOFactory::load($generated['path']);
         $sheet = $spreadsheet->getSheetByName('机构回传');
         $metadata = $spreadsheet->getSheetByName('__GN_META');
@@ -596,7 +597,7 @@ class InstitutionReturnFormTest extends TestCase
         $agent = $this->agent($institution);
         $customer = $this->customer($agent, $user);
         $this->arrive($customer, $user);
-        $generated = app(InstitutionFormTemplateService::class)->generate($institution->id, $customer->id);
+        $generated = $this->generateTemplate($institution->id, $customer->id);
         $spreadsheet = IOFactory::load($generated['path']);
         $metaSheet = $spreadsheet->getSheetByName('__GN_META');
         for ($row = 2; $row <= $metaSheet->getHighestRow(); $row++) {
@@ -761,7 +762,7 @@ class InstitutionReturnFormTest extends TestCase
 
     private function workbook(int $institutionId, int $customerId, mixed $date, int $quantity, int $unitPrice, int $amount): string
     {
-        $generated = app(InstitutionFormTemplateService::class)->generate($institutionId, $customerId);
+        $generated = $this->generateTemplate($institutionId, $customerId);
         $spreadsheet = IOFactory::load($generated['path']);
         $sheet = $spreadsheet->getSheetByName('机构回传');
         $sheet->fromArray([
@@ -779,6 +780,19 @@ class InstitutionReturnFormTest extends TestCase
         @unlink($path);
 
         return $contents === false ? '' : $contents;
+    }
+
+    /** @return array{path: string, filename: string, form_uuid: string, template_id: int, metadata: array<string, scalar|null>} */
+    private function generateTemplate(int $institutionId, int $customerId): array
+    {
+        $customer = Customer::query()->findOrFail($customerId);
+        $access = app(AccessContextResolver::class);
+        $context = $access->forUserId((int) $customer->owner_id);
+
+        return $access->using(
+            $context,
+            fn (): array => app(InstitutionFormTemplateService::class)->generate($institutionId, $customerId),
+        );
     }
 
     /** @return array<int, OrderEvidenceUploadData> */
@@ -801,7 +815,13 @@ class InstitutionReturnFormTest extends TestCase
         $verifiedTime = $appointment->arrived_at->format('Y-m-d H:i:s');
         $customerBefore = $customer->fresh()->getAttributes();
         $appointment->update(['arrived_at' => null]);
-        $this->assertFalse(app(CustomerOrderRegistrationWorkspace::class)->context($customer->id)['can_register']);
+        $access = app(AccessContextResolver::class);
+        $context = $access->forUser($user);
+        $registrationContext = $access->using(
+            $context,
+            fn (): array => app(CustomerOrderRegistrationWorkspace::class)->context($customer->id),
+        );
+        $this->assertFalse($registrationContext['can_register']);
         $arguments = ['appointment' => $appointment->id, '--arrived-at' => $verifiedTime];
         $this->assertSame(0, Artisan::call('app:backfill-appointment-arrival', $arguments));
         $this->assertNull($appointment->fresh()->arrived_at);

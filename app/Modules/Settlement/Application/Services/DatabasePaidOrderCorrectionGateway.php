@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Application\Services;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Settlement\Application\Contracts\PaidOrderCorrectionGateway;
 use App\Modules\Settlement\Application\Data\PaidOrderCorrectionData;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -19,7 +20,15 @@ final readonly class DatabasePaidOrderCorrectionGateway implements PaidOrderCorr
 
     public function record(PaidOrderCorrectionData $data): void
     {
-        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $context = $this->access->current();
+        $context->authorize('settlements.paid_orders.correct');
+        abort_unless($context->userId === $data->actorId, 403);
+        $context->authorizeResource(
+            AccessContext::businessPrefix($data->sourceType).'.orders.correct',
+            $data->customerOwnerId,
+            $data->agentId,
+        );
+        $context->authorizeResource('settlements.paid_orders.correct', $data->customerOwnerId, $data->agentId);
         DB::transaction(function () use ($data): void {
             $existing = SettlementAdjustment::query()
                 ->where('adjustment_key', $data->correctionKey)

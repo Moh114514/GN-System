@@ -10,11 +10,7 @@ final class EnsureInstitutionSalesReadAccess
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $user = $request->user();
-        abort_unless(
-            $user?->isSuperAdmin() || $user?->isOperationsDirector(),
-            403,
-        );
+        abort_unless($request->user()?->hasPermission('institutions.sales.view'), 403);
 
         return $next($request);
     }

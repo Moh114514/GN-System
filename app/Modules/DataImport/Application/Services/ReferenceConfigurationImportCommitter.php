@@ -5,6 +5,7 @@ namespace App\Modules\DataImport\Application\Services;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\ReferenceConfigurationImportGateway as AgentReferences;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\ReferenceConfigurationImportGateway as ConfigReferences;
 use App\Modules\DataImport\Application\Exceptions\DryRunRollback;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
@@ -63,6 +64,7 @@ final readonly class ReferenceConfigurationImportCommitter
 
     public function commit(ImportBatch $batch, ?string $ipAddress, ?int $committedBy = null): void
     {
+        app(AccessContextResolver::class)->forUserId($committedBy ?? $batch->created_by)->authorize('imports.reference.commit');
         try {
             $this->assertValidated($batch, true);
             $batch->update(['status' => ImportBatchStatus::Committing]);

@@ -7,12 +7,20 @@ use App\Modules\Agent\Application\Contracts\AgentBusinessGroupAssignmentGateway;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Auth\Application\Contracts\BusinessGroupManagementGateway;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
+use App\Modules\Auth\Application\Data\SystemOperation;
+use App\Modules\Auth\Infrastructure\Models\BusinessRole;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Config\Infrastructure\Models\NotificationRecipientConfig;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
+use App\Modules\Order\Application\Contracts\ReminderSourceReader;
+use App\Modules\Order\Application\Data\CompletedOrderItemData;
+use App\Modules\Order\Application\Data\CompletedOrderRegistrationData;
+use App\Modules\Order\Application\Services\CompletedOrderRegistrar;
 use App\Modules\Order\Application\Services\CustomerAppointmentScheduleWorkspace;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
@@ -32,10 +40,12 @@ use App\Modules\Reminder\Jobs\SendReminderNotification;
 use App\Modules\Reminder\Presentation\Livewire\ReminderCenter;
 use App\Modules\Reminder\Presentation\Livewire\ReminderConfiguration;
 use App\Modules\Reminder\Presentation\Livewire\ReminderCreate;
+use App\Modules\Settlement\Application\Contracts\DirectCommissionConfigurationGateway;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -84,6 +94,7 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'project_intention' => '皮肤管理',
         ]);
+        Auth::login($this->user);
     }
 
     protected function tearDown(): void
@@ -94,12 +105,31 @@ class PhaseFiveReminderTest extends TestCase
 
     private function useDirectCustomer(): void
     {
+        $roleIds = BusinessRole::query()->whereIn('key', ['customer_service', 'direct_customer_manager'])->pluck('id')->map(fn ($id): int => (int) $id)->all();
+        app(PermissionManagementGateway::class)->assignRoles($this->user->id, $roleIds, 'Direct-customer reminder fixture', $this->admin->id, $this->user->fresh()->permission_version);
         $this->customer->update([
             'source_type' => 'direct',
             'source_agent_id' => null,
             'direct_channel_id' => DirectCustomerChannel::query()->firstOrFail()->id,
         ]);
         $this->customer->refresh();
+    }
+
+    private function materializeAsSystem(?CarbonImmutable $at = null): int
+    {
+        $actor = Auth::user();
+        Auth::logout();
+
+        try {
+            return app(AccessContextResolver::class)->asSystem(
+                SystemOperation::ReminderMaterialization,
+                fn (): int => app(ReminderScheduler::class)->materialize($at),
+            );
+        } finally {
+            if ($actor instanceof User) {
+                Auth::login($actor);
+            }
+        }
     }
 
     private function createDirectCustomer(string $code = 'REMIND-DIRECT-0001'): Customer
@@ -308,9 +338,8 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'status' => 'scheduled',
         ]);
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseHas('reminders', ['title' => '到院前一天联系客户', 'due_at' => '2026-08-03 18:00:00', 'assigned_to' => $this->user->id]);
         $this->assertDatabaseHas('reminders', ['title' => '今日客服联系客户并确认到店', 'due_at' => '2026-08-04 09:00:00', 'assigned_to' => $this->user->id]);
         $this->assertDatabaseHas('reminders', ['notes' => '预计到院时间：2026-08-04 10:00']);
@@ -329,9 +358,8 @@ class PhaseFiveReminderTest extends TestCase
         ]);
         CarbonImmutable::setTestNow('2026-08-01 20:00:00');
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseCount('reminders', 2);
         $this->assertDatabaseHas('reminders', [
             'appointment_id' => Appointment::query()->firstOrFail()->id,
@@ -353,9 +381,8 @@ class PhaseFiveReminderTest extends TestCase
             ]);
         }
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(4, $scheduler->materialize());
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(4, $this->materializeAsSystem());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertSame(4, Reminder::query()->where('reminder_type', 'appointment')->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $this->customer->id)->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $directCustomer->id)->count());
@@ -379,9 +406,216 @@ class PhaseFiveReminderTest extends TestCase
             ]);
         }
 
-        $this->assertSame(2, app(ReminderScheduler::class)->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
         $this->assertSame(0, Reminder::query()->where('customer_id', $this->customer->id)->where('reminder_type', 'post_treatment')->count());
         $this->assertSame(2, Reminder::query()->where('customer_id', $directCustomer->id)->where('reminder_type', 'post_treatment')->count());
+    }
+
+    public function test_october_consumption_recorded_in_december_creates_no_expired_post_treatment_reminders(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-12-10 10:00:00');
+        $order = $this->directCompletedOrder('2026-10-05');
+
+        app(DatabaseTreatmentReminderGateway::class)->schedule($this->treatmentData($order, '2026-10-05'));
+
+        $this->assertSame(0, Reminder::query()->where('order_id', $order->id)->count());
+        $this->assertDatabaseCount('reminder_events', 0);
+    }
+
+    public function test_post_treatment_reminder_keeps_the_seven_day_schedule_from_the_consumption_date(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-08 08:00:00');
+        $order = $this->directCompletedOrder('2026-11-05');
+
+        app(DatabaseTreatmentReminderGateway::class)->schedule($this->treatmentData($order, '2026-11-05'));
+
+        $this->assertDatabaseHas('reminders', [
+            'order_id' => $order->id,
+            'reminder_type' => 'post_treatment',
+            'priority' => 1,
+            'due_at' => '2026-11-12 09:00:00',
+            'status' => 'pending',
+        ]);
+        $this->assertDatabaseHas('reminders', [
+            'order_id' => $order->id,
+            'reminder_type' => 'post_treatment',
+            'priority' => 2,
+            'due_at' => '2026-12-05 09:00:00',
+        ]);
+    }
+
+    public function test_post_treatment_reminder_keeps_the_thirty_day_schedule_after_the_seven_day_moment_passed(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-25 08:00:00');
+        $order = $this->directCompletedOrder('2026-11-05');
+
+        app(DatabaseTreatmentReminderGateway::class)->schedule($this->treatmentData($order, '2026-11-05'));
+
+        $this->assertSame(1, Reminder::query()->where('order_id', $order->id)->count());
+        $this->assertDatabaseHas('reminders', [
+            'order_id' => $order->id,
+            'priority' => 2,
+            'due_at' => '2026-12-05 09:00:00',
+        ]);
+        $this->assertDatabaseMissing('reminders', [
+            'order_id' => $order->id,
+            'due_at' => '2026-11-12 09:00:00',
+        ]);
+    }
+
+    public function test_post_treatment_reminder_is_skipped_once_its_due_moment_has_passed_on_the_same_day(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-12 09:30:00');
+
+        $dueEarlierToday = $this->directCompletedOrder('2026-11-05', '当天已过时刻');
+        app(DatabaseTreatmentReminderGateway::class)->schedule($this->treatmentData($dueEarlierToday, '2026-11-05'));
+
+        $this->assertDatabaseMissing('reminders', [
+            'order_id' => $dueEarlierToday->id,
+            'due_at' => '2026-11-12 09:00:00',
+        ]);
+        $this->assertDatabaseHas('reminders', [
+            'order_id' => $dueEarlierToday->id,
+            'due_at' => '2026-12-05 09:00:00',
+        ]);
+
+        $dueTomorrow = $this->directCompletedOrder('2026-11-06', '次日到期');
+        app(DatabaseTreatmentReminderGateway::class)->schedule($this->treatmentData($dueTomorrow, '2026-11-06'));
+
+        $this->assertDatabaseHas('reminders', [
+            'order_id' => $dueTomorrow->id,
+            'due_at' => '2026-11-13 09:00:00',
+        ]);
+    }
+
+    public function test_agent_customers_never_receive_post_treatment_reminders(): void
+    {
+        CarbonImmutable::setTestNow('2026-08-02 08:00:00');
+        $order = Order::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => Institution::query()->firstOrFail()->id,
+            'agent_id' => $this->agent->id,
+            'source_type' => 'agent',
+            'project_name' => '代理商术后项目',
+            'amount_krw' => 10000,
+            'completed_on' => '2026-08-01',
+            'occurred_on' => '2026-08-01',
+            'owner_id' => $this->user->id,
+            'status' => 'completed',
+        ]);
+
+        app(DatabaseTreatmentReminderGateway::class)->schedule(new CompletedTreatmentData(
+            orderId: $order->id,
+            customerId: $this->customer->id,
+            projectName: '代理商术后项目',
+            completedOn: CarbonImmutable::parse('2026-08-01'),
+            ownerId: $this->user->id,
+            actorId: $this->user->id,
+            sourceType: 'agent',
+        ));
+
+        $this->assertSame(0, Reminder::query()->where('order_id', $order->id)->count());
+        $this->assertDatabaseCount('reminder_events', 0);
+    }
+
+    public function test_repeated_completion_of_the_same_visit_keeps_idempotent_post_treatment_reminders(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-08-02 08:00:00');
+        $order = $this->directCompletedOrder('2026-08-01');
+        $gateway = app(DatabaseTreatmentReminderGateway::class);
+        $data = new CompletedTreatmentData(
+            orderId: $order->id,
+            customerId: $this->customer->id,
+            projectName: '皮肤管理',
+            completedOn: CarbonImmutable::parse('2026-08-01'),
+            ownerId: $this->user->id,
+            actorId: $this->user->id,
+            sourceType: 'direct',
+            visitId: 9001,
+        );
+
+        $gateway->schedule($data);
+        $gateway->schedule($data);
+        $gateway->schedule($data);
+
+        $this->assertSame(2, Reminder::query()->where('order_id', $order->id)->count());
+        $this->assertSame(2, Reminder::query()->where('order_id', $order->id)->distinct()->count('dedupe_key'));
+        $this->assertDatabaseCount('reminder_events', 2);
+    }
+
+    public function test_post_treatment_reminders_follow_the_consumption_date_instead_of_the_appointment_date(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-08 08:00:00');
+        Auth::login($this->admin);
+        app(DirectCommissionConfigurationGateway::class)->saveRate(
+            rateBps: 1000,
+            effectiveFrom: CarbonImmutable::parse('2026-01-01'),
+            effectiveUntil: null,
+            reason: '术后提醒按消费日期计算的用例前置费率',
+            actorId: $this->admin->id,
+            ipAddress: null,
+        );
+        $institution = Institution::query()->firstOrFail();
+        $appointment = Appointment::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => $institution->id,
+            'scheduled_at' => '2026-11-20 10:00:00',
+            'owner_id' => $this->user->id,
+            'status' => 'scheduled',
+        ]);
+
+        $orderId = app(CompletedOrderRegistrar::class)->register(new CompletedOrderRegistrationData(
+            customerId: $this->customer->id,
+            institutionId: $institution->id,
+            agentId: null,
+            items: [new CompletedOrderItemData('皮肤管理', 10000)],
+            occurredOn: CarbonImmutable::parse('2026-11-05'),
+            actorId: $this->admin->id,
+            ipAddress: null,
+            ownerId: $this->user->id,
+            source: 'reminder_consumption_date',
+            appointmentId: $appointment->id,
+        ));
+
+        $this->assertSame('2026-11-05', Order::query()->findOrFail($orderId)->occurred_on->toDateString());
+        $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-12 09:00:00']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-12-05 09:00:00']);
+        $this->assertDatabaseMissing('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-27 09:00:00']);
+    }
+
+    private function directCompletedOrder(string $completedOn, string $projectName = '皮肤管理'): Order
+    {
+        return Order::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => Institution::query()->firstOrFail()->id,
+            'agent_id' => null,
+            'source_type' => 'direct',
+            'project_name' => $projectName,
+            'amount_krw' => 10000,
+            'completed_on' => $completedOn,
+            'occurred_on' => $completedOn,
+            'owner_id' => $this->user->id,
+            'status' => 'completed',
+        ]);
+    }
+
+    private function treatmentData(Order $order, string $completedOn): CompletedTreatmentData
+    {
+        return new CompletedTreatmentData(
+            orderId: $order->id,
+            customerId: $this->customer->id,
+            projectName: (string) $order->project_name,
+            completedOn: CarbonImmutable::parse($completedOn),
+            ownerId: $this->user->id,
+            actorId: $this->user->id,
+            sourceType: 'direct',
+        );
     }
 
     public function test_automatic_reminder_rules_apply_to_direct_customers_but_never_agent_customers(): void
@@ -408,7 +642,7 @@ class PhaseFiveReminderTest extends TestCase
             );
         }
 
-        app(ReminderScheduler::class)->materialize();
+        $this->materializeAsSystem();
 
         $this->assertSame(0, Reminder::query()->where('customer_id', $this->customer->id)->where('source_type', 'rule')->count());
         $this->assertGreaterThan(0, Reminder::query()->where('customer_id', $directCustomer->id)->where('source_type', 'rule')->count());
@@ -459,8 +693,7 @@ class PhaseFiveReminderTest extends TestCase
             'owner_id' => $this->user->id,
             'status' => 'scheduled',
         ]);
-        $scheduler = app(ReminderScheduler::class);
-        $scheduler->materialize();
+        $this->materializeAsSystem();
         $old = Reminder::query()->where('appointment_id', $appointment->id)->firstOrFail();
 
         app(CustomerAppointmentScheduleWorkspace::class)->reschedule(
@@ -568,8 +801,7 @@ class PhaseFiveReminderTest extends TestCase
             $this->admin->id,
         );
 
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(2, $scheduler->materialize());
+        $this->assertSame(2, $this->materializeAsSystem());
         $this->assertSame(2, Reminder::query()->where('reminder_type', 'holiday_date')->count());
         $this->assertDatabaseHas('reminders', [
             'reminder_type' => 'holiday_date',
@@ -580,9 +812,9 @@ class PhaseFiveReminderTest extends TestCase
         $this->assertDatabaseHas('reminders', ['due_at' => '2026-08-03 10:00:00', 'assigned_to' => $this->user->id]);
 
         CarbonImmutable::setTestNow('2026-08-02 09:30:00');
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         CarbonImmutable::setTestNow('2026-08-03 11:00:00');
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertSame(2, Reminder::query()->where('reminder_type', 'holiday_date')->count());
     }
 
@@ -604,7 +836,7 @@ class PhaseFiveReminderTest extends TestCase
         $rule = ReminderRule::query()->where('name', '停用节日规则')->firstOrFail();
         $manager->toggleRule($rule->id, $this->admin->id);
 
-        $this->assertSame(0, app(ReminderScheduler::class)->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseMissing('reminders', ['rule_id' => $rule->id]);
 
         $this->expectException(\DomainException::class);
@@ -639,8 +871,7 @@ class PhaseFiveReminderTest extends TestCase
             $this->admin->id,
         );
         $rule = ReminderRule::query()->where('name', '可调整节日规则')->firstOrFail();
-        $scheduler = app(ReminderScheduler::class);
-        $this->assertSame(1, $scheduler->materialize());
+        $this->assertSame(1, $this->materializeAsSystem());
         $reminder = Reminder::query()->where('rule_id', $rule->id)->firstOrFail();
         $historical = $reminder->replicate();
         $historical->fill([
@@ -667,7 +898,7 @@ class PhaseFiveReminderTest extends TestCase
         $this->assertSame('2026-08-06 10:00', $reminder->due_at->format('Y-m-d H:i'));
         $this->assertSame('completed', $historical->refresh()->status);
         $this->assertSame('2026-08-04 09:00', $historical->due_at->format('Y-m-d H:i'));
-        $this->assertSame(0, $scheduler->materialize());
+        $this->assertSame(0, $this->materializeAsSystem());
         $this->assertDatabaseHas('reminder_events', ['reminder_id' => $reminder->id, 'event' => 'rescheduled']);
     }
 
@@ -744,7 +975,8 @@ class PhaseFiveReminderTest extends TestCase
             'event_key' => 'reminder:'.$reminder->id,
         ]);
         Http::assertSent(fn ($request): bool => str_contains($request->url(), 'timestamp=') && str_contains($request->url(), 'sign='));
-        Http::assertSent(fn ($request): bool => str_contains((string) $request->data()['markdown']['text'], '고객:')
+        Http::assertSent(fn ($request): bool => str_contains((string) $request->data()['markdown']['text'], trans('permissions.notification_external', [], 'ko_KR'))
+            && ! str_contains((string) $request->data()['markdown']['text'], $this->customer->name)
             && str_contains((string) $request->data()['markdown']['text'], '@dt-owner-1')
             && $request->data()['at'] === ['atUserIds' => ['dt-owner-1'], 'isAtAll' => false]);
     }
@@ -1219,7 +1451,7 @@ class PhaseFiveReminderTest extends TestCase
             2,
             $this->admin->id,
         );
-        app(ReminderScheduler::class)->materialize();
+        $this->materializeAsSystem();
         $reminder = Reminder::query()->where('title', '生日关怀')->firstOrFail();
         $this->assertSame('2026-08-02 09:00', $reminder->due_at->format('Y-m-d H:i'));
 
@@ -1238,5 +1470,62 @@ class PhaseFiveReminderTest extends TestCase
         );
         $this->assertSame('生日关怀', $reminder->refresh()->title);
         $this->assertDatabaseHas('activity_log', ['log_name' => 'reminder-configuration', 'subject_id' => $rule->id]);
+    }
+
+    public function test_post_procedure_rule_prefers_occurred_on_and_skips_past_due_backfill(): void
+    {
+        $this->useDirectCustomer();
+        $institutionId = Institution::query()->firstOrFail()->id;
+
+        // Order occurred on 2026-08-01 (now is 2026-08-01 08:00), completed_on is earlier (2026-07-10).
+        Order::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => $institutionId,
+            'agent_id' => null,
+            'source_type' => 'direct',
+            'project_name' => '发生日优先项目',
+            'amount_krw' => 20000,
+            'occurred_on' => '2026-08-01',
+            'completed_on' => '2026-07-10',
+            'owner_id' => $this->user->id,
+            'status' => 'completed',
+        ]);
+
+        $sourceOrders = app(ReminderSourceReader::class)->completedOrders();
+        $this->assertCount(1, $sourceOrders);
+        $this->assertSame('2026-08-01', $sourceOrders[0]->completedOn->toDateString());
+
+        $rules = app(ReminderRuleManager::class);
+        // Same day at 07:00 is already before current time 08:00 -> must NOT backfill.
+        $rules->saveRule(
+            null,
+            '过期术后规则',
+            'date_offset',
+            ['field' => 'completed_on', 'offset_days' => 0, 'time' => '07:00'],
+            'all_customers',
+            [],
+            '不应补发术后提醒',
+            null,
+            2,
+            $this->admin->id,
+        );
+        // Future day (+3 days) -> must schedule.
+        $rules->saveRule(
+            null,
+            '未来术后规则',
+            'date_offset',
+            ['field' => 'completed_on', 'offset_days' => 3, 'time' => '09:00'],
+            'all_customers',
+            [],
+            '未来术后回访',
+            null,
+            2,
+            $this->admin->id,
+        );
+
+        $this->materializeAsSystem();
+
+        $this->assertDatabaseMissing('reminders', ['title' => '不应补发术后提醒']);
+        $this->assertDatabaseHas('reminders', ['title' => '未来术后回访']);
     }
 }

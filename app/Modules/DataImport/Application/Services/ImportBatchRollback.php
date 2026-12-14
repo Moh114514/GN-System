@@ -4,6 +4,7 @@ namespace App\Modules\DataImport\Application\Services;
 
 use App\Modules\Agent\Application\Contracts\AgentImportGateway;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Application\Contracts\CatalogImportGateway;
 use App\Modules\Customer\Application\Contracts\CustomerImportGateway;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
@@ -28,6 +29,7 @@ final readonly class ImportBatchRollback
 
     public function rollback(ImportBatch $batch, int $userId): void
     {
+        app(AccessContextResolver::class)->forUserId($userId)->authorize('imports.historical.rollback');
         if (($batch->kind ?? 'historical') !== 'historical' || ! $batch->canRollback()) {
             throw new RuntimeException('该批次不在允许回滚的 24 小时窗口内。');
         }

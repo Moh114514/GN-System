@@ -56,13 +56,17 @@ final readonly class DatabaseNotificationRecipientGateway implements Notificatio
     {
         return InternalNotification::query()->where('user_id', $userId)->whereNull('read_at')
             ->orderByDesc('created_at')->limit(max(1, min($limit, 20)))->get()
-            ->map(fn (InternalNotification $notification): array => [
-                'id' => (int) $notification->id,
-                'title' => (string) $notification->title,
-                'body' => (string) $notification->body,
-                'link' => $notification->link === null ? null : (string) $notification->link,
-                'created_at' => $notification->created_at?->toIso8601String(),
-            ])->all();
+            ->map(function (InternalNotification $notification) use ($userId): array {
+                $visible = app(NotificationVisibility::class)->allows($userId, (string) $notification->event_key, $notification->link);
+
+                return [
+                    'id' => (int) $notification->id,
+                    'title' => $visible ? (string) $notification->title : __('permissions.notification_title'),
+                    'body' => $visible ? (string) $notification->body : __('permissions.notification_body'),
+                    'link' => ! $visible || $notification->link === null ? null : (string) $notification->link,
+                    'created_at' => $notification->created_at?->toIso8601String(),
+                ];
+            })->all();
     }
 
     public function unreadCountForUser(int $userId): int
@@ -79,7 +83,7 @@ final readonly class DatabaseNotificationRecipientGateway implements Notificatio
         }
         $notification->update(['read_at' => $notification->read_at ?? now()]);
 
-        return $notification->link === null ? null : (string) $notification->link;
+        return ! app(NotificationVisibility::class)->allows($userId, (string) $notification->event_key, $notification->link) || $notification->link === null ? null : (string) $notification->link;
     }
 
     public function markReminderNotificationReadForUser(int $reminderId, int $userId): void
@@ -100,8 +104,9 @@ final readonly class DatabaseNotificationRecipientGateway implements Notificatio
             ->whereIn('dingtalk_mention_type', ['user_id', 'mobile'])
             ->whereNotNull('dingtalk_mention_value')
             ->where('dingtalk_mention_value', '<>', '')
-            ->get(['dingtalk_mention_type', 'dingtalk_mention_value'])
+            ->get(['id', 'dingtalk_mention_type', 'dingtalk_mention_value'])
             ->map(static fn (User $user): array => [
+                'user_id' => (int) $user->id,
                 'type' => (string) $user->dingtalk_mention_type,
                 'value' => (string) $user->dingtalk_mention_value,
             ])

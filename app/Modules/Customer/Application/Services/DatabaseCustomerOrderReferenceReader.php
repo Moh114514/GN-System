@@ -10,8 +10,19 @@ use Illuminate\Database\Eloquent\Builder;
 
 final class DatabaseCustomerOrderReferenceReader implements CustomerOrderReferenceReader
 {
+    public function followupVisibleCustomerIds(array $ids): array
+    {
+        $context = app(AccessContextResolver::class)->current();
+        if (! $context->allowsAny(['direct.followups.view', 'offline.followups.view'])) {
+            return [];
+        }
+        $query = Customer::query()->whereKey($ids);
+        app(CustomerAccessScope::class)->apply($query, 'followups.view', $context);
+
+        return $query->orderBy('id')->pluck('id')->map(fn ($id): int => (int) $id)->all();
+    }
+
     public function __construct(
-        private readonly AccessContextResolver $access,
         private readonly CustomerLabelLocalizer $labels,
     ) {}
 
@@ -20,6 +31,12 @@ final class DatabaseCustomerOrderReferenceReader implements CustomerOrderReferen
         $customer = $this->scoped()->with(['currentStatus', 'directChannel'])->findOrFail($customerId);
 
         return $this->serializeCustomer($customer);
+    }
+
+    public function customerIdsForOwner(int $ownerId, string $sourceType): array
+    {
+        return Customer::query()->where('source_type', $sourceType)->where('owner_id', $ownerId)
+            ->orderBy('id')->pluck('id')->map(fn ($id): int => (int) $id)->all();
     }
 
     public function customersForOrders(array $ids): array
@@ -95,6 +112,20 @@ final class DatabaseCustomerOrderReferenceReader implements CustomerOrderReferen
             ->all();
     }
 
+    public function visibleAgentIds(): array
+    {
+        $context = app(AccessContextResolver::class)->current();
+        if (! $context->allows('offline.customers.view')) {
+            return [];
+        }
+
+        $query = Customer::query()->where('source_type', 'agent')->whereNotNull('source_agent_id');
+        app(CustomerAccessScope::class)->apply($query, 'view', $context);
+
+        return $query->distinct()->orderBy('source_agent_id')->pluck('source_agent_id')
+            ->map(fn ($id): int => (int) $id)->all();
+    }
+
     /** @return array{id: int, code: string, name: string, source_type: string, source_agent_id: int|null, direct_channel_id: int|null, direct_channel_name: string|null, owner_id: int|null, current_status_key: string|null, current_status: string|null, arrived_at: string|null} */
     private function serializeCustomer(Customer $customer): array
     {
@@ -118,23 +149,9 @@ final class DatabaseCustomerOrderReferenceReader implements CustomerOrderReferen
     /** @return Builder<Customer> */
     private function scoped(): Builder
     {
-        $context = $this->access->current();
-        if ($context->hasOrganizationWideReadAccess()) {
-            return Customer::query();
-        }
+        $query = Customer::query();
+        app(CustomerAccessScope::class)->apply($query);
 
-        if ($context->isDirectCustomerManager()) {
-            return Customer::query()->where('source_type', 'direct')->where('owner_id', $context->userId);
-        }
-
-        if ($context->isCustomerService()) {
-            return Customer::query()->where('owner_id', $context->userId);
-        }
-
-        if (! $context->isBdManager() || $context->agentIds === []) {
-            return Customer::query()->whereRaw('1 = 0');
-        }
-
-        return Customer::query()->where('source_type', 'agent')->whereIn('source_agent_id', $context->agentIds);
+        return $query;
     }
 }

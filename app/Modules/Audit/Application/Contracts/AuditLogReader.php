@@ -8,6 +8,9 @@ use Illuminate\Pagination\LengthAwarePaginator;
 
 interface AuditLogReader
 {
+    /** @return list<array<string, mixed>> */
+    public function permissionChanges(int $page = 1): array;
+
     /** @return LengthAwarePaginator<int, AuditLogEntryData> */
     public function paginate(AuditLogFilterData $filters, int $perPage): LengthAwarePaginator;
 

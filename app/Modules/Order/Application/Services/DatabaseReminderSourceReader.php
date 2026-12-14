@@ -31,14 +31,14 @@ final class DatabaseReminderSourceReader implements ReminderSourceReader
     {
         return Order::query()
             ->where('status', 'completed')
-            ->whereNotNull('completed_on')
+            ->where(fn ($query) => $query->whereNotNull('occurred_on')->orWhereNotNull('completed_on'))
             ->orderBy('id')
             ->get()
             ->map(fn (Order $order): ReminderOrderSourceData => new ReminderOrderSourceData(
                 id: (int) $order->id,
                 customerId: (int) $order->customer_id,
                 projectName: (string) $order->project_name,
-                completedOn: CarbonImmutable::parse($order->completed_on),
+                completedOn: CarbonImmutable::parse($order->occurred_on ?? $order->completed_on),
                 ownerId: $order->owner_id === null ? null : (int) $order->owner_id,
                 sourceType: (string) $order->source_type,
                 visitId: $order->appointment_id === null ? null : (int) $order->appointment_id,

@@ -6,6 +6,13 @@ use Carbon\CarbonImmutable;
 
 interface ReportCustomerReader
 {
+    /** @param list<int>|null $ids @return list<int> */
+    /**
+     * @param  list<int>|null  $ids
+     * @return list<int>
+     */
+    public function visibleCustomerIds(?array $ids = null): array;
+
     /**
      * @return array{
      *   total: int,
@@ -31,8 +38,11 @@ interface ReportCustomerReader
     public function customerOptions(): array;
 
     /**
+     * period_total counts customers created inside the range and drives the source mix;
+     * total_customers counts all customers created up to the range end and is display-only.
+     *
      * @return array{
-     *   new_customers: int,
+     *   period_total: int,
      *   active_customers: int,
      *   total_customers: int,
      *   customer_source_counts: array<string, int>,
@@ -40,9 +50,6 @@ interface ReportCustomerReader
      * }
      */
     public function dashboard(CarbonImmutable $from, CarbonImmutable $to): array;
-
-    /** @return array{month: int, quarter: int} */
-    public function calendarNewCustomers(CarbonImmutable $asOf): array;
 
     /**
      * @return array{

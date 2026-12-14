@@ -28,14 +28,14 @@
                 <flux:input wire:model="projectIntention" :label="__('customers.form.fields.project_intention')" />
                 <flux:input wire:model="contact" :label="__('customers.form.fields.contact')" />
                 <flux:input wire:model="identityDocument" :label="__('customers.form.fields.identity_document')" required />
-                @if (! $customerId && ! auth()->user()->isCustomerService())
+                @if (! $customerId && $canChooseOwner)
                     <flux:select wire:model="ownerId" :label="__('customers.form.fields.owner')" :description="__('customers.form.owner_optional_hint')">
                         <flux:select.option value="">{{ __('customers.form.select') }}</flux:select.option>
                         @foreach ($options['users'] as $user)
                             <flux:select.option value="{{ $user['id'] }}">{{ $user['name'] }}</flux:select.option>
                         @endforeach
                     </flux:select>
-                @elseif (! $customerId)
+                @elseif (! $customerId && $ownerIsSelf)
                     <flux:input :value="auth()->user()->name" :label="__('customers.form.fields.owner')" :description="__('customers.form.owner_self_hint')" disabled />
                 @endif
             </div>

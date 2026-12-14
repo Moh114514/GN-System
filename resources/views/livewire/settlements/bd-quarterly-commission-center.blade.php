@@ -9,8 +9,10 @@
         </div>
         <div class="flex flex-wrap items-end gap-2">
             <flux:input type="date" wire:model="quarterStart" label="{{ __('settlements.bd_commission.quarter') }}" />
-            <flux:button wire:click="preview" variant="ghost">{{ __('settlements.bd_commission.preview') }}</flux:button>
-            @if (auth()->user()->is_super_admin)
+            @if ($canPreview)
+                <flux:button wire:click="preview" variant="ghost">{{ __('settlements.bd_commission.preview') }}</flux:button>
+            @endif
+            @if ($canManageQuarter)
                 <flux:button wire:click="generate" variant="primary">{{ __('settlements.bd_commission.generate') }}</flux:button>
             @endif
         </div>
@@ -48,7 +50,7 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <h2 class="text-lg font-semibold">{{ __('settlements.bd_commission.detail') }}</h2>
                 <div class="flex flex-wrap items-center gap-2">
-                    @if (auth()->user()->is_super_admin && count($availableBdUsers) > 0)
+                    @if ($canFilterBd && count($availableBdUsers) > 0)
                         <flux:select wire:model.live="selectedBdUserId" aria-label="{{ __('settlements.bd_commission.bd') }}">
                             <flux:select.option value="">{{ __('settlements.bd_commission.allocation') }}</flux:select.option>
                             @foreach ($availableBdUsers as $bd)
@@ -64,12 +66,8 @@
                             @endforeach
                         </flux:select>
                     @endif
-                    @if ($detail['period']->items->isNotEmpty() || $detail['period']->adjustments->isNotEmpty())
-                        @php
-                            $exportBdId = auth()->user()->is_super_admin
-                                ? ($selectedBdUserId === '' ? null : (int) $selectedBdUserId)
-                                : ($detail['items'][0]['bd_user_id'] ?? $detail['adjustments'][0]['bd_user_id'] ?? null);
-                        @endphp
+                    @if ($canExportBdCommissions && $selectedBdUserId !== '' && ($detail['period']->items->isNotEmpty() || $detail['period']->adjustments->isNotEmpty()))
+                        @php($exportBdId = (int) $selectedBdUserId)
                         @if ($exportBdId !== null)
                             <details class="relative">
                                 <summary class="cursor-pointer list-none rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-semibold text-teal-700">{{ __('settlements.detail.export') }}</summary>
@@ -105,16 +103,16 @@
             <div class="mt-4 overflow-x-auto"><table class="min-w-full text-left text-sm"><thead><tr class="border-b text-zinc-500"><th class="p-2">{{ __('settlements.bd_commission.order') }}</th><th class="p-2">{{ __('settlements.bd_commission.bd') }}</th><th class="p-2">{{ __('settlements.bd_commission.occurred_on') }}</th><th class="p-2">{{ __('settlements.bd_commission.basis') }}</th><th class="p-2">{{ __('settlements.bd_commission.rate') }}</th><th class="p-2">{{ __('settlements.bd_commission.commission') }}</th></tr></thead><tbody>
                 @forelse ($visibleItems as $item)<tr class="border-b"><td class="p-2">#{{ $item['order_id'] }}</td><td class="p-2">{{ $item['bd_name'] }}</td><td class="p-2">{{ $item['occurred_on'] }}</td><td class="p-2">₩ {{ number_format($item['basis_krw']) }}</td><td class="p-2">{{ number_format($item['rate_bps'] / 100, 2) }}%</td><td class="p-2">₩ {{ number_format($item['commission_krw']) }}</td></tr>@empty<tr><td colspan="6" class="p-4 text-center text-zinc-500">{{ __('settlements.bd_commission.empty_items') }}</td></tr>@endforelse
             </tbody></table></div>
-            @if (auth()->user()->is_super_admin && $detail['period']->status !== 'confirmed')
+            @if ($canManageQuarter && $detail['period']->status !== 'confirmed')
                 <div class="mt-5 grid gap-3 md:grid-cols-4"><flux:select wire:model="adjustmentBdUserId" label="{{ __('settlements.bd_commission.bd') }}"><option value="">{{ __('settlements.bd_commission.allocation') }}</option>@foreach ($users as $user)<option value="{{ $user['id'] }}">{{ $user['name'] }}</option>@endforeach</flux:select><flux:input type="number" wire:model="adjustmentAmountKrw" label="{{ __('settlements.bd_commission.adjustment_amount') }}" /><flux:input wire:model="adjustmentReason" label="{{ __('settlements.bd_commission.reason') }}" /><div class="flex items-end"><flux:button wire:click="addAdjustment" variant="primary" class="w-auto">{{ __('settlements.bd_commission.add_adjustment') }}</flux:button></div></div>
             @endif
-            @if (auth()->user()->is_super_admin)
+            @if ($canManageQuarter)
                 <div class="mt-4 flex flex-wrap justify-end gap-2">@if ($detail['period']->status === 'generated')<flux:button wire:click="submitReview">{{ __('settlements.bd_commission.review') }}</flux:button>@endif @if ($detail['period']->status === 'reviewed')<flux:button wire:click="confirm" variant="primary">{{ __('settlements.bd_commission.confirm') }}</flux:button>@endif</div>
             @endif
         </section>
     @endif
 
-    @if (auth()->user()->is_super_admin)
+    @if ($canManageRules)
         <section class="rounded-xl border bg-white p-5">
             <h2 class="text-lg font-semibold">{{ __('settlements.bd_commission.rules') }}</h2>
             <p class="mt-1 text-sm text-zinc-600">{{ __('settlements.bd_commission.rule_assumption') }}</p>

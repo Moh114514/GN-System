@@ -3,9 +3,12 @@
 namespace App\Modules\Settlement\Application\Services;
 
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Application\Contracts\ConfigurationHistoryGateway;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 
 final readonly class DatabaseConfigurationHistoryGateway implements ConfigurationHistoryGateway
 {
@@ -25,6 +28,8 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
 
     public function history(): array
     {
+        app(PermissionChecker::class)->authorize('config.settlement.history.view');
+
         return DB::table('settlement_configuration_snapshots')->latest('id')->limit(100)->get()
             ->map(fn ($row): array => [
                 'id' => (int) $row->id,
@@ -38,12 +43,20 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
 
     public function diff(int $snapshotId): array
     {
+        app(PermissionChecker::class)->authorize('config.settlement.history.view');
+
         return $this->tableDiff($this->load($snapshotId), $this->snapshot());
     }
 
-    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress): void
+    public function rollback(int $snapshotId, int $actorId, ?string $ipAddress, string $reason = ''): void
     {
-        DB::transaction(function () use ($snapshotId, $actorId, $ipAddress): void {
+        Validator::make(['reason' => $reason], ['reason' => ['required', 'string', 'max:2000']])->validate();
+        $actor = app(AccessContextResolver::class)->forUserId($actorId);
+        $actor->authorize('config.settlement.rollback');
+        $actor->authorize('config.agent_commission_rates.manage');
+        $actor->authorize('config.agent_special_rates.manage');
+        $actor->authorize('config.settlement_periods.manage');
+        DB::transaction(function () use ($snapshotId, $actorId, $ipAddress, $reason): void {
             $target = $this->load($snapshotId, true);
             $this->capture($actorId, 'pre_rollback');
             foreach ([
@@ -76,7 +89,7 @@ final readonly class DatabaseConfigurationHistoryGateway implements Configuratio
             Cache::forget('config:settlement');
             $this->audit->record(
                 description: '佣金规则与月结周期配置已回滚',
-                properties: ['target_snapshot_id' => $snapshotId],
+                properties: ['target_snapshot_id' => $snapshotId, 'reason' => $reason],
                 causerId: $actorId,
                 logName: 'settlement-configuration',
                 event: 'rolled_back',

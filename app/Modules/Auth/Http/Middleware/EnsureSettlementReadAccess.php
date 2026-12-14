@@ -10,7 +10,7 @@ final class EnsureSettlementReadAccess
 {
     public function handle(Request $request, Closure $next): Response
     {
-        abort_unless($request->user()?->isSuperAdmin() || $request->user()?->isBdManager(), 403);
+        abort_unless($request->user()?->hasPermission('settlements.view'), 403);
 
         return $next($request);
     }

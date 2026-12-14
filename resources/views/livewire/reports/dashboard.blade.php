@@ -107,12 +107,15 @@
                 ? ''
                 : 'background: conic-gradient('.implode(', ', $sourceGradientSegments).')';
             $sourceChartTooltip = implode("\n", $sourceTooltipLines);
+            $customerListRoute = ($accessContext->allows('offline.customers.view') && $accessContext->allows('direct.customers.view'))
+                ? 'customers.all'
+                : ($accessContext->allows('offline.customers.view')
+                    ? 'customers.index'
+                    : ($accessContext->allows('direct.customers.view') ? 'direct-customers.index' : null));
             $metricLinks = [
                 'revenue' => route('reports.search', $reportRange),
-                'new_customers' => auth()->user()->isSuperAdmin()
-                    ? null
-                    : route(auth()->user()->isDirectCustomerManager() ? 'direct-customers.index' : 'customers.index', ['createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]),
-                'promotion_fee' => auth()->user()->is_super_admin ? route('settlements.index') : null,
+                'new_customers' => $customerListRoute === null ? null : route($customerListRoute, ['createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]),
+                'promotion_fee' => $accessContext->allows('settlements.view') ? route('settlements.index') : null,
                 'repurchase_rate' => route('reports.search', $reportRange),
             ];
         @endphp
@@ -153,12 +156,6 @@
                                 {{ number_format($metric['value']) }}
                             @endif
                         </strong>
-                        @if ($key === 'new_customers')
-                            <div class="crm-metric-calendar" aria-label="{{ __('dashboard.metrics.calendar_new_customers') }}">
-                                <span>{{ __('dashboard.metrics.month_new_customers') }} <b>{{ number_format($snapshot['panels']['calendar_new_customers']['month'] ?? 0) }}</b></span>
-                                <span>{{ __('dashboard.metrics.quarter_new_customers') }} <b>{{ number_format($snapshot['panels']['calendar_new_customers']['quarter'] ?? 0) }}</b></span>
-                            </div>
-                        @endif
                         <span class="crm-delta {{ $metric['change'] === null ? '' : ($metric['change'] >= 0 ? 'is-positive' : 'is-negative') }}">
                             {{ __('dashboard.metrics.period_change') }}
                             @if ($metric['change'] === null)
@@ -193,8 +190,8 @@
                                 aria-label="{{ __('dashboard.panels.customer_channel_share') }}: {{ $sourceChartTooltip }}"
                                 title="{{ $sourceChartTooltip }}"
                             >
-                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_total') }} {{ number_format($customerChannelShare['total']) }} {{ __('dashboard.panels.customer_unit') }}">
-                                    <strong>{{ number_format($customerChannelShare['total']) }}</strong>
+                                <a class="crm-customer-share-center" href="{{ route('customers.all', ['createdTo' => $rangeTo]) }}" wire:navigate aria-label="{{ __('dashboard.panels.customer_total') }} {{ number_format($customerChannelShare['total_customers']) }} {{ __('dashboard.panels.customer_unit') }}">
+                                    <strong>{{ number_format($customerChannelShare['total_customers']) }}</strong>
                                     <span>{{ __('dashboard.panels.customer_count_center') }}</span>
                                 </a>
                             </div>
@@ -211,7 +208,7 @@
                                     class="crm-customer-share-row"
                                     role="listitem"
                                     data-test="customer-source-row-{{ $source['key'] }}"
-                                    href="{{ route('customers.all', ['sourceType' => $source['key'], 'createdTo' => $rangeTo]) }}"
+                                    href="{{ route('customers.all', ['sourceType' => $source['key'], 'createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]) }}"
                                     wire:navigate
                                     title="{{ $sourceLabel }}：{{ number_format($sourceCount) }} {{ __('dashboard.panels.customer_unit') }}，{{ __('dashboard.panels.customer_share_percentage', ['percentage' => number_format($sourceShare, 1)]) }}"
                                 >
@@ -256,7 +253,7 @@
                 <article class="crm-card">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.agent_sales_ranking') }}</h2>
-                        @if (auth()->user()->is_super_admin)
+                        @if ($accessContext->allows('offline.agents.view'))
                             <a class="crm-card-link" href="{{ route('agents.index') }}" wire:navigate>{{ __('dashboard.panels.view_all') }} <span>›</span></a>
                         @endif
                     </header>
@@ -271,7 +268,7 @@
                                 <span class="crm-rank-number {{ $index < 3 ? 'is-top' : '' }}">{{ $index + 1 }}</span>
                                 <span class="crm-mini-logo tone-{{ $tones[$index % count($tones)] }}">{{ mb_substr($agent['key'], 0, 1) }}</span>
                                 <span class="crm-rank-name">
-                                    @if (auth()->user()->is_super_admin && isset($agent['id']))
+                                    @if (isset($agent['id']) && $accessContext->canAccess('offline.agents.view', agentId: (int) $agent['id']))
                                         <a class="font-semibold text-teal-700 hover:underline" href="{{ route('agents.show', $agent['id']) }}" wire:navigate>{{ $agent['key'] }}</a>
                                     @else
                                         <strong>{{ $agent['key'] }}</strong>
@@ -330,7 +327,7 @@
                 <article class="crm-card">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.settlement') }}</h2>
-                        @if (auth()->user()->is_super_admin)
+                        @if ($accessContext->allows('settlements.view'))
                             <a class="crm-card-link" href="{{ route('settlements.index') }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
                         @endif
                     </header>

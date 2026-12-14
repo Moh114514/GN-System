@@ -139,6 +139,8 @@ return [
         'monthly_summary_without_matching_details' => '代理商 :agent_code 的 :period 月结汇总无法校验：没有找到对应消费月份的有效月明细。',
         'monthly_summary_mismatch' => '代理商 :agent_code 的 :period 月结汇总与月明细不一致。填写：:filled；计算：:calculated；差额：:difference；明细行：:rows。',
         'commission_amount_mismatch' => '推广费金额不匹配，应为 :expected KRW。',
+        'actual_consumption_required' => '请填写有效的实际消费日期；预约日期不能作为消费日期。',
+        'historical_commission_required' => '请填写原始推广费比例和金额；零费率或零金额也需明确填写。',
         'invalid_customer_code' => '无效客户编号：:source_code。客户编号应为“代理商编号-四位流水”。',
         'customer_code_missing' => '缺少客户编号。客户示例：SZ-JG-0001。',
         'institution_unidentified' => '无法从工作表名称或标题识别机构。',

@@ -24,11 +24,13 @@ class NotificationRecipientConfiguration extends Component
 
     public function mount(): void
     {
+        abort_unless(auth()->user()?->hasPermission('config.notification_recipients.manage'), 403);
         $this->loadSelections();
     }
 
     public function save(): void
     {
+        abort_unless(auth()->user()?->hasPermission('config.notification_recipients.manage'), 403);
         $this->validate([
             'internalUserIds' => ['array'],
             'internalUserIds.*' => ['integer', 'exists:users,id'],
@@ -68,6 +70,8 @@ class NotificationRecipientConfiguration extends Component
 
     public function render(): View
     {
+        abort_unless(auth()->user()?->hasPermission('config.notification_recipients.manage'), 403);
+
         return view('livewire.configuration.notification-recipient-configuration', [
             'users' => User::query()->where('is_active', true)->orderBy('name')->get(),
         ])->title(__('config.notification_recipients.title'));

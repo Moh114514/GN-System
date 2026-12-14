@@ -24,14 +24,20 @@ Route::middleware(['throttle:10,1'])->group(function (): void {
 });
 
 Route::middleware(['auth', 'verified', 'super-admin.2fa'])->group(function () {
-    Route::get('dashboard', Dashboard::class)->name('dashboard');
+    Route::view('access', 'access-index')->name('access.index');
+    Route::get('dashboard', Dashboard::class)->name('dashboard')->middleware('permission:dashboard.view');
 });
 
-Route::middleware(['auth', 'verified', 'super-admin.2fa'])->prefix('_test')->group(function (): void {
-    Route::post('impersonation', [UserImpersonationController::class, 'store'])
-        ->name('test.impersonation.store');
-    Route::delete('impersonation', [UserImpersonationController::class, 'destroy'])
-        ->name('test.impersonation.destroy');
-});
+if (
+    in_array((string) config('app.deployment_environment'), ['local', 'development', 'testing', 'uat'], true)
+    && ((string) config('app.deployment_environment') === 'testing' || (bool) config('app.impersonation_enabled', false))
+) {
+    Route::middleware(['auth', 'verified', 'super-admin.2fa'])->prefix('_test')->group(function (): void {
+        Route::post('impersonation', [UserImpersonationController::class, 'store'])
+            ->name('test.impersonation.store');
+        Route::delete('impersonation', [UserImpersonationController::class, 'destroy'])
+            ->name('test.impersonation.destroy');
+    });
+}
 
 require __DIR__.'/settings.php';

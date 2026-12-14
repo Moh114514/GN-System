@@ -58,6 +58,7 @@ final readonly class DatabaseCommissionConfigurationGateway implements Commissio
         ?string $ipAddress,
         bool $isActive = true,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_commission_rates.manage');
         $month = $this->validateMonthAndRate($effectiveMonth, $rateBps);
         $this->configurationHistory->capture($actorId);
         $rule = CommissionRule::query()->where([
@@ -95,6 +96,7 @@ final readonly class DatabaseCommissionConfigurationGateway implements Commissio
         int $actorId,
         ?string $ipAddress,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.agent_special_rates.manage');
         $month = $this->validateMonthAndRate($effectiveMonth, $rateBps);
         $this->configurationHistory->capture($actorId);
         $query = AgentCommissionOverride::query()->where('agent_id', $agentId);

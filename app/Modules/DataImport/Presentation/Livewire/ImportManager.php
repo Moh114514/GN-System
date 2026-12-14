@@ -2,6 +2,7 @@
 
 namespace App\Modules\DataImport\Presentation\Livewire;
 
+use App\Modules\DataImport\Application\Services\ImportAuthorization;
 use App\Modules\DataImport\Application\Services\ImportBatchCommitter;
 use App\Modules\DataImport\Application\Services\ImportBatchRollback;
 use App\Modules\DataImport\Application\Services\ImportIssueReportGenerator;
@@ -46,6 +47,8 @@ class ImportManager extends Component
 
     public function render(): View
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.view'), 403);
+
         return view('livewire.data-imports.import-manager')->title(__('imports.historical.title'));
     }
 
@@ -53,6 +56,8 @@ class ImportManager extends Component
         EncryptedImportStorage $storage,
         ImportReferenceReadiness $readiness,
     ): void {
+        abort_unless(auth()->user()->hasPermission('imports.historical.upload'), 403);
+        abort_unless(auth()->user()->hasPermission('imports.historical.preflight'), 403);
         $this->validate([
             'uploads' => ['required', 'array', 'min:1', 'max:5'],
             'uploads.*' => [
@@ -95,7 +100,8 @@ class ImportManager extends Component
             ]);
         }
 
-        ParseImportBatch::dispatch($batch->id, app()->getLocale());
+        $snapshot = app(ImportAuthorization::class)->capture($batch, 'upload');
+        ParseImportBatch::dispatch($batch->id, app()->getLocale(), $snapshot);
         $this->selectedBatchId = $batch->id;
         $this->reset('uploads');
         unset($this->batches, $this->selectedBatch);
@@ -105,6 +111,8 @@ class ImportManager extends Component
 
     public function downloadStructureExample(ImportTemplateGenerator $templates): BinaryFileResponse
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.templates.download'), 403);
+
         return response()
             ->download($templates->structureExample(), __('imports.historical.files.structure_example'))
             ->deleteFileAfterSend();
@@ -112,6 +120,8 @@ class ImportManager extends Component
 
     public function downloadImportableSimulation(ImportTemplateGenerator $templates): BinaryFileResponse
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.templates.download'), 403);
+
         return response()
             ->download($templates->importableSimulation(), __('imports.historical.files.simulation'))
             ->deleteFileAfterSend();
@@ -125,14 +135,17 @@ class ImportManager extends Component
 
     public function reparse(): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.reparse'), 403);
         $batch = $this->ownedBatch();
-        ParseImportBatch::dispatch($batch->id, app()->getLocale());
+        $snapshot = app(ImportAuthorization::class)->capture($batch, 'reparse');
+        ParseImportBatch::dispatch($batch->id, app()->getLocale(), $snapshot);
         unset($this->batches, $this->selectedBatch);
         Flux::toast(variant: 'success', text: __('imports.toast.reparse'));
     }
 
     public function saveInstitution(ImportReferenceManager $references): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.issues.resolve'), 403);
         $validated = $this->validate([
             'institutionCode' => ['required', 'string', 'max:32', 'regex:/^[A-Za-z0-9_-]+$/'],
             'institutionName' => ['required', 'string', 'max:160'],
@@ -150,6 +163,7 @@ class ImportManager extends Component
 
     public function ignoreRow(int $rowId, ImportRowAdjudicator $adjudicator): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.issues.resolve'), 403);
         $batch = $this->ownedBatch();
         $row = $batch->rows()->findOrFail($rowId);
         $reason = trim($this->ignoreReasons[$rowId] ?? '');
@@ -168,6 +182,7 @@ class ImportManager extends Component
 
     public function commitBatch(ImportBatchCommitter $committer): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.commit'), 403);
         $batch = $this->ownedBatch();
         $committer->commit($batch);
         unset($this->batches, $this->selectedBatch);
@@ -176,6 +191,7 @@ class ImportManager extends Component
 
     public function rollback(ImportBatchRollback $rollback): void
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.rollback'), 403);
         $userId = Auth::id();
         abort_unless(is_int($userId), 403);
         $rollback->rollback($this->ownedBatch(), $userId);
@@ -185,6 +201,8 @@ class ImportManager extends Component
 
     public function downloadErrors(?ImportIssueReportGenerator $reports = null): BinaryFileResponse
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.issues.download'), 403);
+
         return ($reports ?? app(ImportIssueReportGenerator::class))->download($this->ownedBatch());
     }
 
@@ -192,8 +210,10 @@ class ImportManager extends Component
     #[Computed]
     public function batches(): Collection
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.view'), 403);
+
         return ImportBatch::query()
-            ->where('kind', 'historical')
+            ->where('kind', 'historical')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->withCount('files')
             ->latest()
             ->limit(20)
@@ -203,12 +223,13 @@ class ImportManager extends Component
     #[Computed]
     public function selectedBatch(): ?ImportBatch
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.view'), 403);
         if ($this->selectedBatchId === null) {
             return null;
         }
 
         return ImportBatch::query()
-            ->where('kind', 'historical')
+            ->where('kind', 'historical')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->with(['files', 'issues' => fn ($query) => $query->latest('id')->limit(100), 'rows' => fn ($query) => $query->orderBy('id')->limit(50)])
             ->find($this->selectedBatchId);
     }
@@ -224,6 +245,8 @@ class ImportManager extends Component
     #[Computed]
     public function referenceReadiness(): array
     {
+        abort_unless(auth()->user()->hasPermission('imports.historical.preflight'), 403);
+
         return app(ImportReferenceReadiness::class)->inspect();
     }
 
@@ -232,7 +255,7 @@ class ImportManager extends Component
         abort_if($this->selectedBatchId === null, 404);
 
         return ImportBatch::query()
-            ->where('kind', 'historical')
+            ->where('kind', 'historical')->when(! auth()->user()->isSuperAdmin(), fn ($q) => $q->where('created_by', auth()->id()))
             ->findOrFail($this->selectedBatchId);
     }
 }

@@ -13,6 +13,13 @@ use Carbon\CarbonImmutable;
 
 interface ReportOrderReader
 {
+    /** @param list<int>|null $ids @return list<int> */
+    /**
+     * @param  list<int>|null  $ids
+     * @return list<int>
+     */
+    public function visibleOrderIds(?array $ids = null): array;
+
     public function paginate(ReportQueryData $query, int $perPage, int $page): ReportPageData;
 
     public function count(ReportQueryData $query): int;

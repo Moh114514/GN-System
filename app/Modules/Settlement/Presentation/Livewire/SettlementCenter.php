@@ -8,6 +8,7 @@ use App\Modules\Settlement\Application\Services\SettlementCalculationService;
 use App\Modules\Settlement\Application\Services\SettlementDisplayReader;
 use App\Modules\Settlement\Application\Services\SettlementNotificationDispatcher;
 use App\Modules\Settlement\Application\Services\SettlementPeriodCalculator;
+use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use App\Modules\Settlement\Application\Services\SettlementReadScope;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementRunReconciler;
@@ -17,10 +18,12 @@ use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use DomainException;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 #[Layout('layouts.app')]
@@ -56,12 +59,17 @@ class SettlementCenter extends Component
         $this->collapsedRunIds[] = $runId;
     }
 
-    public function mount(SettlementPeriodCalculator $periods, BusinessClock $clock): void
+    public function mount(SettlementPeriodCalculator $periods, BusinessClock $clock, SettlementReadScope $scope): void
     {
         $configuration = $periods->activeConfiguration($clock->now());
         $this->triggerTime = substr((string) $configuration->trigger_time, 0, 5);
         if ($this->selectedPeriodEnd === '') {
-            $latestRun = SettlementRun::query()->latest('period_end')->first();
+            $latestRun = SettlementRun::query()
+                ->when(! $scope->canReadOrganizationWide(), fn ($query) => $query->whereHas(
+                    'settlements', fn ($settlements) => $settlements->whereIn('agent_id', $scope->agentIds()),
+                ))
+                ->latest('period_end')
+                ->first();
             $this->selectedPeriodEnd = $latestRun?->period_end?->toDateString() ?? '';
         }
     }
@@ -72,9 +80,9 @@ class SettlementCenter extends Component
         $this->previewResults = [];
     }
 
-    public function preview(SettlementCalculationService $calculation, SettlementReadScope $scope, BusinessClock $clock): void
+    public function preview(SettlementCalculationService $calculation, SettlementReadScope $scope, BusinessClock $clock, SettlementPermissionAccess $access): void
     {
-        abort_unless(Auth::user()?->isSuperAdmin() || Auth::user()?->isBdManager(), 403);
+        $access->authorize('settlements.preview');
         $periodEnd = $this->selectedPeriodEnd;
         if ($periodEnd === '') {
             $periodEnd = app(SettlementPeriodCalculator::class)->latestClosedPeriod($clock->now())->end->toDateString();
@@ -85,7 +93,7 @@ class SettlementCenter extends Component
 
         $agentIds = collect($calculation->eligibleAgentIds($selected->start, $selected->end))
             ->map(static fn (int $id): int => $id)
-            ->when(! $scope->isAdmin(), fn ($ids) => $ids->filter(
+            ->when(! $scope->canReadOrganizationWide(), fn ($ids) => $ids->filter(
                 fn (int $id): bool => in_array($id, $scope->agentIds(), true),
             ))
             ->unique()
@@ -169,10 +177,11 @@ class SettlementCenter extends Component
 
     public function regenerateDocuments(int $settlementId, SettlementWorkflow $workflow): void
     {
-        $this->assertAdmin();
         try {
             $workflow->regenerateDocuments($settlementId);
             Flux::toast(variant: 'success', text: __('settlements.toasts.documents_regenerated'));
+        } catch (AuthorizationException|HttpExceptionInterface $exception) {
+            throw $exception;
         } catch (DomainException $exception) {
             Flux::toast(variant: 'danger', text: $exception->getMessage());
         } catch (Throwable $exception) {
@@ -211,10 +220,11 @@ class SettlementCenter extends Component
         SettlementRunReconciler $reconciler,
         BusinessClock $clock,
         SettlementReadScope $scope,
+        SettlementPermissionAccess $access,
     ): View {
         $periods = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 13);
         $runsQuery = SettlementRun::query();
-        if (! $scope->isAdmin()) {
+        if (! $scope->canReadOrganizationWide()) {
             $runsQuery->whereHas('settlements', fn ($query) => $query->whereIn('agent_id', $scope->agentIds()));
         }
         $availablePeriods = (clone $runsQuery)
@@ -234,7 +244,7 @@ class SettlementCenter extends Component
             ->limit(24)
             ->get();
         $runSummaries = [];
-        if (! $scope->isAdmin()) {
+        if (! $scope->canReadOrganizationWide()) {
             $agentIds = $scope->agentIds();
             $runs->each(function (SettlementRun $run) use ($agentIds): void {
                 $run->setRelation('settlements', $run->settlements->whereIn('agent_id', $agentIds)->values());
@@ -260,7 +270,18 @@ class SettlementCenter extends Component
         $memberDisplays = [];
         $legacyDisplays = [];
         $queueStates = [];
+        $canRegenerateDocuments = [];
         foreach ($runs as $run) {
+            foreach ($run->settlements as $settlement) {
+                if ($access->canAccess('settlements.documents.regenerate', agentId: (int) $settlement->agent_id)) {
+                    $canRegenerateDocuments[] = (int) $settlement->id;
+                }
+            }
+            foreach ($run->members as $member) {
+                if ($member->settlement !== null && $access->canAccess('settlements.documents.regenerate', agentId: (int) $member->agent_id)) {
+                    $canRegenerateDocuments[] = (int) $member->settlement_id;
+                }
+            }
             $memberDisplays[(string) $run->id] = $display->forMembers($run->members);
             $queueStates[(string) $run->id] = $scope->isAdmin()
                 ? $reconciler->state($run)
@@ -287,7 +308,7 @@ class SettlementCenter extends Component
                 ->selectRaw('1')
                 ->from('settlement_run_members')
                 ->whereColumn('settlement_run_members.settlement_id', 'settlements.id'))
-            ->when(! $scope->isAdmin(), fn ($query) => $query->whereIn('agent_id', $scope->agentIds()))
+            ->when(! $scope->canReadOrganizationWide(), fn ($query) => $query->whereIn('agent_id', $scope->agentIds()))
             ->count();
         $documentCounts = SettlementDocument::query()
             ->join('settlement_run_members', 'settlement_run_members.settlement_id', '=', 'settlement_documents.settlement_id')
@@ -310,6 +331,7 @@ class SettlementCenter extends Component
             'selectedPeriodEnd' => $this->selectedPeriodEnd,
             'queueStates' => $queueStates,
             'runSummaries' => $runSummaries,
+            'canRegenerateDocuments' => array_values(array_unique($canRegenerateDocuments)),
             'previewResults' => $this->previewResults,
         ]);
     }

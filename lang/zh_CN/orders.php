@@ -168,6 +168,9 @@ return [
         'occurred_on' => '消费日期',
         'business_date' => '消费日期',
         'settlement_period' => '推广费账期',
+        'settlement_date' => '结算日期',
+        'expected_settlement_date' => '预计结算日期',
+        'unverified_settlement_date' => '待核实',
     ],
     'statuses' => [
         'pending' => '待完成',

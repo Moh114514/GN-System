@@ -1,5 +1,6 @@
 <div>
     @php($canManageSettlements = auth()->user()?->isSuperAdmin())
+    @php($canPreviewSettlements = auth()->user()?->hasPermission('settlements.preview') ?? false)
     @php($centerPeriodQuery = $selectedPeriodEnd !== '' ? ['selectedPeriodEnd' => $selectedPeriodEnd] : [])
     <section class="crm-section-header">
         <div>
@@ -52,7 +53,7 @@
 
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900" wire:poll.10s>
         <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div class="flex items-center gap-3"><h3 class="font-semibold">{{ __('settlements.center.runs') }}</h3><flux:button wire:click="preview" size="sm" variant="ghost">{{ __('settlements.center.preview') }}</flux:button></div>
+            <div class="flex items-center gap-3"><h3 class="font-semibold">{{ __('settlements.center.runs') }}</h3>@if ($canPreviewSettlements)<flux:button wire:click="preview" size="sm" variant="ghost">{{ __('settlements.center.preview') }}</flux:button>@endif</div>
             @if ($availablePeriods->isNotEmpty())
                 <flux:select class="sm:min-w-80" wire:model.live="selectedPeriodEnd" :label="__('settlements.center.selected_period')" size="sm">
                     @foreach ($availablePeriods as $period)
@@ -112,7 +113,7 @@
                                             @foreach ($documents as $document)
                                                 <a class="text-xs font-semibold text-teal-700 hover:underline" href="{{ route('settlements.documents.download', $document->id) }}" x-on:click.stop>{{ __('settlements.detail.download_document', ['format' => strtoupper($document->format)]) }}</a>
                                             @endforeach
-                                            @if (count($documents) < 2 && (in_array($settlement->status, ['approved', 'settled'], true) || (in_array($settlement->status, ['paid', 'reconciled'], true) && $settlement->generation_status === 'not_applicable')))
+                                            @if (in_array((int) $settlement->id, $canRegenerateDocuments, true) && count($documents) < 2 && (in_array($settlement->status, ['approved', 'settled'], true) || (in_array($settlement->status, ['paid', 'reconciled'], true) && $settlement->generation_status === 'not_applicable')))
                                                 <flux:button wire:click.stop="regenerateDocuments({{ $settlement->id }})" size="sm" variant="ghost">{{ __('settlements.detail.documents_regenerate') }}</flux:button>
                                             @endif
                                         </div>
@@ -134,7 +135,7 @@
                                         @foreach ($documents as $document)
                                             <a class="text-xs font-semibold text-teal-700 hover:underline" href="{{ route('settlements.documents.download', $document->id) }}" x-on:click.stop>{{ __('settlements.detail.download_document', ['format' => strtoupper($document->format)]) }}</a>
                                         @endforeach
-                                        @if (count($documents) < 2 && (in_array($settlement->status, ['approved', 'settled'], true) || (in_array($settlement->status, ['paid', 'reconciled'], true) && $settlement->generation_status === 'not_applicable')))
+                                        @if (in_array((int) $settlement->id, $canRegenerateDocuments, true) && count($documents) < 2 && (in_array($settlement->status, ['approved', 'settled'], true) || (in_array($settlement->status, ['paid', 'reconciled'], true) && $settlement->generation_status === 'not_applicable')))
                                             <flux:button wire:click.stop="regenerateDocuments({{ $settlement->id }})" size="sm" variant="ghost">{{ __('settlements.detail.documents_regenerate') }}</flux:button>
                                         @endif
                                     </div>

@@ -13,6 +13,8 @@ use Livewire\Component;
 #[Layout('layouts.app')]
 class ConfigurationHistory extends Component
 {
+    public string $reason = '';
+
     public ?string $selectedOwner = null;
 
     public ?int $selectedSnapshotId = null;
@@ -30,7 +32,8 @@ class ConfigurationHistory extends Component
     public function rollback(string $owner, int $snapshotId, ConfigurationHistoryCoordinator $history): void
     {
         try {
-            $history->rollback($owner, $snapshotId, (int) Auth::id(), request()->ip());
+            $this->validate(['reason' => ['required', 'string', 'max:2000']]);
+            $history->rollback($owner, $snapshotId, (int) Auth::id(), request()->ip(), $this->reason);
             $this->showDiff($owner, $snapshotId, $history);
             Flux::toast(variant: 'success', text: __('config.configuration_history.toast.rollback_success'));
         } catch (DomainException $exception) {

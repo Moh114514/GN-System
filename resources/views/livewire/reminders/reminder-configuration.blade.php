@@ -4,6 +4,7 @@
     <div class="mb-5 rounded-xl border px-4 py-3 text-sm {{ $dingtalkEnabled ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800' }}">{{ __('reminders.configuration.dingtalk', ['status' => $dingtalkEnabled ? __('reminders.configuration.enabled') : __('reminders.configuration.disabled_hint')]) }}</div>
 
     <section class="grid gap-6 xl:grid-cols-2">
+        @if ($canManageRules)
         <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ __('reminders.configuration.new_rule') }}</h3>
             <form wire:submit="saveRule" class="mt-4 space-y-3">
@@ -17,11 +18,16 @@
                 <flux:button type="submit">{{ $editingRuleId ? __('reminders.configuration.save_rule_edit') : __('reminders.configuration.save_rule') }}</flux:button>
             </form>
         </div>
+        @endif
+        @if ($canManageTemplates)
         <div class="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ __('reminders.configuration.global_templates') }}</h3>
             <form wire:submit="saveTemplate" class="mt-4 space-y-3"><flux:input wire:model="templateName" :label="__('reminders.configuration.template_name')" required /><flux:input wire:model="templateTitle" :label="__('reminders.configuration.title')" required /><flux:input wire:model="templateSuggestion" :label="__('reminders.configuration.template_suggestion')" /><flux:button type="submit">{{ __('reminders.configuration.add_template') }}</flux:button></form>
             <div class="crm-table-wrap mt-5"><table class="crm-table"><thead><tr><th>{{ __('reminders.configuration.template') }}</th><th>{{ __('reminders.configuration.type') }}</th><th>{{ __('reminders.configuration.status') }}</th><th></th></tr></thead><tbody>@foreach ($templates as $template)<tr><td class="font-semibold">{{ $template->name }}</td><td>{{ $template->is_system ? __('reminders.configuration.system') : __('reminders.configuration.global') }}</td><td>{{ $template->is_active ? __('reminders.configuration.enabled_status') : __('reminders.configuration.disabled_status') }}</td><td><div class="flex gap-1"><flux:button wire:click="editTemplate({{ $template->id }})" size="sm" variant="ghost">{{ __('reminders.configuration.edit') }}</flux:button><flux:button wire:click="copyTemplate({{ $template->id }})" size="sm" variant="ghost">{{ __('reminders.configuration.copy') }}</flux:button><flux:button wire:click="toggleTemplate({{ $template->id }})" size="sm" variant="ghost">{{ $template->is_active ? __('reminders.configuration.disable') : __('reminders.configuration.enable') }}</flux:button></div></td></tr>@endforeach</tbody></table></div>
         </div>
+        @endif
     </section>
+    @if ($canManageRules)
     <section class="mt-6 rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-700 dark:bg-zinc-900"><h3 class="font-semibold">{{ __('reminders.configuration.configured_rules') }}</h3><div class="crm-table-wrap mt-4"><table class="crm-table"><thead><tr><th>{{ __('reminders.configuration.rule_name') }}</th><th>{{ __('reminders.configuration.trigger_scope') }}</th><th>{{ __('reminders.configuration.status') }}</th><th></th></tr></thead><tbody>@forelse ($rules as $rule)<tr><td class="font-semibold">{{ $rule->name }}<div class="text-xs text-zinc-500">{{ $rule->title }}</div></td><td>{{ __('reminders.trigger_types.'.$rule->trigger_type) }} / {{ __('reminders.scope_types.'.$rule->scope_type) }}</td><td>{{ $rule->is_active ? __('reminders.configuration.enabled_status') : __('reminders.configuration.disabled_status') }}</td><td><div class="flex gap-1"><flux:button wire:click="editRule({{ $rule->id }})" size="sm" variant="ghost">{{ __('reminders.configuration.edit') }}</flux:button><flux:button wire:click="toggleRule({{ $rule->id }})" size="sm" variant="ghost">{{ $rule->is_active ? __('reminders.configuration.disable') : __('reminders.configuration.enable') }}</flux:button></div></td></tr>@empty<tr><td colspan="4" class="py-8 text-center text-zinc-500">{{ __('reminders.configuration.empty') }}</td></tr>@endforelse</tbody></table></div></section>
+    @endif
 </div>

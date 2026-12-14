@@ -35,7 +35,8 @@ final readonly class AgentDirectory
     ): LengthAwarePaginator {
         $query = Agent::query();
         $context = $this->access->current();
-        if (! $context->hasOrganizationWideReadAccess()) {
+        $context->authorize('offline.agents.view');
+        if (! ($context->isSuperAdmin() || $context->hasScope('offline.agents.view', 'organization_read'))) {
             $query->whereKey($context->agentIds);
         }
         $search = trim($search);
@@ -108,6 +109,8 @@ final readonly class AgentDirectory
     /** @return array<string, mixed> */
     public function options(): array
     {
+        $this->access->current()->authorize('offline.agents.view');
+
         return [
             'types' => AgentTypeCode::query()->where('is_active', true)->orderBy('code')->get()->toArray(),
             'systems' => PolicySystem::query()->where('is_active', true)->orderBy('name')->get()->toArray(),
@@ -118,6 +121,8 @@ final readonly class AgentDirectory
     /** @return array<string, mixed> */
     public function filterOptions(): array
     {
+        $this->access->current()->authorize('offline.agents.view');
+
         return [
             'types' => AgentTypeCode::query()->orderBy('code')->get(['id', 'code', 'name'])->toArray(),
             'systems' => PolicySystem::query()->orderBy('name')->get(['id', 'name'])->toArray(),
@@ -133,8 +138,9 @@ final readonly class AgentDirectory
     public function profile(int $agentId): array
     {
         $context = $this->access->current();
+        $context->authorize('offline.agents.view');
         $agent = Agent::query()
-            ->when(! $context->hasOrganizationWideReadAccess(), fn ($query) => $query->whereKey($context->agentIds))
+            ->when(! ($context->isSuperAdmin() || $context->hasScope('offline.agents.view', 'organization_read')), fn ($query) => $query->whereKey($context->agentIds))
             ->findOrFail($agentId);
         $assignment = AgentGradeAssignment::query()
             ->where('agent_id', $agentId)

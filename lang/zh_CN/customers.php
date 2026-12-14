@@ -10,6 +10,7 @@ return [
         'title' => '客户总列表',
         'description' => '统一查看直客与代理商客户档案。',
         'as_of' => '统计截至 :date',
+        'period' => '统计区间 :from 至 :to',
         'back_to_dashboard' => '返回经营总览',
         'count' => '共 :count 位客户',
         'search' => '搜索客户',
@@ -228,6 +229,7 @@ return [
             'order_exists_rollback_forbidden' => '客户已有订单，不能回退生命周期状态。',
             'invalid_transition' => '不能越级或使用未启用的状态流转。',
             'status_reason_required' => '请填写状态变更原因。',
+            'arrived_at_in_future' => '实际到院时间不能晚于当前时间。',
             'treatment_completed_requires_order' => '施术结束必须通过有效的机构回传订单登记完成。',
             'default_status_cannot_be_disabled' => '默认状态“已预约”不能停用。',
             'lifecycle_structure_locked' => '客户生命周期结构已固定，只能修改阶段和状态的显示名称。',
@@ -272,6 +274,8 @@ return [
         'status' => [
             'heading' => '变更状态',
             'target' => '目标状态',
+            'arrived_at' => '实际到院时间（选填）',
+            'arrived_at_hint' => '留空默认使用当前时间；补录历史到院可指定实际到院日期与时间。',
             'reason' => '变更原因',
             'submit' => '确认变更',
             'read_only' => '当前账号只能查看此客户，不能执行操作。',
@@ -357,6 +361,7 @@ return [
     ],
     'fallback' => [
         'unset' => '未设置',
+        'restricted' => '仅负责人可见',
         'unknown_agent' => '未知代理商',
         'unknown_source' => '未知来源',
         'unknown_owner' => '未知负责人',

@@ -4,6 +4,7 @@ namespace App\Modules\Report\Presentation\Livewire;
 
 use App\Modules\Report\Application\Services\InstitutionMonthlySalesDetailService;
 use App\Modules\Report\Application\Services\InstitutionMonthlySalesService;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -81,10 +82,12 @@ class InstitutionMonthlySalesDetail extends Component
         $this->page = min(max(1, (int) ($this->snapshot['orders_last_page'] ?? 1)), $this->page + 1);
     }
 
-    public function render(): View
+    public function render(ReportPermissionAccess $access): View
     {
         return view('livewire.reports.institution-monthly-sales-detail', [
             'detail' => $this->snapshot,
+            'canViewAgentData' => $access->allows('offline.orders.view'),
+            'accessContext' => $access,
             'agentOptions' => array_values(array_filter(
                 $this->snapshot['agents'] ?? [],
                 static fn (array $agent): bool => $agent['id'] !== null,

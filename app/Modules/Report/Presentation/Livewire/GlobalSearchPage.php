@@ -26,7 +26,7 @@ class GlobalSearchPage extends Component
 
         return view('livewire.reports.global-search', [
             'query' => $query,
-            'results' => $search->search($query, $user->isSuperAdmin() || $user->isOperationsDirector() || $user->isBdManager()),
+            'results' => $search->search($query, $user->hasPermission('offline.agents.view')),
         ])->title(__('search.title'));
     }
 }

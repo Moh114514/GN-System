@@ -3,6 +3,7 @@
 namespace App\Modules\Config\Application\Services;
 
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Config\Infrastructure\Models\DictionaryItem;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Config\Infrastructure\Models\SystemParameter;
@@ -29,10 +30,13 @@ final readonly class ConfigurationCatalogManager
     /** @return array<string, mixed> */
     public function state(): array
     {
+        $context = app(AccessContextResolver::class)->current();
+        abort_unless($context->allowsAny(['config.institutions.manage', 'config.dictionaries.manage', 'config.parameters.manage']), 403);
+
         return [
-            'institutions' => Institution::query()->orderBy('name')->get()->toArray(),
-            'dictionary_items' => DictionaryItem::query()->orderBy('type')->orderBy('name')->get()->toArray(),
-            'parameters' => SystemParameter::query()->orderBy('key')->get()->mapWithKeys(
+            'institutions' => ! $context->allows('config.institutions.manage') ? [] : Institution::query()->orderBy('name')->get()->toArray(),
+            'dictionary_items' => ! $context->allows('config.dictionaries.manage') ? [] : DictionaryItem::query()->orderBy('type')->orderBy('name')->get()->toArray(),
+            'parameters' => ! $context->allows('config.parameters.manage') ? [] : SystemParameter::query()->orderBy('key')->get()->mapWithKeys(
                 fn (SystemParameter $parameter): array => [
                     $parameter->key => json_decode(
                         (string) $parameter->getRawOriginal('value'),
@@ -48,12 +52,16 @@ final readonly class ConfigurationCatalogManager
     /** @return array<string, mixed> */
     public function institution(int $id): array
     {
+        app(AccessContextResolver::class)->current()->authorize('config.institutions.manage');
+
         return Institution::query()->findOrFail($id)->toArray();
     }
 
     /** @return array<string, mixed> */
     public function dictionaryItem(int $id): array
     {
+        app(AccessContextResolver::class)->current()->authorize('config.dictionaries.manage');
+
         return DictionaryItem::query()->findOrFail($id)->toArray();
     }
 
@@ -67,6 +75,7 @@ final readonly class ConfigurationCatalogManager
         int $actorId,
         ?string $ipAddress,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.institutions.manage');
         DB::transaction(function () use ($id, $code, $name, $address, $contactName, $contactValue, $actorId, $ipAddress): void {
             $institution = $id === null
                 ? new Institution(['is_active' => true])
@@ -93,6 +102,7 @@ final readonly class ConfigurationCatalogManager
 
     public function toggleInstitution(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.institutions.manage');
         $institution = Institution::query()->findOrFail($id);
         $before = $institution->is_active;
         $institution->update(['is_active' => ! $institution->is_active]);
@@ -109,6 +119,7 @@ final readonly class ConfigurationCatalogManager
 
     public function deleteInstitution(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.institutions.manage');
         DB::transaction(function () use ($id, $actorId, $ipAddress): void {
             $institution = Institution::query()->lockForUpdate()->findOrFail($id);
             if ($this->orders->institutionIsReferenced($id)
@@ -136,6 +147,7 @@ final readonly class ConfigurationCatalogManager
         int $actorId,
         ?string $ipAddress,
     ): void {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.dictionaries.manage');
         if (! in_array($type, ['treatment_project', 'translator_language'], true)) {
             throw new DomainException(__('config.errors.unsupported_dictionary_type'));
         }
@@ -157,6 +169,7 @@ final readonly class ConfigurationCatalogManager
 
     public function toggleDictionaryItem(int $id, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.dictionaries.manage');
         $item = DictionaryItem::query()->findOrFail($id);
         $before = $item->is_active;
         $item->update(['is_active' => ! $item->is_active]);
@@ -173,6 +186,7 @@ final readonly class ConfigurationCatalogManager
 
     public function saveParameter(string $key, int $value, int $actorId, ?string $ipAddress): void
     {
+        app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.parameters.manage');
         if (! isset(self::PARAMETER_RULES[$key])) {
             throw new DomainException(__('config.errors.parameter_not_allowed'));
         }

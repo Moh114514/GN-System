@@ -3,6 +3,7 @@
 namespace App\Modules\Settlement\Application\Services;
 
 use App\Infrastructure\Time\BusinessClock;
+use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Application\Data\SettlementPeriodData;
 use App\Modules\Settlement\Application\Data\SettlementRunStartResult;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -31,6 +32,8 @@ final readonly class SettlementRunManager
 
     public function startWithResult(string $source, ?int $actorId, ?CarbonImmutable $at = null): SettlementRunStartResult
     {
+        app(PermissionChecker::class)->authorize('settlements.generate');
+
         return $this->startPeriod($this->periods->latestClosedPeriod($at ?? $this->clock->now()), $source, $actorId);
     }
 
@@ -41,6 +44,7 @@ final readonly class SettlementRunManager
 
     public function startHistoricalWithResult(string $periodEnd, ?int $actorId, ?CarbonImmutable $at = null): SettlementRunStartResult
     {
+        app(PermissionChecker::class)->authorize('settlements.historical.generate');
         $periods = $this->periods->recentClosedPeriods($at ?? $this->clock->now(), 25);
         $selected = collect($periods)->first(fn (SettlementPeriodData $period): bool => $period->end->toDateString() === trim($periodEnd));
         $latest = $periods[0] ?? null;
@@ -67,7 +71,7 @@ final readonly class SettlementRunManager
         }
 
         $eligibleAgentIds = $this->calculation->eligibleAgentIds($period->start, $period->end);
-        $run = DB::transaction(function () use ($period, $source, $actorId, $eligibleAgentIds): SettlementRun {
+        $run = DB::transaction(function () use ($period, $source, $eligibleAgentIds): SettlementRun {
             $run = SettlementRun::query()->create([
                 'configuration_id' => $period->configurationId,
                 'period_start' => $period->start,
@@ -76,7 +80,7 @@ final readonly class SettlementRunManager
                 'status' => 'queued',
                 'total_agents' => count($eligibleAgentIds),
                 'progress_key' => 'settlement:run:'.Str::uuid(),
-                'initiated_by' => $actorId,
+                ...app(SettlementTaskAuthorization::class)->capture($source === 'historical' ? 'settlements.historical.generate' : 'settlements.generate'),
                 'started_at' => now(),
             ]);
 
@@ -107,6 +111,7 @@ final readonly class SettlementRunManager
         $jobs = $pendingMembers->map(fn (SettlementRunMember $member): GenerateAgentSettlement => new GenerateAgentSettlement(
             memberId: $member->id,
             agentId: (int) $member->agent_id,
+            authorization: $run->permission_snapshot,
         ))->all();
         $batch = Bus::batch($jobs)
             ->name("Settlement {$period->start->toDateString()} to {$period->end->toDateString()}")
@@ -124,7 +129,9 @@ final readonly class SettlementRunManager
 
     public function retryFailed(string $runId): SettlementRun
     {
+        app(PermissionChecker::class)->authorize('settlements.runs.retry');
         $run = SettlementRun::query()->findOrFail($runId);
+        $run->update(app(SettlementTaskAuthorization::class)->capture('settlements.runs.retry'));
         $members = $run->members()->where('outcome', 'failed')->get();
         foreach ($members as $member) {
             $member->update([
@@ -136,6 +143,7 @@ final readonly class SettlementRunManager
             GenerateAgentSettlement::dispatch(
                 memberId: $member->id,
                 agentId: (int) $member->agent_id,
+                authorization: $run->permission_snapshot,
             );
         }
 
@@ -144,7 +152,9 @@ final readonly class SettlementRunManager
 
     public function redispatchPending(string $runId): SettlementRun
     {
+        app(PermissionChecker::class)->authorize('settlements.runs.redispatch');
         $run = SettlementRun::query()->findOrFail($runId);
+        $run->update(app(SettlementTaskAuthorization::class)->capture('settlements.runs.redispatch'));
         $pendingMembers = $run->members()->where('outcome', 'pending')->get();
         if ($pendingMembers->isEmpty()) {
             return $this->summary->update($run);
@@ -153,6 +163,7 @@ final readonly class SettlementRunManager
         $jobs = $pendingMembers->map(fn (SettlementRunMember $member): GenerateAgentSettlement => new GenerateAgentSettlement(
             memberId: $member->id,
             agentId: (int) $member->agent_id,
+            authorization: $run->permission_snapshot,
         ))->all();
         $batch = Bus::batch($jobs)
             ->name("Settlement {$run->period_start->toDateString()} to {$run->period_end->toDateString()} recovery")
