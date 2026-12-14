@@ -1,5 +1,21 @@
 # GN-System 项目状态
 
+## 2026-12-14 数据看板客户口径调整：来源占比改为区间新增、总客户数卡补充线上/线下小字（本机实现，待随 v0.9.0-rc.2 发布）
+
+- 客户来源占比环图与来源行统一使用所选区间内、当前权限范围内的新建客户档案数（`customers.created_at`）；
+  环图中心由“截至区间结束日累计总客户数”改为“区间新增客户数”，中心与来源行合计一致，中心下钻改为与
+  来源行一样携带 `createdFrom`/`createdTo`。
+- 「总客户数」指标卡保持截至区间结束日的累计口径不变，并在卡片内新增“线上 :direct 位 · 线下 :agent 位”
+  小字。Customer 报表契约新增 `total_customer_source_counts`（同一权限范围、`created_at` 不晚于区间结束日的
+  按来源计数），Dashboard 仅在同时具备直客与代理商客户查看权限时返回并展示该明细，避免单一渠道角色出现
+  误导性的 0 值。
+- Dashboard 快照缓存键由 `v11` 升级为 `v12`，包含统计区间、业务日期与权限指纹；未新增 migration、依赖、
+  环境变量或跨模块写接口。同步更新 [Phase 6 报表与配置模块文档](modules/phase-six-reporting-configuration.md)。
+- 本机完整门禁通过：`docker compose exec -T app composer ci:check` 为 751 项测试 / 8,081 条断言
+  （含文档检查 12 ADR、Pint 708 文件、PHPStan 0 errors 及模块边界检查），
+  `docker compose exec -T vite npm run build` 成功转换 597 个模块。改动将随 `v0.9.0-rc.2` 候选发布；
+  UAT 与 Production 尚未部署该候选，也未进行目标环境验收。
+
 ## 2026-12-14 v0.9.0-rc.1 候选准备、发布事实补记与文档校准（本机，待 CI/UAT）
 
 - 发布事实补记：`v0.8.0` 正式标签（2026-10-31，指向 `ab1cb51` = `v0.8.0-rc.3` 提交）的
@@ -17,11 +33,13 @@
   RESTRICT、`gn_check_system_business_roles` 为旧函数体、预置角色模板为 38/29/35 条（当前代码为
   52/42/45）且缺 `business_roles_system_key_reserved` 约束。测试库与 UAT/Production 从 migration
   全新建库，不受该漂移影响；开发库完整对齐或重建需另行确认，本次未清空任何数据。
-- 发布准备：`develop` 的 11 个未发布提交（含本页校准提交）按流程经 PR 合入 `main` 后创建
-  annotated `v0.9.0-rc.1`。本机完整门禁：`docker compose exec -T app composer ci:check` 通过
+- 发布准备：`develop` 的 11 个未发布提交（含本页校准提交）经 PR #75、#76 合入 `main`，并创建 annotated `v0.9.0-rc.1`。本机完整门禁：`docker compose exec -T app composer ci:check` 通过
   750 项测试 / 8,061 条断言（文档检查 52 Markdown / 12 ADR、Pint 708 文件、PHPStan 585 路径
-  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。RC 工作流结果、
-  镜像 digest 与 UAT 部署验收另行补记；本机通过不等于目标环境已验证。
+  0 errors），`docker compose exec -T vite npm run build` 成功转换 597 个模块。annotated `v0.9.0-rc.1` 于 2026-12-14 推送，指向 `1ee4b5075029c1ff5bd21eaeedb2b940d5232dfb`；
+  [RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/49210478855) 门禁、依赖审计与 app/web 镜像构建成功，
+  app/web manifest digest 为 `sha256:82f9449a9cae73658c56c25544cba2ce535d492f43145154457d7028601ebdee`、
+  `sha256:379f0b7e0a5437a90ecd3fed3ab00eb172ffb4e81949e69868cad1ec578e49f8`。UAT 尚未部署该候选，
+  Production 未操作；本机与 CI 通过不等于目标环境已验证。
 
 ## 2026-12-13 权限配置中心整合、用户确认基线调整与前端/文档收口（本机，未发布）
 

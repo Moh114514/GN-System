@@ -135,22 +135,8 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
         $totalCustomers = $this->scoped(Customer::query())
             ->where('created_at', '<=', $to)
             ->count();
-        $rawCustomerSourceCounts = $this->scoped(Customer::query())
-            ->whereBetween('customers.created_at', [$from, $to])
-            ->select('customers.source_type')
-            ->selectRaw('COUNT(customers.id)::int AS value')
-            ->groupBy('customers.source_type')
-            ->orderBy('customers.source_type')
-            ->pluck('value', 'source_type')
-            ->mapWithKeys(fn (mixed $value, mixed $sourceType): array => [(string) $sourceType => (int) $value])
-            ->all();
-        $customerSourceCounts = [];
-        foreach (CustomerSourceType::cases() as $sourceType) {
-            $customerSourceCounts[$sourceType->value] = $rawCustomerSourceCounts[$sourceType->value] ?? 0;
-        }
-        foreach ($rawCustomerSourceCounts as $sourceType => $count) {
-            $customerSourceCounts[$sourceType] ??= $count;
-        }
+        $customerSourceCounts = $this->customerSourceCounts($from, $to);
+        $totalCustomerSourceCounts = $this->customerSourceCounts(null, $to);
         $sourceDistribution = $this->scoped(Customer::query())
             ->where('customers.source_type', 'agent')
             ->whereBetween('customers.created_at', [$from, $to])
@@ -174,8 +160,41 @@ final readonly class DatabaseReportCustomerReader implements ReportCustomerReade
             'total_customers' => $totalCustomers,
             'active_customers' => $totalCustomers,
             'customer_source_counts' => $customerSourceCounts,
+            'total_customer_source_counts' => $totalCustomerSourceCounts,
             'source_distribution' => $sourceDistribution,
         ];
+    }
+
+    /**
+     * Count scoped customers per source type inside the range, or up to the range end
+     * when no start date is given. Zero rows are kept for every known source type.
+     *
+     * @return array<string, int>
+     */
+    private function customerSourceCounts(?CarbonImmutable $from, CarbonImmutable $to): array
+    {
+        $query = $this->scoped(Customer::query())
+            ->select('customers.source_type')
+            ->selectRaw('COUNT(customers.id)::int AS value')
+            ->groupBy('customers.source_type')
+            ->orderBy('customers.source_type');
+        if ($from === null) {
+            $query->where('customers.created_at', '<=', $to);
+        } else {
+            $query->whereBetween('customers.created_at', [$from, $to]);
+        }
+        $rawCounts = $query->pluck('value', 'source_type')
+            ->mapWithKeys(fn (mixed $value, mixed $sourceType): array => [(string) $sourceType => (int) $value])
+            ->all();
+        $counts = [];
+        foreach (CustomerSourceType::cases() as $sourceType) {
+            $counts[$sourceType->value] = $rawCounts[$sourceType->value] ?? 0;
+        }
+        foreach ($rawCounts as $sourceType => $count) {
+            $counts[$sourceType] ??= $count;
+        }
+
+        return $counts;
     }
 
     public function overview(CarbonImmutable $asOf): array

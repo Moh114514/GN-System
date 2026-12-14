@@ -39,6 +39,7 @@ return [
         'offline_revenue' => '线下销售额（代理商）',
         'new_customers' => '新增客户',
         'customer_count' => '总客户数',
+        'customer_count_breakdown' => '线上 :direct 位 · 线下 :agent 位',
         'completed_orders' => '成交订单数',
         'direct_commission' => '直客提成',
         'pending_reminders' => '待跟进提醒',
@@ -68,7 +69,7 @@ return [
         'customer_channel_share_description' => '查看客户来源结构分布',
         'customer_total' => '共',
         'customer_unit' => '位',
-        'customer_count_center' => '总客户数',
+        'customer_count_center' => '新增客户数',
         'customer_share_percentage' => '占比 :percentage%',
         'customer_source_types' => [
             'direct' => '直客（线上）',
