@@ -83,7 +83,7 @@
             $institutionRevenue = $snapshot['charts']['institution_revenue'] ?? [];
             $institutionRevenueTotal = array_sum(array_column($institutionRevenue, 'value'));
             $institutionRevenueMax = max(1, ...array_column($institutionRevenue ?: [['value' => 0]], 'value'));
-            $institutionMonth = (string) ($snapshot['panels']['institution_revenue_month'] ?? '');
+            $institutionMonth = substr($rangeFrom, 0, 7) === substr($rangeTo, 0, 7) ? substr($rangeFrom, 0, 7) : null;
             $customerChannelShare = $snapshot['panels']['customer_channel_share'] ?? null;
             $customerSources = $customerChannelShare['sources'] ?? [];
             $customerCountBreakdown = $snapshot['panels']['customer_count_breakdown'] ?? null;
@@ -297,31 +297,39 @@
                 @if ($visibility['institution_revenue'] ?? false)
                 <article class="crm-card" data-test="institution-revenue-panel">
                     <header class="crm-card-header">
-                        <h2>{{ __('dashboard.panels.institution_revenue_month') }}</h2>
-                        <a class="crm-card-link" href="{{ route('reports.institution-sales', ['month' => $institutionMonth]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
+                        <h2>{{ __('dashboard.panels.institution_revenue_range') }}</h2>
+                        @if ($institutionMonth !== null)
+                            <a class="crm-card-link" href="{{ route('reports.institution-sales', ['month' => $institutionMonth]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
+                        @endif
                     </header>
                     <div class="space-y-4" data-institution-revenue>
                         @forelse ($institutionRevenue as $institution)
                             @php
                                 $share = $institutionRevenueTotal === 0 ? 0 : $institution['value'] / $institutionRevenueTotal * 100;
                                 $width = $institution['value'] / $institutionRevenueMax * 100;
+                                $institutionUrl = $institutionMonth === null
+                                    ? null
+                                    : route('reports.institution-sales.show', ['institution' => $institution['id'], 'month' => $institutionMonth]);
                             @endphp
-                            <a
-                                class="group block"
-                                data-institution-revenue-row
-                                href="{{ route('reports.institution-sales.show', ['institution' => $institution['id'], 'month' => $institutionMonth]) }}"
-                                wire:navigate
-                            >
+                            @if ($institutionUrl !== null)
+                            <a class="group block" data-institution-revenue-row href="{{ $institutionUrl }}" wire:navigate>
+                            @else
+                            <div class="block" data-institution-revenue-row>
+                            @endif
                                 <div class="flex items-center justify-between gap-3 text-xs">
-                                    <span class="truncate font-semibold text-zinc-700 group-hover:text-teal-700 dark:text-zinc-200 dark:group-hover:text-teal-300">{{ $institution['key'] }}</span>
+                                    <span class="truncate font-semibold text-zinc-700 {{ $institutionUrl !== null ? 'group-hover:text-teal-700 dark:group-hover:text-teal-300' : '' }} dark:text-zinc-200">{{ $institution['key'] }}</span>
                                     <span class="shrink-0 tabular-nums text-zinc-500 dark:text-zinc-400">₩ {{ number_format($institution['value']) }} · {{ number_format($share, 1) }}%</span>
                                 </div>
                                 <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800" aria-hidden="true">
                                     <span class="block h-full rounded-full bg-teal-500 transition-all" style="width: {{ number_format($width, 2, '.', '') }}%"></span>
                                 </div>
+                            @if ($institutionUrl !== null)
                             </a>
+                            @else
+                            </div>
+                            @endif
                         @empty
-                            <div class="crm-panel-empty"><flux:icon name="building-office" />{{ __('dashboard.panels.no_institution_revenue_month') }}</div>
+                            <div class="crm-panel-empty"><flux:icon name="building-office" />{{ __('dashboard.panels.no_institution_revenue_range') }}</div>
                         @endforelse
                     </div>
                 </article>

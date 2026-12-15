@@ -14,6 +14,7 @@ use App\Modules\Order\Application\Data\OrderUpdateData;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Infrastructure\Models\OrderItem;
 use App\Modules\Reminder\Application\Contracts\TreatmentReminderGateway;
+use App\Modules\Reminder\Application\Data\CompletedTreatmentData;
 use App\Modules\Settlement\Application\Contracts\BdCommissionCorrectionGateway;
 use App\Modules\Settlement\Application\Contracts\DailyCommissionGateway;
 use App\Modules\Settlement\Application\Contracts\DirectOrderCommissionGateway;
@@ -222,6 +223,21 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     'amount_krw' => $item['amount_krw'],
                     'notes' => $item['notes'],
                 ]);
+            }
+
+            if ($order->status === 'completed' && $occurredOnChanged && $isDirect) {
+                // Follow-up reminders are anchored on the consumption date; a
+                // corrected business date must move them away from the registration date.
+                $this->reminders->schedule(new CompletedTreatmentData(
+                    orderId: (int) $order->id,
+                    customerId: (int) $order->customer_id,
+                    projectName: $projectName,
+                    completedOn: $occurredOn,
+                    ownerId: $order->owner_id === null ? null : (int) $order->owner_id,
+                    actorId: $actorId,
+                    sourceType: 'direct',
+                    visitId: $order->appointment_id === null ? null : (int) $order->appointment_id,
+                ));
             }
 
             if ($order->status === 'completed') {

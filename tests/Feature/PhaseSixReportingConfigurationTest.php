@@ -411,7 +411,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         $this->assertSame(1, $snapshot['panels']['monthly_revenue_orders'][0]['orders']);
         $this->assertSame(880000, $snapshot['charts']['institution_revenue'][0]['value']);
         $this->assertSame($this->institutionId, $snapshot['charts']['institution_revenue'][0]['id']);
-        $this->assertSame('2026-07', $snapshot['panels']['institution_revenue_month']);
+        $this->assertArrayNotHasKey('institution_revenue_month', $snapshot['panels']);
         $this->assertArrayNotHasKey('today_tasks', $snapshot['panels']);
         $this->assertArrayNotHasKey('recent_customers', $snapshot['panels']);
         $this->assertArrayNotHasKey('lifecycle', $snapshot['panels']);
@@ -444,7 +444,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertDontSee('线上销售额（直客）')
             ->assertSee('营收与订单趋势')
             ->assertSee('代理商业绩排行')
-            ->assertSee('本月各机构销售额')
+            ->assertSee('各机构销售额')
             ->assertSee('最近结算进度')
             ->assertSee('data-dashboard-chart="monthly_revenue_orders"', false)
             ->assertDontSee('data-dashboard-export', false)

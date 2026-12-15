@@ -17,9 +17,11 @@ use App\Modules\Config\Infrastructure\Models\NotificationRecipientConfig;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
 use App\Modules\Order\Application\Contracts\CustomerOrderGateway;
+use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Contracts\ReminderSourceReader;
 use App\Modules\Order\Application\Data\CompletedOrderItemData;
 use App\Modules\Order\Application\Data\CompletedOrderRegistrationData;
+use App\Modules\Order\Application\Data\OrderUpdateData;
 use App\Modules\Order\Application\Services\CompletedOrderRegistrar;
 use App\Modules\Order\Application\Services\CustomerAppointmentScheduleWorkspace;
 use App\Modules\Order\Infrastructure\Models\Appointment;
@@ -587,6 +589,115 @@ class PhaseFiveReminderTest extends TestCase
         $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-12 09:00:00']);
         $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-12-05 09:00:00']);
         $this->assertDatabaseMissing('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-27 09:00:00']);
+    }
+
+    public function test_correcting_the_consumption_date_reschedules_or_closes_post_treatment_reminders(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-08 10:00:00');
+        $order = $this->directCompletedOrder('2026-11-05');
+        $gateway = app(DatabaseTreatmentReminderGateway::class);
+        $visitData = fn (string $completedOn): CompletedTreatmentData => new CompletedTreatmentData(
+            orderId: $order->id,
+            customerId: $this->customer->id,
+            projectName: '皮肤管理',
+            completedOn: CarbonImmutable::parse($completedOn),
+            ownerId: $this->user->id,
+            actorId: $this->user->id,
+            sourceType: 'direct',
+            visitId: 9001,
+        );
+
+        $gateway->schedule($visitData('2026-11-05'));
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-11-12 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-12-05 09:00:00', 'status' => 'pending']);
+
+        $gateway->schedule($visitData('2026-11-01'));
+        $this->assertDatabaseMissing('reminders', ['order_id' => $order->id, 'due_at' => '2026-11-08 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-12-01 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-11-12 09:00:00', 'status' => 'cancelled']);
+        $this->assertDatabaseHas('reminder_events', ['event' => 'rescheduled']);
+    }
+
+    public function test_correcting_the_consumption_date_without_an_appointment_replaces_the_stale_visit_reminders(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-08 08:00:00');
+        $order = $this->directCompletedOrder('2026-11-05');
+        $gateway = app(DatabaseTreatmentReminderGateway::class);
+
+        $gateway->schedule($this->treatmentData($order, '2026-11-05'));
+        $this->assertSame(2, Reminder::query()->where('order_id', $order->id)->where('status', 'pending')->count());
+
+        $gateway->schedule($this->treatmentData($order, '2026-11-01'));
+        $this->assertDatabaseMissing('reminders', ['order_id' => $order->id, 'due_at' => '2026-12-05 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-11-08 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $order->id, 'due_at' => '2026-12-01 09:00:00', 'status' => 'pending']);
+        $this->assertSame(2, Reminder::query()->where('order_id', $order->id)->where('status', 'cancelled')->count());
+    }
+
+    public function test_order_business_date_correction_moves_post_treatment_followups_off_the_registration_date(): void
+    {
+        $this->useDirectCustomer();
+        CarbonImmutable::setTestNow('2026-11-08 10:00:00');
+        Auth::login($this->admin);
+        app(DirectCommissionConfigurationGateway::class)->saveRate(
+            rateBps: 1000,
+            effectiveFrom: CarbonImmutable::parse('2026-01-01'),
+            effectiveUntil: null,
+            reason: '业务日期更正后重排术后提醒的用例前置费率',
+            actorId: $this->admin->id,
+            ipAddress: null,
+        );
+        $institution = Institution::query()->firstOrFail();
+        $appointment = Appointment::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => $institution->id,
+            'scheduled_at' => '2026-11-20 10:00:00',
+            'owner_id' => $this->user->id,
+            'status' => 'scheduled',
+        ]);
+        $orderId = app(CompletedOrderRegistrar::class)->register(new CompletedOrderRegistrationData(
+            customerId: $this->customer->id,
+            institutionId: $institution->id,
+            agentId: null,
+            items: [new CompletedOrderItemData('皮肤管理', 10000)],
+            occurredOn: CarbonImmutable::parse('2026-11-05'),
+            actorId: $this->admin->id,
+            ipAddress: null,
+            ownerId: $this->user->id,
+            source: 'followup_reschedule_test',
+            appointmentId: $appointment->id,
+        ));
+        $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-12 09:00:00', 'status' => 'pending']);
+
+        $order = Order::query()->findOrFail($orderId);
+        app(OrderLifecycleGateway::class)->updatePending(new OrderUpdateData(
+            orderId: $orderId,
+            institutionId: $institution->id,
+            agentId: null,
+            projectName: (string) $order->project_name,
+            amountKrw: 10000,
+            translatorName: null,
+            notes: null,
+            treatmentProjectId: null,
+            translatorLanguageId: null,
+            translatorLanguageName: null,
+            occurredOn: CarbonImmutable::parse('2026-11-01'),
+            items: [[
+                'project_name' => (string) $order->project_name,
+                'quantity' => '1',
+                'unit_price_krw' => 10000,
+                'amount_krw' => 10000,
+            ]],
+            reason: '更正消费日期',
+            expectedUpdatedAt: $order->updated_at?->format('Y-m-d H:i:s.u'),
+        ), $this->admin->id, null);
+
+        $this->assertDatabaseMissing('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-12 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseMissing('reminders', ['order_id' => $orderId, 'due_at' => '2026-12-05 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-12-01 09:00:00', 'status' => 'pending']);
+        $this->assertDatabaseHas('reminders', ['order_id' => $orderId, 'due_at' => '2026-11-12 09:00:00', 'status' => 'cancelled']);
     }
 
     private function directCompletedOrder(string $completedOn, string $projectName = '皮肤管理'): Order

@@ -63,15 +63,13 @@ final class DatabaseTreatmentReminderGateway implements TreatmentReminderGateway
         string $source,
         ?int $visitId = null,
     ): void {
+        $desiredDedupeKeys = [];
         foreach (self::SCHEDULE as $days) {
             $dueAt = $completedAt->addDays($days)->setTime(9, 0);
-            if ($dueAt->isBefore($this->clock->now())) {
-                continue;
-            }
-
             $type = $days === 7 ? 'postop_7d' : 'postop_30d';
             $visitIdentity = $visitId === null ? $completedAt->toIso8601String() : "visit:{$visitId}";
             $dedupeKey = hash('sha256', "customer:{$customerId}:treatment:{$visitIdentity}:{$type}");
+            $desiredDedupeKeys[] = $dedupeKey;
             $attributes = [
                 'customer_id' => $customerId,
                 'order_id' => $orderId,
@@ -96,6 +94,9 @@ final class DatabaseTreatmentReminderGateway implements TreatmentReminderGateway
             ];
             $reminder = Reminder::query()->where('dedupe_key', $dedupeKey)->first();
             if ($reminder === null) {
+                if ($dueAt->isBefore($this->clock->now())) {
+                    continue;
+                }
                 $reminder = Reminder::query()->create(['dedupe_key' => $dedupeKey, ...$attributes]);
                 ReminderEvent::query()->create([
                     'reminder_id' => $reminder->id,
@@ -104,7 +105,13 @@ final class DatabaseTreatmentReminderGateway implements TreatmentReminderGateway
                     'properties' => ['source' => $source, 'due_at' => $dueAt->toIso8601String()],
                     'occurred_at' => CarbonImmutable::now(),
                 ]);
-            } elseif ($reminder->status === 'cancelled') {
+
+                continue;
+            }
+            if ($reminder->status === 'cancelled') {
+                if ($dueAt->isBefore($this->clock->now())) {
+                    continue;
+                }
                 $reminder->update($attributes);
                 ReminderEvent::query()->create([
                     'reminder_id' => $reminder->id,
@@ -113,8 +120,86 @@ final class DatabaseTreatmentReminderGateway implements TreatmentReminderGateway
                     'properties' => ['source' => $source, 'due_at' => $dueAt->toIso8601String()],
                     'occurred_at' => CarbonImmutable::now(),
                 ]);
+
+                continue;
             }
+            if (! in_array($reminder->status, ['pending', 'transferred'], true) || $reminder->due_at->equalTo($dueAt)) {
+                continue;
+            }
+            $before = $reminder->due_at->toIso8601String();
+            if ($dueAt->isBefore($this->clock->now())) {
+                // The consumption date was corrected to a past date; keeping the
+                // old due moment would leave a follow-up based on the registration date.
+                $reminder->update([
+                    'status' => 'cancelled',
+                    'notification_status' => 'cancelled',
+                ]);
+                ReminderEvent::query()->create([
+                    'reminder_id' => $reminder->id,
+                    'event' => 'cancelled',
+                    'actor_id' => $actorId,
+                    'properties' => [
+                        'source' => $source,
+                        'reason' => 'consumption_date_corrected',
+                        'before' => $before,
+                        'after' => $dueAt->toIso8601String(),
+                    ],
+                    'occurred_at' => CarbonImmutable::now(),
+                ]);
+
+                continue;
+            }
+            $reminder->update([
+                'title' => $attributes['title'],
+                'suggestion' => $attributes['suggestion'],
+                'notes' => $attributes['notes'],
+                'localized_content' => $attributes['localized_content'],
+                'priority' => $attributes['priority'],
+                'due_at' => $dueAt,
+                'status' => 'pending',
+                'notification_status' => $reminder->notification_status === 'sent' ? 'sent' : 'pending',
+            ]);
+            ReminderEvent::query()->create([
+                'reminder_id' => $reminder->id,
+                'event' => 'rescheduled',
+                'actor_id' => $actorId,
+                'properties' => [
+                    'source' => $source,
+                    'before' => $before,
+                    'after' => $dueAt->toIso8601String(),
+                ],
+                'occurred_at' => CarbonImmutable::now(),
+            ]);
         }
+
+        if ($orderId === null) {
+            return;
+        }
+        // Visit dates are part of the dedupe key when no appointment id exists,
+        // so a corrected date leaves the previous key pointing at a stale visit.
+        Reminder::query()
+            ->where('order_id', $orderId)
+            ->where('source_type', 'system')
+            ->where('reminder_type', 'post_treatment')
+            ->whereIn('status', ['pending', 'transferred'])
+            ->whereNotIn('dedupe_key', $desiredDedupeKeys)
+            ->get()
+            ->each(function (Reminder $reminder) use ($source, $actorId): void {
+                $reminder->update([
+                    'status' => 'cancelled',
+                    'notification_status' => 'cancelled',
+                ]);
+                ReminderEvent::query()->create([
+                    'reminder_id' => $reminder->id,
+                    'event' => 'cancelled',
+                    'actor_id' => $actorId,
+                    'properties' => [
+                        'source' => $source,
+                        'reason' => 'consumption_date_corrected',
+                    ],
+                    'occurred_at' => CarbonImmutable::now(),
+                ]);
+            });
     }
 
     public function cancelForOrder(int $orderId, int $actorId, string $reason): void

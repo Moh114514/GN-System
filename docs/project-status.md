@@ -1,5 +1,23 @@
 # GN-System 项目状态
 
+## 2026-12-15 看板机构销售额跟随统计区间、消费日期更正重排术后提醒（本机，未发布）
+
+- 修复 Dashboard 总览「各机构销售额」：面板改为按看板所选统计区间、以订单 `occurred_on` 汇总各机构
+  销售额，复用机构月度销售的 `completed`、`active` 正式口径；区间为单一自然月时保留机构月度总览/详情
+  下钻，跨月区间不提供单月下钻。原实现固定业务时钟当前自然月，导致用户切换看板区间后仍显示 0。
+  快照缓存键升级为 `v13`，面板文案改为「各机构销售额」并同步 zh_CN/ko_KR。
+- 修复线上直客跟进日期：直客已完成订单更正消费日期后，Order 生命周期网关立即按新日期重排术后
+  7/30 天提醒；提醒网关对既有活动实例重算到期日，未来实例记录 `rescheduled`，更正后已过期的实例
+  取消并记录 `cancelled`；无预约订单的日期型幂等键产生的旧实例也会关闭。每分钟的
+  `app:materialize-reminders` 会对既有数据自动重算，无需手工修改提醒数据。
+- 无 migration、依赖、环境变量或权限变更。改动位于本机分支
+  `feature/dashboard-institution-revenue-followup-date`，未合入 `develop`、未创建 RC、未部署，
+  UAT/Production 业务验收未执行。只读核验（2026-12-15 16:52）Production 容器已运行 `v0.9.1`、
+  UAT 运行 `v0.9.1-rc.1`；发布台账、备份完整性与业务验收本轮未核验。
+- 本机完整门禁：`docker compose exec -T app composer ci:check` 通过 755 项测试 / 8,110 条断言
+  （含文档检查 53 Markdown / 12 ADR、Pint 708 文件、PHPStan 0 errors、模块边界检查）；
+  `docker compose exec -T vite npm run build` 成功转换 597 个模块（保留既有大包提示）。
+
 ## 2026-12-15 v0.9.0 因安全公告被取代、v0.9.1 正式发布与生产离线包交付（Production 待部署）
 
 - UAT 验收与 v0.9.0：用户于 2026-12-15 确认 `v0.9.0-rc.2` UAT 验收通过，UAT 发布台账
