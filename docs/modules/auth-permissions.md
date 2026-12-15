@@ -39,7 +39,7 @@
 
 ## 2026-12-10 业务组生命周期与归属软撤销：本机实现完成，尚未发布
 
-分支 `feature/crm-optimization-plan` 在多岗位 RBAC 基础上补齐业务组停用、成员/代理商归属软撤销、有效期编辑与一键跨组转移，UAT/Production 尚未部署或验收：
+分支 `feature/crm-optimization-plan` 在多岗位 RBAC 基础上补齐业务组停用、成员/代理商归属软撤销、有效期编辑与一键跨组转移；以下为本机实现时的记录，相关能力已随 `v0.9.1` 发布并经 UAT 验收：
 
 - 新增迁移 `2026_12_10_000100_add_business_group_assignment_cancellation.php`，为 `business_group_memberships`、`business_group_membership_roles`、`agent_business_group_assignments` 增加 `cancelled_at`、`cancelled_by`、`cancellation_reason` 字段及索引；4 条 PostgreSQL GiST 排他约束改为仅约束 `cancelled_at IS NULL` 的有效记录，触发器 `gn_check_membership_role_period()` 排除已撤销子岗位并阻断已撤销父归属下挂有效子岗位。
 - 所有权限解析、归属查询与有效范围默认排除已撤销记录；管理界面列表保留已撤销记录的只读历史标识。
@@ -50,7 +50,8 @@
 ## 2026-11-19 按模块权限改造：本机实现完成，尚未发布
 
 当前工作区已实现用户确认的“多业务角色 RBAC + 角色权限模板 + 用户个人授权/撤销 + 独立数据范围 + 有边界委托”，
-并接入现有业务、文件和异步任务入口。本节记录本机代码状态与长期边界；UAT/Production 尚未部署或验收。
+并接入现有业务、文件和异步任务入口。本节记录设计状态与长期边界；相关能力已随 `v0.9.1` 发布并经
+UAT 验收，Production 部署状态以[项目状态](../project-status.md)顶部为准。
 
 - Auth 维护代码定义的权限目录、业务角色、角色权限、用户个人覆盖、委托边界和权限上下文。普通员工的有效权限为启用角色与个人 grant 的并集减去个人 deny；deny 优先，恢复继承通过删除覆盖完成并保留审计记录。
 - `super_admin` 与 `operations_director` 是独立系统身份，不能与业务角色组合。超级管理员拥有全部业务能力但仍遵守环境和数据完整性限制；运营总监的固定基础能力不接受个人 deny，新增权限管理能力仍须明确授予。普通员工可同时拥有多个业务角色。
