@@ -156,9 +156,9 @@ send grade-adjustment notifications.
 
 ## 发布与验收边界
 
-新规划 PR1–PR6 已合入 `develop` 和 `main`；`v0.8.0`（2026-10-31）和 `v0.8.1`（2026-11-03）
-已按已验收 RC 的原 digest 晋级为正式版本，2026-11-03 UAT 验收通过后运行 `v0.8.1-rc.1`。
-`develop` 上范围权限 V2.0、CRM 综合优化等 11 个提交已通过本机完整门禁，正在按 RC 流程准备
-`v0.9.0-rc.1`（2026-12-14），UAT/Production 尚未部署该候选。历史数据缺口仍由只读异常清单
-记录，未推算回写；备份、迁移、抽样和恢复步骤见
-[完整运维手册](../operations/operations-manual.md)。
+新规划 PR1–PR6 已合入 `develop` 和 `main`；`v0.8.0`（2026-10-31）、`v0.8.1`（2026-11-03）与
+`v0.9.1`（2026-12-15）均按已验收 RC 的原 digest 晋级为正式版本。UAT 已部署并验收
+`v0.9.1-rc.1`；`v0.9.0` 因 Livewire 安全公告未进入生产，由 `v0.9.1` 取代。Production 仍运行
+`v0.8.1`，待维护窗口升级，状态以[项目状态](../project-status.md)顶部和
+[完整运维手册](../operations/operations-manual.md)为准。历史数据缺口仍由只读异常清单记录，
+未推算回写；备份、迁移、抽样和恢复步骤见[完整运维手册](../operations/operations-manual.md)。

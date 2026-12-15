@@ -1,16 +1,17 @@
 # GN-System CRM
 
-## 2026-12-14 v0.9.0-rc.2 UAT 候选已构建并离线传输（待 UAT 部署）
+## 2026-12-15 v0.9.1 正式发布，UAT 已验收，Production 待离线部署
 
-数据看板客户口径调整（PR #78）与 rc.1 文档记录经 PR #79 合入 `main`，并创建 annotated RC 标签
-`v0.9.0-rc.2`（指向 `75304ee`）。[RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/49247024788)
-门禁、依赖审计与 app/web 镜像构建成功；manifest digest 为 app
-`sha256:c661301d59afb182bde87859258fcc6598e66551e914db6a88927737de100394`、web
-`sha256:d2cf819f10da3fcdaa2499235d44e6c8ffd7f955c21be7fa97110544e62bc5fb`。本机离线包
-`D:\GN-System-Deployment\gn-system-v0.9.0-rc.2.tar` 为 369,644,032 bytes，SHA-256
-`c50905a152438dbb8681cc545c4b2ca50ffec3409836071b854433d877868561`，已传至 UAT `/tmp` 并导入核对。
-UAT 当前运行 `v0.9.0-rc.1` 候选（发布台账 `current` 仍为 `v0.8.1-rc.1`，待验收后更新），
-`v0.9.0-rc.2` 待部署与业务验收；Production 运行 `v0.8.1`，本轮未操作。
+数据看板客户口径调整（PR #78）与 Livewire 安全修复（PR #82）经 PR #79/#81 合入 `main`。
+annotated `v0.9.0` 曾按已验收 RC `v0.9.0-rc.2` 的同一提交 `75304ee` 晋级成功，但随后 PR #81 CI 发现
+新的 [Livewire 安全公告 GHSA-vw9g-2c4c-g767](https://github.com/livewire/livewire/security/advisories/GHSA-vw9g-2c4c-g767)
+（medium），`v0.9.0` 未部署到 Production，由包含 `livewire/livewire 4.4.13` 修复的 `v0.9.1` 取代。
+annotated `v0.9.1` 指向 `81854a4`（与 `v0.9.1-rc.1` 同一提交），
+[晋级工作流 49483437483](https://github.com/Moh114514/GN-System/actions/runs/49483437483) 按原 digest
+晋级成功（app `sha256:3f8b5e70…`、web `sha256:7222d21e…`）。UAT 已离线部署并验收 `v0.9.1-rc.1`
+（台账 `current=v0.9.1-rc.1`）；正式离线包 `gn-system-v0.9.1.tar` 为 369,649,664 bytes，SHA-256
+`af6430b080bd7e917f99909cb6d9a4c2e92e6f55894c8ecfcaba7d74d83c1308`，已传至服务器 `/tmp` 并导入核对。
+Production 当前运行 `v0.8.1`，待维护窗口按运维手册升级到 `v0.9.1`。
 
 发布历史补记：`v0.8.0` 已于 2026-10-31 按 `v0.8.0-rc.3` 原 digest 晋级成功
 （[工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)），`v0.8.1` 于
