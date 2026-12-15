@@ -1,12 +1,16 @@
 # GN-System CRM
 
-## 2026-12-14 v0.9.0-rc.1 UAT 候选准备（本机门禁通过，待 CI 与 UAT 部署）
+## 2026-12-14 v0.9.0-rc.2 UAT 候选已构建并离线传输（待 UAT 部署）
 
-`v0.8.1` 之后 `develop` 上的 11 个提交（范围权限与业务归属 V2.0、CRM 综合优化、权限配置中心
-整合）已通过本机完整门禁，现按标准流程经 PR 合入 `main` 并创建 annotated RC 标签
-`v0.9.0-rc.1`。标签推送会触发 `release production images` 工作流完成门禁与 app/web 镜像构建；
-工作流结果、镜像 digest 和 UAT 部署验收以[完整运维手册](docs/operations/operations-manual.md)
-顶部记录为准。UAT 当前仍运行已验收的 `v0.8.1-rc.1`，本候选尚未部署；Production 未操作。
+数据看板客户口径调整（PR #78）与 rc.1 文档记录经 PR #79 合入 `main`，并创建 annotated RC 标签
+`v0.9.0-rc.2`（指向 `75304ee`）。[RC 工作流](https://github.com/Moh114514/GN-System/actions/runs/49247024788)
+门禁、依赖审计与 app/web 镜像构建成功；manifest digest 为 app
+`sha256:c661301d59afb182bde87859258fcc6598e66551e914db6a88927737de100394`、web
+`sha256:d2cf819f10da3fcdaa2499235d44e6c8ffd7f955c21be7fa97110544e62bc5fb`。本机离线包
+`D:\GN-System-Deployment\gn-system-v0.9.0-rc.2.tar` 为 369,644,032 bytes，SHA-256
+`c50905a152438dbb8681cc545c4b2ca50ffec3409836071b854433d877868561`，已传至 UAT `/tmp` 并导入核对。
+UAT 当前运行 `v0.9.0-rc.1` 候选（发布台账 `current` 仍为 `v0.8.1-rc.1`，待验收后更新），
+`v0.9.0-rc.2` 待部署与业务验收；Production 运行 `v0.8.1`，本轮未操作。
 
 发布历史补记：`v0.8.0` 已于 2026-10-31 按 `v0.8.0-rc.3` 原 digest 晋级成功
 （[工作流](https://github.com/Moh114514/GN-System/actions/runs/41204128646)），`v0.8.1` 于
