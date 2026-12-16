@@ -1,5 +1,26 @@
 # GN-System 项目状态
 
+## 2026-12-16 v0.9.2-rc.1 候选构建、离线包传输与 UAT/Production 只读核验（UAT 待部署）
+
+- 修复合入：看板机构销售额跟随统计区间与直客消费日期更正后重排术后提醒（PR #84，内容见下节）
+  在 CI 成功后于 2026-12-16 合入 `develop`（`542a914`），再经 PR #85 合入 `main`（`8b4b043`）。
+  annotated `v0.9.2-rc.1` 指向 `8b4b043`，[RC 工作流 49742557228](https://github.com/Moh114514/GN-System/actions/runs/49742557228)
+  门禁、依赖审计与 app/web 镜像构建成功；manifest digest 为 app
+  `sha256:0fbf76bc80e574a17c5856afab9c9b13eca215a637976fc5b86a44d06903246e`、web
+  `sha256:77ce4d1e1c9636db56dfb8a9771e719e55887f8da46c2dc77e7efc6b286f48a2`。
+- 离线镜像：本机导出 `D:\GN-System-Deployment\gn-system-v0.9.2-rc.1.tar`（369,653,248 bytes，
+  SHA-256 `a677c93126c7537936613a08514064bfe49ee76c73b720019bf15d6ce615a7d0`），已传至服务器
+  `/tmp/gn-system-v0.9.2-rc.1.tar`，服务器端大小与 SHA-256 核对一致；`docker load` 导入后 app/web
+  镜像 ID 与本机及 manifest digest 一致，均为 `linux/amd64`。
+- 只读核验（2026-12-16）：UAT 六个服务运行 `v0.9.1-rc.1`，仓库 detached 于 `v0.9.1-rc.1`、
+  `.env.uat` `RELEASE_TAG=v0.9.1-rc.1`、`releases/current` 为 `v0.9.1-rc.1`；Production 六个服务
+  运行 `v0.9.1`，仓库 detached 于 `v0.9.1`、`.env.production` `RELEASE_TAG=v0.9.1`，三个严格 TLS
+  健康接口均为 200；Production `releases` 台账本轮无权限核验。`v0.9.2-rc.1` 尚未部署或验收，本轮未操作
+  UAT/Production 运行服务。
+- 无新 migration、依赖或环境变量。下一步由管理员按[离线镜像部署](operations/offline-deployment.md)
+  在 UAT 部署 `v0.9.2-rc.1` 并验收（重点：看板切换统计区间后机构销售额变化、直客订单消费日期更正后
+  术后 7/30 天提醒重排/关闭）；验收通过后才能以同一提交和原 digest 创建正式标签 `v0.9.2`。
+
 ## 2026-12-15 看板机构销售额跟随统计区间、消费日期更正重排术后提醒（本机，未发布）
 
 - 修复 Dashboard 总览「各机构销售额」：面板改为按看板所选统计区间、以订单 `occurred_on` 汇总各机构
