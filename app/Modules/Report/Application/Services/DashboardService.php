@@ -39,7 +39,7 @@ final readonly class DashboardService
     {
         app(AccessContextResolver::class)->current()->authorize('dashboard.view');
         $asOf = $this->clock->now();
-        $key = 'report:dashboard:v12:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
+        $key = 'report:dashboard:v13:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
         if ($force) {
             try {
                 Cache::forget($key);
@@ -60,7 +60,7 @@ final readonly class DashboardService
             ]);
         }
 
-        $snapshot = $this->aggregate($range, $asOf);
+        $snapshot = $this->aggregate($range);
         try {
             Cache::put($key, $snapshot, now()->addMinutes(5));
         } catch (Throwable $exception) {
@@ -72,7 +72,7 @@ final readonly class DashboardService
         return $snapshot;
     }
 
-    private function aggregate(DashboardRangeData $range, CarbonImmutable $asOf): DashboardSnapshotData
+    private function aggregate(DashboardRangeData $range): DashboardSnapshotData
     {
         $context = $this->access->current();
         $agentFinance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
@@ -83,10 +83,9 @@ final readonly class DashboardService
         $previous = $this->period($range->previousFrom, $range->previousTo);
         $agentRanking = $agentFinance ? $this->orders->agentSalesRanking($range->from, $range->to) : [];
         $agentNames = $agentFinance ? $this->agents->namesByIds(array_column($agentRanking, 'agent_id')) : [];
-        $institutionMonth = $asOf;
         $institutionRevenue = $context->allowsAny(['direct.orders.view', 'offline.orders.view']) ? $this->institutionRevenue($this->orders->institutionRevenue(
-            $institutionMonth->startOfMonth(),
-            $institutionMonth,
+            $range->from,
+            $range->to,
         )) : [];
         $monthlyOrders = [];
         foreach ($current['order']['monthly_orders'] as $monthlyOrder) {
@@ -115,7 +114,6 @@ final readonly class DashboardService
         ];
         $panels = [
             'monthly_revenue_orders' => $monthlyTrend,
-            'institution_revenue_month' => $institutionMonth->format('Y-m'),
         ];
         if ($onlineRevenue) {
             $metrics['online_revenue'] = $this->metric($current['order']['direct_amount'], $previous['order']['direct_amount']);
@@ -191,7 +189,7 @@ final readonly class DashboardService
             unset($metrics['overdue_customers'], $charts['followup_completion_rate']);
         }
         if (! $context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
-            unset($charts['institution_revenue'], $panels['institution_revenue_month']);
+            unset($charts['institution_revenue']);
         }
 
         return new DashboardSnapshotData(
