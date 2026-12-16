@@ -1,5 +1,18 @@
 # GN-System CRM
 
+## 2026-12-16 v0.9.2-rc.1 UAT 候选已构建并离线传输（待 UAT 部署）
+
+机构销售额区间口径与直客术后提醒修复（PR #84）经 PR #85 合入 `main`（`8b4b043`）。annotated
+`v0.9.2-rc.1` 固定指向该提交，[RC 工作流 49742557228](https://github.com/Moh114514/GN-System/actions/runs/49742557228)
+门禁与 app/web 镜像构建成功；manifest digest 为 app
+`sha256:0fbf76bc80e574a17c5856afab9c9b13eca215a637976fc5b86a44d06903246e`、web
+`sha256:77ce4d1e1c9636db56dfb8a9771e719e55887f8da46c2dc77e7efc6b286f48a2`。本机离线包
+`D:\GN-System-Deployment\gn-system-v0.9.2-rc.1.tar` 为 369,653,248 bytes，SHA-256
+`a677c93126c7537936613a08514064bfe49ee76c73b720019bf15d6ce615a7d0`，已传至服务器
+`/tmp/gn-system-v0.9.2-rc.1.tar` 并 `docker load` 导入核对（app/web 镜像 ID、`linux/amd64` 架构一致）。
+UAT 当前运行 `v0.9.1-rc.1`，`v0.9.2-rc.1` 待 UAT 部署与业务验收；只读核验（2026-12-16）Production
+运行 `v0.9.1`（发布台账未核验），本轮未部署 UAT 或 Production。
+
 ## 2026-12-15 v0.9.1 正式发布，UAT 已验收，Production 待离线部署
 
 数据看板客户口径调整（PR #78）与 Livewire 安全修复（PR #82）经 PR #79/#81 合入 `main`。
