@@ -1,5 +1,34 @@
 # GN-System 完整运维手册
 
+## 2026-12-15 看板机构销售额跟随统计区间与消费日期更正重排术后提醒（本机，未发布）
+
+- 本机分支 `feature/dashboard-institution-revenue-followup-date` 完成两项修复，尚未合入 `develop`、未创建 RC、未部署：
+  Dashboard「各机构销售额」改用看板所选统计区间并按订单 `occurred_on` 汇总，跨月区间不提供单月下钻；
+  直客已完成订单更正消费日期后，术后 7/30 天提醒按新消费日期重排，未来实例记录 `rescheduled`，更正后已过期的实例记录 `cancelled`，不再沿用订单登记时间。
+- 无 migration、依赖、环境变量或调度变更。该修复上线后，`app:materialize-reminders`（每分钟）会遍历既有直客完成订单并按当前 `occurred_on` 重算术后提醒，历史上按登记日期生成的错误到期日会在调度运行后自动重排或关闭，无需手工修改提醒数据；执行前仍须按标准发布流程完成备份和 UAT 验收。
+- 只读核验（2026-12-15 16:52）：Production 六个容器运行 `v0.9.1` 镜像且启动约 1 小时，UAT 运行 `v0.9.1-rc.1`；本轮未核验发布台账、备份完整性和业务验收，不据此改写既有发布记录。本次修复未部署到任何目标环境。
+
+## 2026-12-15 v0.9.0 被安全公告取代、v0.9.1 正式晋级（Production 待离线部署）
+
+- v0.9.0：UAT 验收 `v0.9.0-rc.2` 后，annotated `v0.9.0` 在 `75304ee` 上创建并晋级成功；随后 PR #81 CI
+  发现 Livewire 安全公告 [GHSA-vw9g-2c4c-g767](https://github.com/livewire/livewire/security/advisories/GHSA-vw9g-2c4c-g767)
+  （medium，持久中间件 Host 绕过；本应用使用 `Livewire::addPersistentMiddleware`），PR #82 将依赖升级到
+  `livewire/livewire v4.4.13` 后 CI 恢复。`v0.9.0` 标签不可删除或移动，但未部署到 Production，由 `v0.9.1` 取代。
+- v0.9.1：`v0.9.1-rc.1`（`81854a4`）的
+  [RC 工作流 49452126875](https://github.com/Moh114514/GN-System/actions/runs/49452126875) 成功；UAT 离线部署
+  `v0.9.1-rc.1` 后通过健康检查与业务验收，台账 `current` 于 2026-12-15 14:47 记录 `v0.9.1-rc.1`。annotated
+  `v0.9.1` 指向同一提交，[晋级工作流 49483437483](https://github.com/Moh114514/GN-System/actions/runs/49483437483)
+  按原 digest 晋级（与 rc.1 digest 一致，未重新构建）。
+- 生产离线包：`gn-system-v0.9.1.tar` 为 369,649,664 bytes，SHA-256
+  `af6430b080bd7e917f99909cb6d9a4c2e92e6f55894c8ecfcaba7d74d83c1308`，已传至服务器
+  `/tmp/gn-system-v0.9.1.tar` 并核对一致；`docker load` 后 app/web 镜像 ID 为 `sha256:3f8b5e70...`、
+  `sha256:7222d21e...`，均为 `linux/amd64`。Production 仍运行 `v0.8.1`（六个服务健康），待维护窗口按
+  §9.3 与[离线镜像部署](offline-deployment.md)执行。
+- 生产升级注意：`v0.8.1`→`v0.9.1` 包含 5 个 migration（`2026_11_13_000100`、`2026_11_13_000200`、
+  `2026_11_14_000300`、`2026_12_10_000100`、`2026_12_13_000100`，涉及权限与业务组）。部署前必须备份
+  数据库和私有文件；迁移写入 RBAC 数据后不能回退到旧的单值 `users.role` 模型，异常时按部署前备份恢复，
+  不能只切回旧镜像。本条同时更新 §2.1、§2.3、§2.4 的当前状态。
+
 ## 2026-12-14 v0.9.0-rc.2 候选构建与离线镜像传输（UAT 待部署）
 
 - 发布准备：数据看板客户口径调整（PR #78）与 rc.1 文档记录经 PR #79 合入 `main`；annotated
@@ -599,8 +628,8 @@ UAT 当前报告的容器为 `gn-system-uat-web`、`gn-system-uat-app`、
 |---|---|---|---|---|
 | 本地开发 | 编码、调试、自动化测试 | `feature/*` 源码与开发 Compose | 本地模拟或脱敏数据 | 可用 |
 | GitHub CI | PR、`develop`、`main` 和标签门禁 | GitHub checkout | 独立 `gn_system_test` | 可用 |
-| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 运行 `v0.9.0-rc.1` 候选（待验收）；`v0.9.0-rc.2` 镜像已导入待部署 |
-| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 运行 `v0.8.1`（2026-12-14 只读核验）；`releases` 台账未核验 |
+| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 运行 `v0.9.1-rc.1` 且已验收；发布台账 `current=v0.9.1-rc.1` |
+| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 运行 `v0.8.1`（2026-12-15 只读核验）；`v0.9.1` 镜像已导入待部署 |
 | GHCR | 保存 app/web 不可变镜像 | 标签发布工作流 | 不保存业务数据 | 可用 |
 
 GitHub CI 和 GHCR 是发布基础设施，不是可登录的业务环境。
@@ -759,7 +788,7 @@ Dashboard 现在显示业务时钟当前自然月的机构销售横向对比条�
 | 证书 | `/srv/gn-system/tls/uat-fullchain.pem` |
 | 私钥 | `/srv/gn-system/tls/uat-privkey.pem` |
 | 备份 | `/srv/gn-system/data/backups` |
-| 当前服务状态 | 2026-12-14 只读核验：六个服务运行，app/web 为 `v0.9.0-rc.1` 候选，仓库 detached 于 `v0.9.0-rc.1`，`.env.uat` `RELEASE_TAG=v0.9.0-rc.1`；三个健康接口（`-k` 诊断）200；发布台账 `current`/`history.tsv` 仍为 `v0.8.1-rc.1`，待业务验收后更新；`v0.9.0-rc.2` 镜像已离线导入，待部署 |
+| 当前服务状态 | 2026-12-15 核验：六个服务运行 `v0.9.1-rc.1`，仓库 detached 于 `v0.9.1-rc.1`，`.env.uat` `RELEASE_TAG=v0.9.1-rc.1`；三个健康接口 200；UAT 验收通过后发布台账 `current`/`history.tsv` 已记录 `v0.9.1-rc.1` |
 
 Windows 客户端的 hosts 记录为：
 
@@ -782,7 +811,7 @@ Windows 客户端的 hosts 记录为：
 | HTTP/HTTPS 端口 | `80` / `443` |
 | 监听地址 | `192.168.0.141` |
 | 备份 | `/srv/gn-system/production/data/backups` |
-| 当前状态 | 2026-12-14 只读核验：运行 `v0.8.1`，app/web 镜像、仓库 detached `v0.8.1`、`.env.production` `RELEASE_TAG=v0.8.1` 一致；三个健康接口 200；`releases` 台账为 root `750`，本轮未核验；本轮未操作 Production |
+| 当前状态 | 2026-12-15 只读核验：运行 `v0.8.1`，app/web 镜像、仓库 detached `v0.8.1`、`.env.production` `RELEASE_TAG=v0.8.1` 一致；三个健康接口 200；`v0.9.1` 正式镜像已离线导入待部署；`releases` 台账为 root `750`，本轮未核验；本轮未操作 Production |
 
 Production 规范地址使用 IP `192.168.0.141`，因此 TLS 证书必须包含
 `IP:192.168.0.141` SAN。若客户端还要使用 `gncrm.local` 别名，证书还须包含

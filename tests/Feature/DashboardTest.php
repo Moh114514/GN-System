@@ -9,6 +9,7 @@ use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
+use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Report\Application\Services\DashboardRangeFactory;
 use App\Modules\Report\Application\Services\DashboardService;
 use App\Modules\Report\Presentation\Livewire\Dashboard;
@@ -22,6 +23,12 @@ use Tests\TestCase;
 class DashboardTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function tearDown(): void
+    {
+        CarbonImmutable::setTestNow();
+        parent::tearDown();
+    }
 
     public function test_guests_are_redirected_to_the_login_page(): void
     {
@@ -50,7 +57,7 @@ class DashboardTest extends TestCase
             ->assertDontSee('PNG')
             ->assertSee('新增客户')
             ->assertSee('营收与订单趋势')
-            ->assertSee('本月各机构销售额')
+            ->assertSee('各机构销售额')
             ->assertDontSee('客户生命周期概览')
             ->assertDontSee('最近客户记录')
             ->assertDontSee('演示数据');
@@ -68,6 +75,70 @@ class DashboardTest extends TestCase
             ->assertSee('起始日期')
             ->assertSee('终止日期')
             ->assertSee('2026-07-15 至 2026-07-15');
+    }
+
+    public function test_institution_revenue_panel_follows_the_selected_range_by_consumption_date(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-15 10:00:00', 'Asia/Shanghai'));
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $institutionId = (int) DB::table('institutions')->value('id');
+        $customer = Customer::query()->create([
+            'code' => 'DASH-INSTITUTION-RANGE',
+            'name' => '机构区间客户',
+            'source_type' => 'direct',
+            'direct_channel_id' => DirectCustomerChannel::query()->firstOrFail()->id,
+        ]);
+        Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institutionId,
+            'agent_id' => null,
+            'source_type' => 'direct',
+            'project_name' => '十一月消费项目',
+            'amount_krw' => 1200000,
+            'completed_on' => '2026-11-21',
+            'occurred_on' => '2026-11-21',
+            'completed_at' => CarbonImmutable::parse('2026-12-03 10:00:00', 'Asia/Shanghai'),
+            'completion_precision' => 'datetime',
+            'owner_id' => $admin->id,
+            'record_status' => 'active',
+            'status' => 'completed',
+        ]);
+
+        $this->actingAs($admin);
+        $ranges = app(DashboardRangeFactory::class);
+        $november = app(DashboardService::class)
+            ->snapshot($ranges->make('custom', '2026-11-01', '2026-11-30'), true)
+            ->toArray();
+        $december = app(DashboardService::class)
+            ->snapshot($ranges->make('custom', '2026-12-01', '2026-12-15'), true)
+            ->toArray();
+        $year = app(DashboardService::class)->snapshot($ranges->make('year'), true)->toArray();
+
+        $this->assertSame(1200000, $november['charts']['institution_revenue'][0]['value']);
+        $this->assertSame(0, array_sum(array_column($december['charts']['institution_revenue'], 'value')));
+        $this->assertSame(1200000, $year['charts']['institution_revenue'][0]['value']);
+        $this->assertSame(0, $november['metrics']['revenue']['value']);
+        $this->assertSame(1200000, $december['metrics']['revenue']['value']);
+
+        $dashboard = Livewire::test(Dashboard::class)
+            ->set('preset', 'custom')
+            ->set('customFrom', '2026-11-01')
+            ->set('customTo', '2026-11-30')
+            ->call('applyCustomRange')
+            ->assertSet('rangeError', null)
+            ->assertSee(__('dashboard.panels.institution_revenue_range'))
+            ->assertSee('1,200,000')
+            ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-11'])).'"', false);
+
+        $dashboard
+            ->set('customFrom', '2026-01-01')
+            ->set('customTo', '2026-12-15')
+            ->call('applyCustomRange')
+            ->assertSet('rangeError', null)
+            ->assertSee(__('dashboard.panels.institution_revenue_range'))
+            ->assertSee('1,200,000')
+            ->assertDontSee('href="'.e(route('reports.institution-sales', ['month' => '2026-11'])).'"', false);
     }
 
     public function test_new_customer_metric_drilldown_matches_the_role_and_statistics_source(): void

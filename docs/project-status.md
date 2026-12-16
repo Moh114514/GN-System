@@ -1,5 +1,55 @@
 # GN-System 项目状态
 
+## 2026-12-15 看板机构销售额跟随统计区间、消费日期更正重排术后提醒（本机，未发布）
+
+- 修复 Dashboard 总览「各机构销售额」：面板改为按看板所选统计区间、以订单 `occurred_on` 汇总各机构
+  销售额，复用机构月度销售的 `completed`、`active` 正式口径；区间为单一自然月时保留机构月度总览/详情
+  下钻，跨月区间不提供单月下钻。原实现固定业务时钟当前自然月，导致用户切换看板区间后仍显示 0。
+  快照缓存键升级为 `v13`，面板文案改为「各机构销售额」并同步 zh_CN/ko_KR。
+- 修复线上直客跟进日期：直客已完成订单更正消费日期后，Order 生命周期网关立即按新日期重排术后
+  7/30 天提醒；提醒网关对既有活动实例重算到期日，未来实例记录 `rescheduled`，更正后已过期的实例
+  取消并记录 `cancelled`；无预约订单的日期型幂等键产生的旧实例也会关闭。每分钟的
+  `app:materialize-reminders` 会对既有数据自动重算，无需手工修改提醒数据。
+- 无 migration、依赖、环境变量或权限变更。改动位于本机分支
+  `feature/dashboard-institution-revenue-followup-date`，未合入 `develop`、未创建 RC、未部署，
+  UAT/Production 业务验收未执行。只读核验（2026-12-15 16:52）Production 容器已运行 `v0.9.1`、
+  UAT 运行 `v0.9.1-rc.1`；发布台账、备份完整性与业务验收本轮未核验。
+- 本机完整门禁：`docker compose exec -T app composer ci:check` 通过 755 项测试 / 8,110 条断言
+  （含文档检查 53 Markdown / 12 ADR、Pint 708 文件、PHPStan 0 errors、模块边界检查）；
+  `docker compose exec -T vite npm run build` 成功转换 597 个模块（保留既有大包提示）。
+
+## 2026-12-15 v0.9.0 因安全公告被取代、v0.9.1 正式发布与生产离线包交付（Production 待部署）
+
+- UAT 验收与 v0.9.0：用户于 2026-12-15 确认 `v0.9.0-rc.2` UAT 验收通过，UAT 发布台账
+  `current`/`history.tsv` 于 09:52 记录 `v0.9.0-rc.2`（前值 `v0.8.1-rc.1`）。按发布手册在已验收 RC
+  同一提交 `75304ee` 创建 annotated `v0.9.0`；[晋级工作流 49443294684](https://github.com/Moh114514/GN-System/actions/runs/49443294684)
+  成功，app/web digest 为 `sha256:c661301d59afb182bde87859258fcc6598e66551e914db6a88927737de100394`、
+  `sha256:d2cf819f10da3fcdaa2499235d44e6c8ffd7f955c21be7fa97110544e62bc5fb`。
+- 安全公告与修复：PR #81（`develop`→`main`）CI 在 `composer audit` 失败：新发布的
+  [GHSA-vw9g-2c4c-g767](https://github.com/livewire/livewire/security/advisories/GHSA-vw9g-2c4c-g767)
+  （medium，Changing the Host can bypass Livewire persistent middleware）影响
+  `livewire/livewire >=4.4.0,<4.4.9`。本应用在 `AuthServiceProvider` 注册了 `EnsurePermission`、
+  `EnsureConfigurationAccess`、`EnsureSuperAdmin`、`RequireTwoFactorForSuperAdmin` 持久中间件，因此该公告
+  与本应用相关。PR #82 将依赖升级为 `livewire/livewire v4.4.13`（composer 约束 `^4.4.9`，symfony 补丁版本
+  随之到 7.4.26），`composer audit` 通过。`v0.9.0` 标签不可删除或移动，但**未部署到 Production**，
+  由安全修复版本取代；Production 始终运行 `v0.8.1`。
+- v0.9.1 发布：PR #82、#81 合入后 `main` 为 `81854a4`；annotated `v0.9.1-rc.1` 指向该提交，
+  [RC 工作流 49452126875](https://github.com/Moh114514/GN-System/actions/runs/49452126875) 通过，
+  app/web digest 为 `sha256:3f8b5e70f5ae442e6f1242cb70ca20a36923bac125c35ce1c581aa40e2b78e0d`、
+  `sha256:7222d21e32f061a8d6899599bdc4576391e6bd4512d9851b9184717a03513d7d`。UAT 已离线部署
+  `v0.9.1-rc.1` 并通过健康检查，用户于 14:47 确认验收；UAT 台账 `current` 更新为 `v0.9.1-rc.1`
+  （前值 `v0.9.0-rc.2`）。annotated `v0.9.1` 指向同一提交，
+  [晋级工作流 49483437483](https://github.com/Moh114514/GN-System/actions/runs/49483437483) 按原 digest
+  晋级成功（digest 与 rc.1 一致，未重新构建）。
+- 生产离线包：本机导出 `D:\GN-System-Deployment\gn-system-v0.9.1.tar`（369,649,664 bytes，
+  SHA-256 `af6430b080bd7e917f99909cb6d9a4c2e92e6f55894c8ecfcaba7d74d83c1308`），已传输到服务器
+  `/tmp/gn-system-v0.9.1.tar` 并核对一致；`docker load` 后 app/web 镜像 ID 为
+  `sha256:3f8b5e70...`、`sha256:7222d21e...`，均为 `linux/amd64`。
+- 目标环境只读核验（2026-12-15）：UAT 六个服务运行 `v0.9.1-rc.1`，三个健康接口 200；Production 六个服务
+  运行 `v0.8.1`（仓库 `93b394d`、`.env.production` `RELEASE_TAG=v0.8.1`），三个健康接口 200，
+  `releases` 台账为 root `750` 本轮未核验。Production 尚未执行 `v0.9.1` 部署；该升级包含 5 个数据库
+  migration（权限与业务组相关），部署前必须完成数据库与私有文件备份，并做业务冒烟验收。
+
 ## 2026-12-14 v0.9.0-rc.2 候选构建、离线镜像传输与 UAT/Production 只读核验（UAT 待部署）
 
 - 发布准备：数据看板客户口径调整（PR #78）与 rc.1 文档记录经 PR #79 合入 `main`；annotated
