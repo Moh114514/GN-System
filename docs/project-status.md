@@ -1,5 +1,27 @@
 # GN-System 项目状态
 
+## 2026-12-17 v0.9.2 正式发布，UAT 已验收，Production 待部署
+
+- UAT 验收与台账：用户于 2026-12-17 确认 `v0.9.2-rc.1` UAT 验收通过。只读核验 UAT 六个服务运行
+  `v0.9.2-rc.1`，仓库 detached 于 `v0.9.2-rc.1`、`.env.uat` `RELEASE_TAG=v0.9.2-rc.1`，三个健康接口
+  均为 200；已补齐发布台账 `current`/`history.tsv` 为 `v0.9.2-rc.1`（前值 `v0.9.1-rc.1`，记录时间
+  `2026-12-17T15:30:11+08:00`）。
+- 正式标签与晋级：annotated `v0.9.2` 指向 `8b4b043`（与 `v0.9.2-rc.1` 同一提交），
+  [晋级工作流 50002634042](https://github.com/Moh114514/GN-System/actions/runs/50002634042) 成功，
+  按原 digest 晋级，app/web manifest digest 与 RC 一致（app
+  `sha256:0fbf76bc80e574a17c5856afab9c9b13eca215a637976fc5b86a44d06903246e`、web
+  `sha256:77ce4d1e1c9636db56dfb8a9771e719e55887f8da46c2dc77e7efc6b286f48a2`）。
+- 正式离线包：本机导出 `D:\GN-System-Deployment\gn-system-v0.9.2.tar`（369,653,248 bytes，
+  SHA-256 `09d66197efc3a8156d93c107d2af900371151a0f74ab9ff826d067877da66ba0`），已传至服务器
+  `/tmp/gn-system-v0.9.2.tar`，服务器端大小与 SHA-256 核对一致；`docker load` 导入后 app/web 镜像 ID
+  与本机及原 digest 一致，均为 `linux/amd64`。本机从 GHCR 拉取正式标签时 Docker 网络返回 EOF，但
+  `imagetools inspect` 已确认 `v0.9.2` 与 `v0.9.2-rc.1` 的 manifest digest 完全相同，离线包由本地同
+  digest 的 RC 镜像重新标记为正式标签后导出。
+- 只读核验（2026-12-17）：Production 六个服务运行 `v0.9.1`，仓库 detached 于 `v0.9.1`、
+  `.env.production` `RELEASE_TAG=v0.9.1`，三个严格 TLS 健康接口 200；`releases` 台账无权限核验。
+  `v0.9.2` 正式镜像已导入服务器，尚未切换 Production 或执行生产部署/验收。无新 migration、依赖或
+  环境变量。
+
 ## 2026-12-16 v0.9.2-rc.1 候选构建、离线包传输与 UAT/Production 只读核验（UAT 待部署）
 
 - 修复合入：看板机构销售额跟随统计区间与直客消费日期更正后重排术后提醒（PR #84，内容见下节）
