@@ -1,5 +1,17 @@
 # GN-System CRM
 
+## 2026-12-17 v0.9.2 正式发布，UAT 已验收，Production 待部署
+
+机构销售额区间口径与直客术后提醒修复（PR #84）经 PR #85 合入 `main`。UAT 验收通过 `v0.9.2-rc.1` 后，
+annotated `v0.9.2` 指向同一提交 `8b4b043`，[晋级工作流 50002634042](https://github.com/Moh114514/GN-System/actions/runs/50002634042)
+按原 digest 晋级成功，app/web manifest digest 与 RC 一致（app
+`sha256:0fbf76bc80e574a17c5856afab9c9b13eca215a637976fc5b86a44d06903246e`、web
+`sha256:77ce4d1e1c9636db56dfb8a9771e719e55887f8da46c2dc77e7efc6b286f48a2`）。UAT 当前运行
+`v0.9.2-rc.1`，发布台账 `current` 已记录 `v0.9.2-rc.1`；正式离线包 `gn-system-v0.9.2.tar` 为
+369,653,248 bytes，SHA-256 `09d66197efc3a8156d93c107d2af900371151a0f74ab9ff826d067877da66ba0`，
+已传至服务器 `/tmp` 并 `docker load` 导入核对（镜像 ID、`linux/amd64` 架构一致）。
+Production 当前运行 `v0.9.1`，待维护窗口按运维手册升级到 `v0.9.2`。
+
 ## 2026-12-16 v0.9.2-rc.1 UAT 候选已构建并离线传输（待 UAT 部署）
 
 机构销售额区间口径与直客术后提醒修复（PR #84）经 PR #85 合入 `main`（`8b4b043`）。annotated

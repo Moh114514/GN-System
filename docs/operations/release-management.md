@@ -77,9 +77,9 @@ docker buildx imagetools inspect ghcr.io/moh114514/gn-system-web:v0.5.0-rc.3
 
 ## 3. 同机 UAT 首次准备
 
-UAT 的规定目录是 `/srv/gn-system`；截至 2026-12-16，UAT 已部署并验收 `v0.9.1-rc.1`，
-`.env.uat` 的 `RELEASE_TAG` 和发布台账 `current` 均为 `v0.9.1-rc.1`；`v0.9.2-rc.1` 候选镜像已按
-[离线镜像部署](offline-deployment.md)导入服务器，待 UAT 部署与验收。只读核验 Production 运行
+UAT 的规定目录是 `/srv/gn-system`；截至 2026-12-17，UAT 已部署并验收 `v0.9.2-rc.1`，
+`.env.uat` 的 `RELEASE_TAG` 和发布台账 `current` 均为 `v0.9.2-rc.1`；`v0.9.2` 正式镜像已按
+[离线镜像部署](offline-deployment.md)导入服务器，待维护窗口部署 Production。只读核验 Production 运行
 `v0.9.1`，发布台账与备份本轮未核验。
 `v0.9.0` 因 Livewire 安全公告未进入生产，由 `v0.9.1` 取代。首次准备或排障时先只读检查已有环境，
 不要为了匹配历史文档重新初始化或移动目录。
