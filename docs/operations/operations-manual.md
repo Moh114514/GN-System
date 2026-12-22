@@ -1,5 +1,29 @@
 # GN-System 完整运维手册
 
+## 2026-12-22 订单日期口径与生命周期恢复（本机分支，未发布）
+
+- 状态：分支 `feature/order-lifecycle-date-consistency` 完成本机实现与完整门禁，尚未合入、未打 RC、未部署；
+  UAT/Production 均未执行本次 migration、环境变量变更或业务验收。当前目标环境运行状态仍以 2026-12-16 只读核验记录为准。
+- 新增 migration：`2026_12_22_000100_add_order_lifecycle_snapshots.php`（生命周期操作账本/快照，有记录时 `down()` 拒绝）、
+  `2026_12_22_000200_add_direct_order_commission_active_unique_index.php`（直客 active 部分唯一索引；迁移前检测到重复 active 会中止，不清洗数据）。
+- 新环境变量（`.env.example`/`.env.uat.example`/`.env.production.example` 默认 `false`，旧环境文件缺省也按 `false`）：
+  `ORDER_LIFECYCLE_RECOVERY_ENABLED`（回退/首次确认/原单恢复）与 `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`（作废/任意未删状态一次删除）。
+  修改后必须重建 app/queue/scheduler 容器（`env_file` 变化仅 `restart` 不生效），再 `optimize:clear` 与 `queue:restart`；
+  分阶段为阶段 0（均 false）→阶段 1（仅 recovery）→阶段 2（均 true），详见
+  [上线手册](order-lifecycle-date-rollout.md)。
+- 只读预检/核查：`php artisan app:business-anomalies`（新增已完成缺消费日、历史回退无快照、直客多条有效提成、同到院多消费日、
+  已完成订单已进入月结、被已审核/确认 BD 季度占用共 6 项只读输出）；`php artisan orders:inspect-recovery --order=<ID> [--json]`
+  （只读分类可恢复/需人工核对/阻断，不写表/缓存/文件）。存量恢复写操作不在本次自动执行。
+- 报表口径：默认经营归属改为 `occurred_on`；历史 `completed_at` 不改库、不重写，`date` 精度只显示日期，`datetime` 按上海墙钟解释且不二次 `+8`；
+  旧保存查询/旧 URL/旧排队导出按登记口径兼容并提示；看板缓存键升级为 `v14` + 共享数据版本 + 权限指纹，缓存值语言无关。
+- 部署/回退：先备份数据库与私有文件并验证可还原；按标准 RC 流程使用 `deploy/deploy.sh` 迁移并保持两个开关 `false`；
+  按阶段重建容器启用开关并完成 UAT 验收。优先通过关闭开关止损；代码/镜像回退前确认无依赖新快照的恢复需求。
+  `000100` 有记录时拒绝回滚，禁止删除操作/审计/提成数据或手工改表；回退到迁移前状态须使用已验证备份并匹配旧镜像。
+  完整命令、验收清单和残余风险见[上线手册](order-lifecycle-date-rollout.md)与
+  [生命周期文档](../modules/order-lifecycle-recovery.md)。
+- 本机完整门禁：`docker compose exec app composer ci:check`（含文档、Pint、PHPStan、模块边界、完整 PHPUnit）与
+  `docker compose exec vite npm run build`；实际测试数量与结果见[项目状态](../project-status.md)顶部。
+
 ## 2026-12-16 v0.9.2-rc.1 UAT 候选构建、离线镜像导入与只读核验（UAT 待部署）
 
 - 发布：看板机构销售额区间口径与直客消费日期更正后重排术后提醒（PR #84）在 CI 通过后合入 `develop`

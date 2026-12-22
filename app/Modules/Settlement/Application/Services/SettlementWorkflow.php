@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
@@ -54,6 +55,7 @@ final readonly class SettlementWorkflow
             'reviewed_at' => now(),
         ]);
         $this->record($settlement, 'settlements.audit.rejected', 'rejected', $actorId, $ipAddress);
+        app(ReportDataVersion::class)->bump();
     }
 
     public function approve(int $settlementId, string $exchangeRate, int $actorId, ?string $ipAddress, string $currency = 'CNY'): void
@@ -130,6 +132,7 @@ final readonly class SettlementWorkflow
                 'exchange_rate_manual_override' => $manualOverride,
             ]);
         });
+        app(ReportDataVersion::class)->bump();
     }
 
     public function settle(int $settlementId, int $actorId, ?string $ipAddress): void
@@ -149,6 +152,7 @@ final readonly class SettlementWorkflow
             ]);
             $this->record($settlement, 'settlements.audit.settled', 'settled', $actorId, $ipAddress);
         });
+        app(ReportDataVersion::class)->bump();
     }
 
     public function correctStatus(int $settlementId, string $targetStatus, string $reason, int $actorId, ?string $ipAddress): void
@@ -238,6 +242,7 @@ final readonly class SettlementWorkflow
                 messageKey: 'settlements.audit.status_corrected',
             );
         });
+        app(ReportDataVersion::class)->bump();
     }
 
     public function regenerateDocuments(int $settlementId): void
@@ -387,6 +392,7 @@ final readonly class SettlementWorkflow
                 messageKey: 'settlements.refresh.audit',
             );
         }, 3);
+        app(ReportDataVersion::class)->bump();
     }
 
     public function recoverUnverifiedAsHistorical(int $settlementId, string $basis, int $actorId, ?string $ipAddress): void

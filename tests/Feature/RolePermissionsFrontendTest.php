@@ -216,7 +216,7 @@ class RolePermissionsFrontendTest extends TestCase
         foreach (['zh_CN', 'ko_KR'] as $locale) {
             App::setLocale($locale);
             $localized = PermissionCatalog::localized();
-            $this->assertCount(190, $localized);
+            $this->assertCount(194, $localized);
             foreach ($localized as $key => $definition) {
                 $this->assertNotSame($key, $definition['label'], "Untranslated permission label for {$key} in {$locale}");
                 $this->assertStringNotContainsString('permissions.', $definition['label'], "Leaked translation key in label for {$key} in {$locale}");

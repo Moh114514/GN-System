@@ -75,7 +75,7 @@ class Dashboard extends Component
         abort_if($this->snapshot === [], 422);
         $from = CarbonImmutable::parse((string) data_get($this->snapshot, 'range.from'))->setTimezone('Asia/Shanghai')->toDateString();
         $to = CarbonImmutable::parse((string) data_get($this->snapshot, 'range.to'))->setTimezone('Asia/Shanghai')->toDateString();
-        $trustedSnapshot = $dashboard->snapshot($ranges->make('custom', $from, $to))->toArray();
+        $trustedSnapshot = $dashboard->snapshot($ranges->make('custom', $from, $to), true)->toArray();
         $export = $generator->generate($this->user(), $format, $trustedSnapshot);
 
         $this->redirectRoute('reports.exports.download', ['export' => $export]);

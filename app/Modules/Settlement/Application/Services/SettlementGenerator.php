@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -62,7 +63,8 @@ final readonly class SettlementGenerator
         }
         $member->increment('attempt_count');
 
-        DB::transaction(function () use ($memberId, $legacyAgentId): void {
+        $generated = false;
+        DB::transaction(function () use ($memberId, $legacyAgentId, &$generated): void {
             $member = $this->resolveMember($memberId, $legacyAgentId, true);
             if (in_array($member->outcome, ['generated', 'existing'], true)) {
                 return;
@@ -164,8 +166,12 @@ final readonly class SettlementGenerator
                 'processed_at' => now(),
             ]);
             $this->summary->update($run);
+            $generated = true;
         }, 3);
 
+        if ($generated) {
+            app(ReportDataVersion::class)->bump();
+        }
     }
 
     private function updateCarryForward(Settlement $settlement, int $netCommission, CarbonImmutable $periodEnd): void

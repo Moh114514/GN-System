@@ -68,7 +68,7 @@
                 </header>
                 <div class="crm-table-wrap">
                     <table class="crm-table" aria-label="{{ __('search.aria.orders_table') }}">
-                        <thead><tr><th>{{ __('search.groups.orders.columns.project') }}</th><th>{{ __('search.groups.orders.columns.customer') }}</th><th>{{ __('search.groups.orders.columns.agent') }}</th><th>{{ __('search.groups.orders.columns.amount') }}</th><th>{{ __('search.groups.orders.columns.completed_at') }}</th></tr></thead>
+                        <thead><tr><th>{{ __('search.groups.orders.columns.project') }}</th><th>{{ __('search.groups.orders.columns.customer') }}</th><th>{{ __('search.groups.orders.columns.agent') }}</th><th>{{ __('search.groups.orders.columns.amount') }}</th><th>{{ __('search.groups.orders.columns.occurred_on') }}</th></tr></thead>
                         <tbody>
                             @forelse ($results['orders']['items'] as $order)
                                 <tr>
@@ -78,7 +78,7 @@
                                     <td><a class="hover:underline" href="{{ route('customers.show', $order['customer_id']) }}" wire:navigate>{{ $order['customer'] }}</a></td>
                                     <td>{{ $order['agent'] }}</td>
                                     <td>₩{{ number_format((int) $order['amount_krw']) }}</td>
-                                    <td>{{ $order['completed_at'] }}</td>
+                                    <td>{{ $order['occurred_on'] ?: '—' }}</td>
                                 </tr>
                             @empty
                                 <tr><td colspan="5" class="crm-table-empty">{{ __('search.groups.orders.empty') }}</td></tr>

@@ -11,6 +11,7 @@ use DomainException;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -41,6 +42,10 @@ class OrderEdit extends Component
     public array $items = [];
 
     public string $reason = '';
+
+    public string $reasonCode = 'other';
+
+    public string $requestId = '';
 
     public string $expectedUpdatedAt = '';
 
@@ -84,6 +89,8 @@ class OrderEdit extends Component
             ];
         }
         $this->expectedUpdatedAt = (string) ($this->orderDetails['updated_at'] ?? '');
+        $this->requestId = (string) Str::uuid();
+        $this->reasonCode = 'other';
         $this->refreshCommissionPreview($workspace);
     }
 
@@ -151,8 +158,13 @@ class OrderEdit extends Component
             'items.*.specification' => ['nullable', 'string', 'max:1000'],
             'items.*.notes' => ['nullable', 'string', 'max:5000'],
             'reason' => ['required', 'string', 'max:2000'],
+            'reasonCode' => ['required', 'string', 'in:duplicate,misentry,test,wrong_link,other'],
             'translatorName' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:5000'],
+        ], [
+            'reason.required' => __('orders.errors.reason_required'),
+            'reasonCode.required' => __('orders.errors.reason_code_required'),
+            'reasonCode.in' => __('orders.errors.invalid_reason_code'),
         ]);
 
         $items = array_map(static fn (array $item): array => [
@@ -182,13 +194,17 @@ class OrderEdit extends Component
                 items: $items,
                 reason: $this->reason,
                 expectedUpdatedAt: $this->expectedUpdatedAt,
+                requestId: $this->requestId,
+                reasonCode: $this->reasonCode,
             ), (int) Auth::id(), request()->ip());
         } catch (DomainException $exception) {
+            $this->requestId = (string) Str::uuid();
             Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
 
             return;
         }
 
+        $this->requestId = (string) Str::uuid();
         Flux::toast(variant: 'success', text: __('orders.messages.updated'));
         $this->redirectRoute('orders.show', ['order' => $this->orderId], navigate: true);
     }

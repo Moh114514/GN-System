@@ -358,6 +358,7 @@ return [
         'status_corrected' => '月结状态已人工更正', 'generation_recovered' => '月结历史生成状态已核验为不适用',
         'recovery_batch_created' => '月结已创建恢复批次并重新生成',
         'commission_corrected' => '订单推广费已按历史快照更正',
+        'commission_restored' => '订单推广费已按原确认快照恢复',
     ],
     'history' => [
         'back' => '返回月结中心', 'description' => '历史迁移产生的旧月结记录，不参与当前月结生成和审核流程。',
@@ -401,8 +402,8 @@ return [
         'summary' => '本月提成汇总', 'monthly_performance' => '负责人月度业绩', 'details' => '订单提成明细',
         'order_id' => '订单编号', 'multiple_rates' => '多档', 'unknown_owner' => '未分配负责人',
         'rate' => '提成比例', 'order_amount' => '订单金额 KRW', 'commission' => '提成金额 KRW', 'channel' => '直客渠道', 'completed_at' => '完成时间', 'status' => '状态', 'active' => '有效', 'voided' => '已作废', 'empty' => '暂无直客提成记录。',
-        'errors' => ['rate_missing' => '订单完成日期没有生效的直客提成比例，请先配置规则。', 'rate_out_of_range' => '直客提成比例必须在 0% 至 100% 之间。', 'reason_required' => '保存直客提成规则必须填写原因。', 'period_invalid' => '提成规则结束日期不能早于生效日期。', 'effective_date_exists' => '该生效日期已有直客提成规则，历史规则不可覆盖。', 'void_reason_required' => '作废直客提成必须填写原因。'],
-        'audit' => ['rate_saved' => '直客提成规则已保存', 'commission_created' => '直客订单提成已计算', 'commission_voided' => '直客订单提成已作废'],
+        'errors' => ['rate_missing' => '订单完成日期没有生效的直客提成比例，请先配置规则。', 'rate_out_of_range' => '直客提成比例必须在 0% 至 100% 之间。', 'reason_required' => '保存直客提成规则必须填写原因。', 'period_invalid' => '提成规则结束日期不能早于生效日期。', 'effective_date_exists' => '该生效日期已有直客提成规则，历史规则不可覆盖。', 'void_reason_required' => '作废直客提成必须填写原因。', 'multiple_active' => '该订单存在多条有效直客提成记录，已停止自动处理，请先核对并处理重复记录。', 'active_conflict' => '该订单已有有效直客提成记录，但负责人、费率或金额与本次计算不一致，已停止覆盖。', 'snapshot_invalid' => '原直客提成快照缺失或与首次登记、负责人、费率、原金额不一致，无法恢复；系统没有套用当前费率。'],
+        'audit' => ['rate_saved' => '直客提成规则已保存', 'commission_created' => '直客订单提成已计算', 'commission_voided' => '直客订单提成已作废', 'commission_restored' => '直客订单提成已按原快照恢复'],
     ],
     'failure_fallbacks' => ['agent_code' => '未知', 'agent_name' => '代理商不存在或已删除'],
 ];

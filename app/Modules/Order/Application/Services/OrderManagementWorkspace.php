@@ -12,6 +12,7 @@ use App\Modules\Config\Application\Contracts\InstitutionReferenceReader;
 use App\Modules\Config\Application\Contracts\OrderDictionaryReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
+use App\Modules\Order\Application\Data\OrderActionData;
 use App\Modules\Order\Application\Data\OrderUpdateData;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Reminder\Application\Contracts\OrderReminderReader;
@@ -268,6 +269,9 @@ final readonly class OrderManagementWorkspace
             && in_array((string) $order->status, ['pending', 'completed'], true)
             && $order->deleted_at === null
             && ($settlement === null || $canCorrectPaid);
+        $evidenceCount = (int) $order->evidenceFiles()->count();
+        $actions = $this->lifecycle->describeActions((int) $order->id);
+        $snapshot = $this->lifecycle->previewAction((int) $order->id, 'complete_existing')['snapshot'];
 
         return [
             'id' => (int) $order->id,
@@ -283,6 +287,7 @@ final readonly class OrderManagementWorkspace
             'completion_precision' => (string) $order->completion_precision,
             'created_at' => $order->created_at?->format('Y-m-d H:i'),
             'updated_at' => $order->updated_at === null ? null : (string) $order->updated_at,
+            'version' => $order->updated_at?->format('Y-m-d H:i:s'),
             'cancelled_at' => $order->cancelled_at === null ? null : (string) $order->cancelled_at,
             'cancellation_reason' => $order->cancellation_reason,
             'deleted_at' => $order->deleted_at === null ? null : (string) $order->deleted_at,
@@ -293,12 +298,15 @@ final readonly class OrderManagementWorkspace
             'treatment_project_id' => $order->treatment_project_id,
             'notes' => $order->notes,
             'items' => $items,
+            'evidence_count' => $evidenceCount,
             'evidence' => ! $canDownloadEvidence ? [] : $order->evidenceFiles()->orderBy('type')->orderBy('id')->get()->map(fn ($file): array => [
                 'id' => (int) $file->id,
                 'type' => (string) $file->type,
                 'original_name' => (string) $file->original_name,
                 'size_bytes' => (int) $file->size_bytes,
             ])->all(),
+            'actions' => $actions,
+            'snapshot' => $snapshot,
             'can_edit' => $canEdit,
             'can_cancel' => $canCancel,
             'can_reopen' => $canReopen,
@@ -385,39 +393,82 @@ final readonly class OrderManagementWorkspace
         return $this->commissions->previewForOrder((int) $order->agent_id, (int) $order->institution_id, $occurredOn);
     }
 
-    public function cancel(int $orderId, int $actorId, string $reason, ?string $ipAddress): int
+    public function cancel(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
         $this->assertVisible($orderId);
 
-        return $this->lifecycle->cancel($orderId, $actorId, $reason, $ipAddress);
+        return $this->lifecycle->cancel($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode);
     }
 
-    public function reopen(int $orderId, int $actorId, string $reason, ?string $ipAddress): int
+    public function reopen(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
         $this->assertVisible($orderId, true);
 
-        return $this->lifecycle->reopen($orderId, $actorId, $reason, $ipAddress);
+        return $this->lifecycle->reopen($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode);
     }
 
-    public function rollbackCompleted(int $orderId, int $actorId, string $reason, ?string $ipAddress): int
+    public function rollbackCompleted(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
         $this->assertVisible($orderId);
 
-        return $this->lifecycle->rollbackCompleted($orderId, $actorId, $reason, $ipAddress);
+        return $this->lifecycle->rollbackCompleted($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode);
     }
 
-    public function softDelete(int $orderId, int $actorId, string $reason, ?string $ipAddress): int
+    public function softDelete(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
         $this->assertVisible($orderId);
 
-        return $this->lifecycle->softDelete($orderId, $actorId, $reason, $ipAddress);
+        return $this->lifecycle->softDelete($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode);
     }
 
-    public function restore(int $orderId, int $actorId, ?string $ipAddress): int
+    public function restore(int $orderId, int $actorId, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null): int
     {
         $this->assertVisible($orderId, true);
 
-        return $this->lifecycle->restore($orderId, $actorId, $ipAddress);
+        return $this->lifecycle->restore($orderId, $actorId, $ipAddress, $expectedVersion, $requestId);
+    }
+
+    /** @return array<string, mixed> */
+    public function previewAction(int $orderId, string $action): array
+    {
+        $candidate = Order::withTrashed()->findOrFail($orderId);
+        if ($candidate->trashed()) {
+            $this->assertCanViewDeleted(true);
+        }
+        $operation = $candidate->trashed() ? 'recycle_bin.view' : 'view';
+        $query = $candidate->trashed() ? Order::withTrashed() : Order::query();
+        $this->applyScope($query, $operation);
+        $query->findOrFail($orderId);
+
+        return $this->lifecycle->previewAction($orderId, $action);
+    }
+
+    public function completeExisting(OrderActionData $data): int
+    {
+        $this->assertVisible($data->orderId);
+
+        return $this->lifecycle->completeExisting($data);
+    }
+
+    public function restoreCompletion(OrderActionData $data): int
+    {
+        $this->assertVisible($data->orderId, true);
+
+        return $this->lifecycle->restoreCompletion($data);
+    }
+
+    public function voidCompleted(OrderActionData $data): int
+    {
+        $this->assertVisible($data->orderId);
+
+        return $this->lifecycle->voidCompleted($data);
+    }
+
+    public function deleteWithEffects(OrderActionData $data): int
+    {
+        $this->assertVisible($data->orderId);
+
+        return $this->lifecycle->deleteWithEffects($data);
     }
 
     private function assertCanViewDeleted(bool $includeDeleted): void

@@ -60,7 +60,14 @@
                 </section>
             @endif
 
-            <div class="md:col-span-2 xl:col-span-3"><flux:textarea wire:model="reason" :label="__('orders.edit.reason')" rows="2" required /></div>
+            <div class="grid gap-4 md:col-span-2 md:grid-cols-[14rem_minmax(0,1fr)] xl:col-span-3">
+                <flux:select wire:model="reasonCode" :label="__('orders.fields.reason_code')" required>
+                    @foreach (['duplicate', 'misentry', 'test', 'wrong_link', 'other'] as $reasonCode)
+                        <flux:select.option value="{{ $reasonCode }}">{{ __('orders.reasons.'.$reasonCode) }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+                <flux:textarea wire:model="reason" :label="__('orders.edit.reason')" rows="2" required />
+            </div>
             <div class="flex justify-end gap-2 md:col-span-2 xl:col-span-3"><flux:button href="{{ route('orders.show', $orderId) }}" wire:navigate variant="ghost">{{ __('orders.edit.cancel') }}</flux:button><flux:button type="submit" variant="primary" wire:loading.attr="disabled">{{ __('orders.edit.save') }}</flux:button></div>
         </form>
     </section>

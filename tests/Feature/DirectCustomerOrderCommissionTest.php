@@ -182,6 +182,7 @@ class DirectCustomerOrderCommissionTest extends TestCase
 
     public function test_direct_commission_is_voided_when_completed_order_is_rolled_back(): void
     {
+        config(['order_lifecycle.recovery_enabled' => true]);
         $this->actingAs($this->admin);
         $this->saveRate(300, '2026-09-20');
         $customerId = $this->createArrivedCustomer($this->manager, '直客回退客户', '2026-09-20');

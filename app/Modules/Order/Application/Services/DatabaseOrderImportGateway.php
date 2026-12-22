@@ -79,6 +79,20 @@ final class DatabaseOrderImportGateway implements OrderImportGateway
                 $blockers[] = "{$table}:{$id}";
             }
         }
+        $orderIds = DB::table('orders')->where('import_batch_id', $batchId)->pluck('id');
+        if ($orderIds->isNotEmpty()) {
+            $snapshots = DB::table('order_lifecycle_snapshots')
+                ->whereIn('order_id', $orderIds->all())
+                ->orderBy('id')
+                ->pluck('id');
+            if ($snapshots->isNotEmpty()) {
+                $blockers[] = sprintf(
+                    'order_lifecycle_snapshots:%d 条（样本: %s）',
+                    $snapshots->count(),
+                    $snapshots->take(10)->implode(', '),
+                );
+            }
+        }
 
         return $blockers;
     }

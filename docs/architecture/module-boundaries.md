@@ -1,13 +1,14 @@
 # 模块边界
 
-> 最后核验：2026-12-14
+> 最后核验：2026-12-22
 > 决策依据：[ADR-0002](../adr/0002-module-boundaries-and-data-ownership.md)、
 > [ADR-0004](../adr/0004-application-import-contracts.md)、
 > [ADR-0005](../adr/0005-daily-application-contracts.md)、
 > [ADR-0006](../adr/0006-synchronous-order-commission-contract.md)、
  > [ADR-0007](../adr/0007-phase-five-settlement-reminder-processing.md)、
  > [ADR-0010](../adr/0010-formal-order-facts-and-bd-commission-history.md)、
- > [ADR-0012](../adr/0012-scoped-rbac-and-system-execution.md)
+ > [ADR-0012](../adr/0012-scoped-rbac-and-system-execution.md)、
+ > [ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)
 
 ## 按模块细分权限与系统执行边界（Accepted，2026-11-14 决策，2026-12-14 核验）
 
@@ -199,3 +200,20 @@ PR1–PR6 的边界实现仍属于当前 feature worktree，未改变服务器�
 正式财务导出模板位于 `app/Support/Exports`，只负责文档布局、格式化和文件输出，不持有业务模型、
 不计算提成或月结金额。Settlement Application 服务先按既有权限范围取得已保存结果，再将 DTO 交给
 该共享技术能力；因此不会形成跨业务模块的 Model、Service 或表引用。
+
+## 2026-12-22 经营日期、生命周期快照与原单恢复边界
+
+- Order 独占 `orders`、`order_items`、`appointments` 与新增 `order_lifecycle_snapshots` 操作账本/快照；快照中的提成、结算与 BD 引用只作为只读事实记录，
+  不复制财务表所有权。Order 通过 Settlement 的 `OrderFinancialReader::lifecycleLockFacts` 读取锁定事实，通过
+  `DirectOrderCommissionGateway::restoreForCompletedOrder` / `DailyCommissionGateway::restoreForCompletedOrder` 恢复提成，
+  通过 `PaidOrderCorrectionGateway` 追加已付款差额；不得直接写 Settlement 或 BD 表。
+- Settlement 通过 `RestoreDirectOrderCommissionData` / `RestoreAgentOrderCommissionData` 接收恢复输入，仍独占提成、规则快照、结算与 BD 季度写事务；
+  `DatabaseOrderFinancialReader::lifecycleLockFacts` 只读返回 `settlement_refs`、`settlement_adjustments`、`bd_items`、`bd_adjustments`、`bd_locked`、
+  `direct_commission`、`order_commission`。Order 不读取 Settlement Model，Settlement 不读取 `order_lifecycle_snapshots` 表。
+- Report 通过 `ReportOrderReader` 获取经营日期口径的事实、看板聚合和 `missingOccurredOnSummary`；Order 读取器内部使用
+  `occurred_on/created_at/completed_at` 精度感知规则，不向 Report 暴露 Builder。Report 的 `DashboardService` 只写自己的快照缓存，
+  共享数据版本由 `App\Infrastructure\Reporting\ReportDataVersion` 提供，写路径通过该基础设施类递增，不形成跨模块直接调用。
+- Reminder 仍独占提醒和事件；Order 通过 `TreatmentReminderGateway::schedule/cancelForOrder` 请求重挂/取消，通过
+  `ReminderSourceReader` 读取有效完成订单与到院冲突。提醒去重键与旧键采纳/冲突跳过在 Reminder 内部完成，Order 不直接写提醒表。
+- Order 的只读核查命令 `orders:inspect-recovery` 只调用自身与只读 Contract，不写表/缓存/文件；`app:business-anomalies` 扩展的只读项
+  只读取各模块已公开事实和只读表，不修改数据。跨模块协作仍为同步 Application Contract/Data，不引入事件总线或通用兼容层。

@@ -27,6 +27,7 @@
 - [ADR-0010：正式订单事实、业务日期与 BD 季度提成历史快照](adr/0010-formal-order-facts-and-bd-commission-history.md)
 - [ADR-0011：订单登记与月结差额闭环](adr/0011-order-registration-and-monthly-settlement-closure.md)
 - [ADR-0012：范围权限与系统执行（Accepted）](adr/0012-scoped-rbac-and-system-execution.md)
+- [ADR-0013：经营日期合同、订单生命周期快照与原单恢复（Accepted）](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)
 
 ## 模块实现
 
@@ -37,6 +38,8 @@
 - [Phase 6 多维查询、数据看板与配置中心](modules/phase-six-reporting-configuration.md)
 - [Phase 6 BD 季度提成](modules/phase-six-bd-quarterly-commission.md)
 - [订单中心](modules/order-management.md)
+- [订单经营日期字段字典与查询口径](modules/order-date-field-dictionary.md)
+- [订单生命周期动作、快照与原单恢复](modules/order-lifecycle-recovery.md)
 - [Auth 与权限](modules/auth-permissions.md)
 - [权限与业务归属 V2.0 · S0 核验基线](modules/auth-assignment-baseline.md)
 
@@ -64,6 +67,7 @@ Accepted ADR 记录已经生效的长期决策。若 ADR 与代码不一致，�
 - [GN-System 小白运维指南](operations/beginner-operations-guide.md)
 - [GN-System 完整运维手册](operations/operations-manual.md)
 - [UAT 测试版本与正式发布流程](operations/release-management.md)
+- [订单日期口径与生命周期恢复上线手册（UAT/Production）](operations/order-lifecycle-date-rollout.md)
 - [PR7 UAT 迁移与发布收尾手册](operations/pr7-uat-migration-runbook.md)
 - [局域网离线镜像部署](operations/offline-deployment.md)
 - [Phase 5 UAT 验收手册](operations/phase-five-uat-acceptance.md)

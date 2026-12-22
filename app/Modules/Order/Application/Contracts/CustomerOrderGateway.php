@@ -37,4 +37,19 @@ interface CustomerOrderGateway
     public function hasAnyOrder(int $customerId): bool;
 
     public function transferFutureAppointments(int $customerId, int $ownerId, CarbonImmutable $from): int;
+
+    /**
+     * Valid completed orders for one appointment/visit, used to decide whether
+     * customer/appointment completion effects still have an effective order.
+     *
+     * @return list<array{id: int, source_type: string, project_name: string, occurred_on: string|null, owner_id: int|null, appointment_id: int|null}>
+     */
+    public function validCompletedOrdersForAppointment(int $appointmentId, ?int $excludeOrderId = null): array;
+
+    /**
+     * Locked appointment facts used by completion/restoration validation.
+     *
+     * @return array{id: int, status: string, arrived_at: string|null, customer_id: int, institution_id: int}|null
+     */
+    public function lockedAppointmentForOrder(int $appointmentId): ?array;
 }

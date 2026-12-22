@@ -62,6 +62,13 @@ Report 的机构月度销售额页面通过 Order 的只读报表契约按机构
 Auth 的当前有效业务范围在 Order 查询边界执行隔离。页面与私有 XLSX 导出复用同一份
 汇总结果，不新增持久化汇总表。
 
+2026-12-22 起，经营日期合同以 `occurred_on` 作为报表、看板、机构销售、月结取单和 BD 季度归属的默认依据，
+`completed_at` 保留为首次登记时点并用于直客费率；历史混合时区值不重写，由 Order 报表读取器按
+`completion_precision` 与上海墙钟解释。订单生命周期动作通过 Order 私有操作账本
+`order_lifecycle_snapshots` 保存快照，再经既有同步 Application Contracts 撤销/恢复提成、重挂提醒和写审计；
+Settlement 通过 `lifecycleLockFacts` 提供只读锁定事实，Report 通过共享 `ReportDataVersion` 失效看板缓存。
+详见 [ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)。
+
 ## 代理商订单与推广费
 
 Agent 保存代理商、类型、政策等级及月度生效历史；Settlement 保存等级机构固定
@@ -87,6 +94,8 @@ Settlement 使用版本化周期配置和按代理商拆分的队列任务，从
 Reminder 保存规则、模板、提醒实例和生命周期事件。订单完成事务同步幂等创建术后
 提醒，Scheduler 通过只读 Application Contract 扫描预约和客户日期规则。钉钉通知
 由事务提交后的独立队列任务发送；未启用或失败不会回滚站内提醒或月结数据。
+2026-12-22 起，订单回退/作废/删除按 `order_status_rollback` 来源取消提醒并保留 `sent` 事实，
+只有此类取消且仍未来到期时才在原单恢复后重新激活；人工取消不复活，同到院日期冲突或旧键多候选时跳过并记录警告。
 
 ## 查询、看板与配置
 
@@ -95,8 +104,9 @@ Report 只编排数据所有者提供的只读 Application Contract/Data。Order
 批量名称、推广费/月结和提醒口径；Report 不直接引用其他模块 Model 或查询其表。
 护照仅通过 Customer 的规范化 HMAC 盲索引精确定位，绝不解密扫描。
 
-看板聚合最多缓存五分钟，缓存异常时记录告警并直接执行数据库聚合。PDF 与 HTML
-使用同一服务端不可变快照。Excel 与服务端看板导出保存
+看板聚合最多缓存五分钟（TTL 为配置刷新秒数，最低 30 秒），缓存键包含共享数据版本、权限指纹、区间与业务截至日，
+缓存值保持语言无关；Redis 通过 `config/cache.php` 白名单反序列化快照 DTO。缓存异常时记录告警并直接执行数据库聚合。
+PDF 与 HTML 使用同一服务端不可变快照。Excel 与服务端看板导出保存
 在私有磁盘，并由创建者授权下载、Queue 生成和 Scheduler 过期清理。
 
 配置数据仍由 Agent、Customer、Settlement、Auth 与 Config 各自写入。Config 页面

@@ -312,7 +312,8 @@ return [
             'transitions' => '其他允许流转',
             'historical_transitions' => '已停用的历史流转',
             'empty' => '尚未配置客户状态。',
-            'post_treatment_reminders' => '术后提醒已自动安排',
+            'post_treatment_reminders' => '直客术后提醒',
+            'post_treatment_note' => '直客术后 7/30 天提醒由订单完成规则生成，以提醒中心实际记录为准；代理商客户不生成该套提醒。',
             'post_treatment_7' => '术后 7 天',
             'post_treatment_30' => '术后 30 天',
             'states' => [

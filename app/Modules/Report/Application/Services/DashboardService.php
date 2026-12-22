@@ -2,6 +2,7 @@
 
 namespace App\Modules\Report\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\ReportAgentReader;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
@@ -28,6 +29,7 @@ final readonly class DashboardService
         private ReportReminderReader $reminders,
         private AccessContextResolver $access,
         private BusinessClock $clock,
+        private ReportDataVersion $dataVersion,
     ) {}
 
     public function refreshSeconds(): int
@@ -39,7 +41,10 @@ final readonly class DashboardService
     {
         app(AccessContextResolver::class)->current()->authorize('dashboard.view');
         $asOf = $this->clock->now();
-        $key = 'report:dashboard:v13:'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
+        $version = $this->dataVersion->current();
+        // Cached snapshots are language-neutral; localization is applied by the presenter
+        // and export generators, so the locale is intentionally not part of the cache key.
+        $key = 'report:dashboard:v14:'.$version.':'.hash('sha256', $range->from->toIso8601String().'|'.$range->to->toIso8601String().'|'.$asOf->toDateString().'|'.$this->access->current()->fingerprint);
         if ($force) {
             try {
                 Cache::forget($key);
@@ -60,9 +65,9 @@ final readonly class DashboardService
             ]);
         }
 
-        $snapshot = $this->aggregate($range);
+        $snapshot = $this->aggregate($range, $version);
         try {
-            Cache::put($key, $snapshot, now()->addMinutes(5));
+            Cache::put($key, $snapshot, now()->addSeconds(max(30, $this->refreshSeconds())));
         } catch (Throwable $exception) {
             Log::warning('Dashboard cache write failed; database aggregation remains valid.', [
                 'exception' => $exception->getMessage(),
@@ -72,7 +77,7 @@ final readonly class DashboardService
         return $snapshot;
     }
 
-    private function aggregate(DashboardRangeData $range): DashboardSnapshotData
+    private function aggregate(DashboardRangeData $range, int $dataVersion): DashboardSnapshotData
     {
         $context = $this->access->current();
         $agentFinance = $context->allows('settlements.view') && $context->allows('offline.orders.view') && $context->allows('offline.agents.view');
@@ -191,6 +196,11 @@ final readonly class DashboardService
         if (! $context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
             unset($charts['institution_revenue']);
         }
+        $diagnostics = [];
+        if ($context->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
+            $diagnostics['missing_occurred_on'] = $this->orders->missingOccurredOnSummary();
+            $diagnostics['interval_repeat_customers'] = (int) ($current['order']['interval_repeat_customers'] ?? 0);
+        }
 
         return new DashboardSnapshotData(
             range: $range,
@@ -208,6 +218,8 @@ final readonly class DashboardService
                 'customer_channel_share' => $canViewOrganizationDashboard,
             ],
             generatedAt: now('Asia/Shanghai')->toIso8601String(),
+            diagnostics: $diagnostics,
+            dataVersion: $dataVersion,
         );
     }
 
@@ -221,7 +233,7 @@ final readonly class DashboardService
 
         return [
             'customer' => $customers ? $this->customers->dashboard($from, $to) : ['period_total' => 0, 'active_customers' => 0, 'total_customers' => 0, 'customer_source_counts' => [], 'total_customer_source_counts' => [], 'source_distribution' => []],
-            'order' => $orders ? $this->orders->dashboard($from, $to) : ['completed_orders' => 0, 'completed_amount' => 0, 'direct_amount' => 0, 'agent_amount' => 0, 'monthly_orders' => [], 'monthly_consumption' => [], 'repurchase_rate' => 0.0],
+            'order' => $orders ? $this->orders->dashboard($from, $to) : ['completed_orders' => 0, 'completed_amount' => 0, 'direct_amount' => 0, 'agent_amount' => 0, 'interval_repeat_customers' => 0, 'monthly_orders' => [], 'monthly_consumption' => [], 'repurchase_rate' => 0.0],
             'settlement' => $finance ? $this->settlements->dashboard($this->orders->completedOrderMonths($from, $to), $to) : [],
             'reminder' => $context->allows('reminders.view') ? $this->reminders->dashboard($from, $to) : ['overdue_customers' => 0, 'followup_completion_rate' => 0.0],
         ];

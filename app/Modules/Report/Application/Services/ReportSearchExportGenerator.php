@@ -51,11 +51,13 @@ final readonly class ReportSearchExportGenerator
         $spreadsheet = null;
         $absolutePath = null;
         try {
-            if ($this->search->count($criteria) > max(1, (int) config('reporting.max_export_rows', 50000))) {
+            $query = $this->search->queryData($criteria);
+            if ($this->search->countFor($query) > max(1, (int) config('reporting.max_export_rows', 50000))) {
                 throw new RuntimeException(__('search.page.exports.failure_reasons.too_many_rows'));
             }
 
-            $rows = $this->search->rows($criteria);
+            $rows = $this->search->rowsFor($query);
+            $contract = $this->search->contractFor($query);
             $spreadsheet = new Spreadsheet;
             $disk = Storage::disk('local');
             $path = "reports/exports/{$export->created_by}/{$export->id}.xlsx";
@@ -63,6 +65,8 @@ final readonly class ReportSearchExportGenerator
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->fromArray([
                 [
+                    __('search.page.results.headers.occurred_on'),
+                    __('search.page.results.headers.created_at'),
                     __('search.page.results.headers.completed_at'),
                     __('search.page.results.headers.customer'),
                     __('search.page.results.headers.agent'),
@@ -74,7 +78,9 @@ final readonly class ReportSearchExportGenerator
             ]);
             foreach ($rows as $index => $row) {
                 $sheet->fromArray([[
-                    $row['completed_at'].($row['completion_precision'] === 'date' ? ' ('.__('search.page.results.date_precision').')' : ''),
+                    $row['occurred_on'],
+                    $row['created_at'],
+                    $row['completed_at'],
                     $row['customer'],
                     $row['agent'],
                     $row['project'],
@@ -83,7 +89,7 @@ final readonly class ReportSearchExportGenerator
                     $row['amount_krw'],
                 ]], null, 'A'.($index + 2));
             }
-            foreach (range('A', 'G') as $column) {
+            foreach (range('A', 'I') as $column) {
                 $sheet->getColumnDimension($column)->setAutoSize(true);
             }
 
@@ -108,7 +114,15 @@ final readonly class ReportSearchExportGenerator
                 'path' => $path,
                 'sha256' => $sha256,
                 'generated_at' => now(),
-                'data_snapshot' => ['_authorization_manifest' => ['orders' => array_map('intval', array_column($rows, 'id')), 'customers' => []]],
+                'data_snapshot' => [
+                    '_export_meta' => [
+                        'date_field' => $contract['date_field'],
+                        'date_contract_version' => $contract['date_contract_version'],
+                        'timezone' => $contract['timezone'],
+                        'locale' => $locale->value,
+                    ],
+                    '_authorization_manifest' => ['orders' => array_map('intval', array_column($rows, 'id')), 'customers' => []],
+                ],
             ]);
 
             return $export->refresh();

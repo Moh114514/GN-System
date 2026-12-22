@@ -110,6 +110,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'treatment_project_snapshot' => 'Skin Care',
             'amount_krw' => 1200000,
             'completed_on' => $completedAt->toDateString(),
+            'occurred_on' => $completedAt->toDateString(),
             'completed_at' => $completedAt,
             'completion_precision' => 'datetime',
             'translator_name' => 'Kim',
@@ -123,6 +124,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'project_name' => 'Other',
             'amount_krw' => 1,
             'completed_on' => '2026-06-01',
+            'occurred_on' => '2026-06-01',
             'completed_at' => CarbonImmutable::parse('2026-06-01 08:00:00', 'Asia/Shanghai'),
             'completion_precision' => 'datetime',
             'owner_id' => $this->user->id,
@@ -130,6 +132,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
         ]);
 
         $result = app(ReportSearch::class)->paginate([
+            'date_field' => 'completed_at',
             'completed_from' => '2026-07-15',
             'completed_to' => '2026-07-15',
             'time_from' => '14:30',
@@ -165,6 +168,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'treatment_project_snapshot' => '水光针',
             'amount_krw' => 900000,
             'completed_on' => '2026-07-15',
+            'occurred_on' => '2026-07-15',
             'completed_at' => CarbonImmutable::parse('2026-07-15 14:30:00', 'Asia/Shanghai'),
             'completion_precision' => 'datetime',
             'owner_id' => $this->user->id,
@@ -204,6 +208,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'treatment_project_snapshot' => 'Phase Six Project',
             'amount_krw' => 660000,
             'completed_on' => '2026-07-30',
+            'occurred_on' => '2026-07-30',
             'completed_at' => CarbonImmutable::parse('2026-07-30 10:00:00', 'Asia/Shanghai'),
             'completion_precision' => 'datetime',
             'owner_id' => $this->user->id,
@@ -253,8 +258,8 @@ class PhaseSixReportingConfigurationTest extends TestCase
         Storage::disk('local')->assertExists($export->path);
         $sheet = IOFactory::load(Storage::disk('local')->path($export->path))->getActiveSheet();
         $this->assertSame(
-            ['成交时间', '客户', '代理商', '项目', '机构', '翻译', '金额 KRW'],
-            $sheet->rangeToArray('A1:G1', null, true, true, false)[0],
+            ['消费日期', '创建时间', '首次登记时间', '客户', '来源/代理商', '项目', '机构', '翻译', '金额 KRW'],
+            $sheet->rangeToArray('A1:I1', null, true, true, false)[0],
         );
 
         $other = User::factory()->create();
@@ -282,8 +287,8 @@ class PhaseSixReportingConfigurationTest extends TestCase
             $sheet = IOFactory::load(Storage::disk('local')->path($export->fresh()->path))->getActiveSheet();
 
             $this->assertSame(
-                ['거래 시간', '고객', '에이전시', '프로젝트', '기관', '통역', '금액 KRW'],
-                $sheet->rangeToArray('A1:G1', null, true, true, false)[0],
+                ['소비 날짜', '생성 시간', '최초 등록 시간', '고객', '유입/에이전시', '프로젝트', '기관', '통역', '금액 KRW'],
+                $sheet->rangeToArray('A1:I1', null, true, true, false)[0],
             );
         } finally {
             App::setLocale($previousLocale);
@@ -329,6 +334,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             'project_name' => 'Queued Export Project',
             'amount_krw' => 100,
             'completed_on' => '2026-07-30',
+            'occurred_on' => '2026-07-30',
             'completed_at' => CarbonImmutable::parse('2026-07-30 10:00:00', 'Asia/Shanghai'),
             'completion_precision' => 'datetime',
             'owner_id' => $this->user->id,
@@ -452,7 +458,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertDontSee('$refs.dashboard', false)
             ->assertDontSee('crm-report-chart-grid', false)
             ->assertDontSee('演示数据')
-            ->assertSee('href="'.e(route('reports.search', ['completedFrom' => '2026-07-01', 'completedTo' => '2026-07-30'])).'"', false)
+            ->assertSee('href="'.e(route('reports.search', ['dateField' => 'occurred_on', 'dateFrom' => '2026-07-01', 'dateTo' => '2026-07-30'])).'"', false)
             ->assertSee('href="'.e(route('customers.index', ['createdFrom' => '2026-07-01', 'createdTo' => '2026-07-30'])).'"', false)
             ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
             ->assertSee('href="'.e(route('reminders.index')).'"', false)

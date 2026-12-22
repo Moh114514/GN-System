@@ -38,6 +38,7 @@ interface ReportOrderReader
      *   completed_orders: int,
      *   completed_customers: int,
      *   repurchase_rate: float,
+     *   interval_repeat_customers: int,
      *   monthly_consumption: array<int, array{key: string, value: int}>,
      *   monthly_orders: array<int, array{key: string, value: int}>,
      *   institution_revenue: array<int, array{institution_id: int, value: int}>,
@@ -45,6 +46,14 @@ interface ReportOrderReader
      * }
      */
     public function dashboard(CarbonImmutable $from, CarbonImmutable $to): array;
+
+    /**
+     * Completed, active, non-deleted orders visible to the current user that have
+     * no occurred_on business date.
+     *
+     * @return array{orders: int, amount_krw: int, order_ids: list<int>}
+     */
+    public function missingOccurredOnSummary(): array;
 
     /** @return list<array{agent_id: int, value: int}> */
     public function agentSalesRanking(CarbonImmutable $from, CarbonImmutable $to): array;

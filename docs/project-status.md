@@ -1,5 +1,48 @@
 # GN-System 项目状态
 
+## 2026-12-22 订单日期口径、生命周期快照与原单恢复（本机分支，未发布）
+
+- 本机分支 `feature/order-lifecycle-date-consistency` 基于 `develop` / `5ff0150`（与 `main` / `8b4b043`
+  代码相同，仅差 2 个文档提交）实现并完成本地验证；**未合入 `develop`/`main`、未创建 RC、未部署或验收
+  UAT/Production**。当前 UAT/Production 运行状态仍以 2026-12-16 只读核验记录为准。
+- 经营日期合同：多维查询/全局搜索/保存查询/导出增加 `date_field`（`occurred_on | created_at | completed_at`，
+  默认 `occurred_on`）；看板营收、成交、趋势、代理商排名、推广费月份、复购和生命周期累计改按 `occurred_on`；
+  机构销售保持 `occurred_on`。历史 `completed_at` 不改库、不重写：`completion_precision=date` 按登记日期解释并只显示日期，
+  `datetime` 按上海墙钟解释且展示/导出不二次 `+8`。旧 URL/旧保存查询/旧排队导出按登记口径兼容并提示；
+  新导出写 `_export_meta`（日期字段/版本 2/时区/Locale）与 `_authorization_manifest`。详细口径见
+  [字段字典](modules/order-date-field-dictionary.md)。
+- 看板缓存键升级为 `report:dashboard:v14:{ReportDataVersion}:{sha256(range|asOf|fingerprint)}`，TTL 为配置刷新秒数（最低 30 秒）；
+  缓存值语言无关，`ReportDataVersion` 在订单、提成、结算写成功后递增；`config/cache.php` 增加 Redis 快照 DTO 反序列化白名单，
+  修复既有 Redis 缓存读回不完整对象的问题。
+- 生命周期操作账本/快照：新增 `order_lifecycle_snapshots` 表（`operation_id` 唯一、`payload_hash`、`restored_from_snapshot_id` 唯一、
+  `down()` 有记录拒绝）；旧 `rollbackCompleted/restore/cancel/reopen/softDelete` 扩展幂等/版本/操作人/快照；新增 `previewAction`、
+  `completeExisting`、`restoreCompletion`（含回收站恢复原状态）、`voidCompleted`、`deleteWithEffects`；详情/回收站页面按动作展示并先预览，
+  移除通用状态下拉；回收站 `restore` 默认仍恢复为已取消。财务锁定（任意结算引用/调整、BD reviewed/confirmed/已有调整）阻断破坏性动作；
+  已付款更正同时要求 `settlements.paid_orders.correct` 与超级管理员；直客恢复保留原费率/首登墙钟并新增 active、留存 voided，
+  新直客提成统一 `HALF_UP`，部分唯一索引在有重复 active 时迁移阻断。
+- 提醒：人工取消不复活；仅回退来源且未来到期可恢复；`sent` 保留不重推、`completed` 不重开、过期不补发、`snoozed` 不重排、`transferred` 保留；
+  无到院改按订单键去重并兼容旧日期键；同到院消费日冲突/旧键多候选跳过并记录警告；提醒中心/历史/订单详情显示真实状态。
+- 新增 migration：`2026_12_22_000100_add_order_lifecycle_snapshots.php`、`2026_12_22_000200_add_direct_order_commission_active_unique_index.php`；
+  新环境变量 `ORDER_LIFECYCLE_RECOVERY_ENABLED`、`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`（三套模板默认 `false`）。
+  新权限 `*.orders.complete`、`*.orders.restore_completion`。未新增语言（仓库仅 `zh_CN`/`ko_KR`），未新增 Composer/npm 依赖。
+- 只读核查：`php artisan orders:inspect-recovery --order=<ID> [--json]`；`app:business-anomalies` 新增缺消费日、回退无快照、
+  直客重复 active、同到院日期冲突、已进入月结/BD 锁定占用等只读项。存量恢复写操作不在本次自动执行。
+- 文档：新增 [ADR-0013](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、
+  [字段字典](modules/order-date-field-dictionary.md)、[生命周期与恢复](modules/order-lifecycle-recovery.md)、
+  [上线手册](operations/order-lifecycle-date-rollout.md)，并同步订单、报表、月结/提醒、权限、模块边界与两份运维文档。
+- **本机验证记录（2026-12-22）**：
+  - `docker compose exec -T app composer ci:check` 通过：测试预检、文档检查（57 Markdown / 13 ADR）、Pint（729 文件）、
+    PHPStan（0 errors）、模块边界检查及完整 PHPUnit **822 tests / 9,366 assertions**。
+  - `docker compose exec -T vite npm run build` 成功转换 **597 个模块**（保留既有大包体积提示）。
+  - 新增/更新专项覆盖：`ReportDateConsistencyTest`（9）、`ReportCacheInvalidationTest`（3）、`OrderRecoveryTest`（8）、
+    `OrderLifecycleAccessTest`（3）、`OrderRecoveryInspectorTest`（4）、`OrderLifecycleFinanceTest`（16）、`OrderDetailActionsTest`（11）、
+    `OrderManagementTest`（23）、`PhaseFiveReminderTest`（69，含新增 13 个提醒状态/旧键/冲突用例），以及 Dashboard、Phase Six 配置、
+    直接/代理提成、月结、BD 季度、导入、客户生命周期/转交、本地化、权限与模块边界等既有回归测试。
+  - 说明：容器内 `git` 报 `detected dubious ownership in repository at '/var/www/html'` 是非阻断 stderr 提示，不影响任何检查结果；
+    `.codex-temp-php/` 与 `docs/manuals/` 为既有未跟踪本机文件，不属于本次改动。
+- **未验证项**：UAT/Production 的 migration、环境变量与分阶段开关、真实 Redis 持久化/历史 `completed_at` 查询性能、
+  真实备份恢复、真实账号权限与中韩页面、并发月结/BD 锁定和业务验收均未在目标环境执行；不得把本机结果表述为目标环境已验证。
+
 ## 2026-12-16 v0.9.2-rc.1 候选构建、离线包传输与 UAT/Production 只读核验（UAT 待部署）
 
 - 修复合入：看板机构销售额跟随统计区间与直客消费日期更正后重排术后提醒（PR #84，内容见下节）

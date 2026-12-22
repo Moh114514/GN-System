@@ -354,7 +354,10 @@ class OrderManagementTest extends TestCase
             ->assertOk()
             ->assertSee('订单详情')
             ->assertSee('返回订单管理')
-            ->assertSee('href="'.route('orders.index').'"', false);
+            ->assertSee('href="'.route('orders.index').'"', false)
+            ->assertSee('id="status-editor"', false)
+            ->assertDontSee('等待机构回传表单')
+            ->assertDontSee('保存状态');
 
         $this->actingAs($user)->get(route('orders.edit', $order))
             ->assertOk()
@@ -871,6 +874,10 @@ class OrderManagementTest extends TestCase
 
     public function test_super_admin_can_rollback_completed_order_with_reason(): void
     {
+        config([
+            'order_lifecycle.recovery_enabled' => true,
+            'order_lifecycle.combined_actions_enabled' => true,
+        ]);
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         $user = User::factory()->create();
         $admin = User::factory()->create(['is_super_admin' => true, 'two_factor_confirmed_at' => now()]);
@@ -884,6 +891,7 @@ class OrderManagementTest extends TestCase
             'project_name' => '回退项目',
             'amount_krw' => 100000,
             'status' => 'completed',
+            'occurred_on' => '2026-08-03',
             'completed_on' => '2026-08-03',
             'completed_at' => '2026-08-03 14:00:00',
             'completion_precision' => 'datetime',
@@ -900,6 +908,7 @@ class OrderManagementTest extends TestCase
         $this->assertDatabaseHas('orders', [
             'id' => $order->id,
             'status' => 'pending',
+            'occurred_on' => null,
             'completed_on' => null,
             'completed_at' => null,
             'completion_precision' => 'date',
@@ -909,6 +918,22 @@ class OrderManagementTest extends TestCase
             'subject_id' => $order->id,
             'event' => 'completion_rolled_back',
         ]);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $order->id,
+            'action' => 'rollback_completed',
+            'before_status' => 'completed',
+        ]);
+        $latestAudit = DB::table('activity_log')
+            ->where('log_name', 'order')
+            ->where('subject_id', $order->id)
+            ->where('event', 'completion_rolled_back')
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($latestAudit);
+        $auditProperties = json_decode((string) $latestAudit->properties, true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('2026-08-03', $auditProperties['before']['occurred_on'] ?? null);
+        $this->assertArrayHasKey('occurred_on', $auditProperties['after']);
+        $this->assertNull($auditProperties['after']['occurred_on']);
     }
 
     public function test_non_admin_cannot_read_recycle_bin_or_deleted_order_detail(): void

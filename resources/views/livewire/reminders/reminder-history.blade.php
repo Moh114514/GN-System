@@ -4,7 +4,13 @@
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <div class="crm-table-wrap"><table class="crm-table"><thead><tr><th>{{ __('reminders.history.reminder') }}</th><th>{{ __('reminders.history.customer') }}</th><th>{{ __('reminders.history.due_at') }}</th><th>{{ __('reminders.history.status') }}</th><th>{{ __('reminders.history.completed_at') }}</th></tr></thead><tbody>
             @forelse ($reminders as $reminder)
-                <tr><td>{{ $reminder->title }}</td><td class="font-semibold">{{ $customerNames[$reminder->customer_id] ?? __('reminders.history.unknown_customer') }}</td><td>{{ $reminder->due_at->format('Y-m-d H:i') }}</td><td>{{ __('reminders.statuses.'.$reminder->status) }}</td><td>{{ $reminder->completed_at?->format('Y-m-d H:i') ?? '—' }}</td></tr>
+                @php
+                    $historyStatus = (string) $reminder->status;
+                    $historyStatusLabel = in_array($historyStatus, ['pending', 'completed', 'cancelled', 'snoozed', 'transferred'], true)
+                        ? __('reminders.statuses.'.$historyStatus)
+                        : __('reminders.statuses.unknown');
+                @endphp
+                <tr><td>{{ $reminder->title }}</td><td class="font-semibold">{{ $customerNames[$reminder->customer_id] ?? __('reminders.history.unknown_customer') }}</td><td>{{ $reminder->due_at->format('Y-m-d H:i') }}</td><td>{{ $historyStatusLabel }}</td><td>{{ $reminder->completed_at?->format('Y-m-d H:i') ?? '—' }}</td></tr>
             @empty<tr><td colspan="5" class="py-8 text-center text-zinc-500">{{ __('reminders.history.empty') }}</td></tr>@endforelse
         </tbody></table></div><div class="mt-5">{{ $reminders->links() }}</div>
     </section>

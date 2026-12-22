@@ -6,6 +6,7 @@ use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Customer\Application\Contracts\ReminderCustomerReader;
 use App\Modules\Customer\Application\Data\ReminderCustomerData;
 use App\Modules\Order\Application\Contracts\ReminderSourceReader;
+use App\Modules\Order\Application\Data\ReminderOrderSourceData;
 use App\Modules\Reminder\Application\Contracts\AppointmentReminderGateway;
 use App\Modules\Reminder\Application\Contracts\TreatmentReminderGateway;
 use App\Modules\Reminder\Application\Data\CompletedTreatmentData;
@@ -13,6 +14,7 @@ use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Reminder\Infrastructure\Models\ReminderEvent;
 use App\Modules\Reminder\Infrastructure\Models\ReminderRule;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Log;
 
 final readonly class ReminderScheduler
 {
@@ -28,7 +30,8 @@ final readonly class ReminderScheduler
     {
         $now = $at ?? $this->clock->now();
         $created = $this->appointments();
-        foreach ($this->sources->completedOrders() as $order) {
+        $completedOrders = $this->sources->completedOrders();
+        foreach ($this->treatmentTargets($completedOrders) as $order) {
             $before = Reminder::query()->count();
             $this->treatments->schedule(new CompletedTreatmentData(
                 orderId: $order->id,
@@ -46,7 +49,7 @@ final readonly class ReminderScheduler
         $appointmentByCustomer = collect($this->sources->appointments())
             ->where('status', 'scheduled')
             ->keyBy('customerId');
-        $orderByCustomer = collect($this->sources->completedOrders())->sortByDesc('completedOn')->keyBy('customerId');
+        $orderByCustomer = $this->latestOrderByCustomer($completedOrders);
         foreach (ReminderRule::query()->where('is_active', true)->get() as $rule) {
             if ($rule->trigger_type === 'manual') {
                 continue;
@@ -59,7 +62,7 @@ final readonly class ReminderScheduler
                     $rule,
                     $customer,
                     $appointmentByCustomer->get($customer->id),
-                    $orderByCustomer->get($customer->id),
+                    $orderByCustomer[$customer->id] ?? null,
                     $now,
                 );
                 $isPostProcedure = $rule->trigger_type === 'date_offset' && ($rule->trigger_config['field'] ?? null) === 'completed_on';
@@ -88,6 +91,90 @@ final readonly class ReminderScheduler
         }
 
         return $created;
+    }
+
+    /**
+     * One post-treatment reminder set is shared by every order of the same visit.
+     * Schedule it once, from the earliest valid direct order of the visit, and skip
+     * visits whose valid orders disagree on the consumption date instead of letting
+     * each order overwrite the due date on every scan.
+     *
+     * @param  array<int, ReminderOrderSourceData>  $orders
+     * @return list<ReminderOrderSourceData>
+     */
+    private function treatmentTargets(array $orders): array
+    {
+        /** @var array<string, list<ReminderOrderSourceData>> $groups */
+        $groups = [];
+        foreach ($orders as $order) {
+            $key = $order->visitId !== null ? 'visit:'.$order->visitId : 'order:'.$order->id;
+            $groups[$key][] = $order;
+        }
+
+        $targets = [];
+        foreach ($groups as $group) {
+            $conflict = false;
+            foreach ($group as $order) {
+                if ($order->visitConflict) {
+                    $conflict = true;
+                    break;
+                }
+            }
+            if ($conflict) {
+                Log::warning('treatment_reminder_visit_date_conflict', [
+                    'visit_id' => $group[0]->visitId,
+                    'order_ids' => array_map(static fn (ReminderOrderSourceData $order): int => $order->id, $group),
+                ]);
+
+                continue;
+            }
+
+            $direct = array_values(array_filter(
+                $group,
+                static fn (ReminderOrderSourceData $order): bool => $order->sourceType === 'direct',
+            ));
+            if ($direct === []) {
+                continue;
+            }
+            usort($direct, static fn (ReminderOrderSourceData $a, ReminderOrderSourceData $b): int => $a->id <=> $b->id);
+            $targets[] = $direct[0];
+        }
+
+        return $targets;
+    }
+
+    /**
+     * Latest valid order per customer for the post-procedure rule. Non-conflicting
+     * orders win; when only conflicting orders exist the latest one is still exposed
+     * so the rule stays deterministic without backfilling unrelated history.
+     *
+     * @param  array<int, ReminderOrderSourceData>  $orders
+     * @return array<int, ReminderOrderSourceData>
+     */
+    private function latestOrderByCustomer(array $orders): array
+    {
+        /** @var array<int, list<ReminderOrderSourceData>> $groups */
+        $groups = [];
+        foreach ($orders as $order) {
+            $groups[$order->customerId][] = $order;
+        }
+
+        $latest = [];
+        foreach ($groups as $customerId => $group) {
+            $nonConflicting = array_values(array_filter(
+                $group,
+                static fn (ReminderOrderSourceData $order): bool => ! $order->visitConflict,
+            ));
+            $pool = $nonConflicting !== [] ? $nonConflicting : $group;
+            usort($pool, static function (ReminderOrderSourceData $a, ReminderOrderSourceData $b): int {
+                $dateComparison = $b->completedOn->format('Y-m-d') <=> $a->completedOn->format('Y-m-d');
+
+                return $dateComparison !== 0 ? $dateComparison : ($b->id <=> $a->id);
+            });
+            $latest[(int) $customerId] = $pool[0];
+        }
+
+        return $latest;
     }
 
     private function appointments(): int

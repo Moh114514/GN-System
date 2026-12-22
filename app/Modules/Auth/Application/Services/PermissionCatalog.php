@@ -86,11 +86,12 @@ final class PermissionCatalog
             $definitions[$kind.'.transfers.bulk']['risk'] = 'high';
             $add($kind.'.orders', $kind.'.orders', [
                 'view', 'create', 'draft.manage', 'update', 'correct', 'cancel', 'reopen',
-                'rollback_completed', 'delete', 'restore', 'recycle_bin.view',
+                'rollback_completed', 'complete', 'restore_completion', 'delete', 'restore', 'recycle_bin.view',
             ], $scopes, null, [
-                'correct' => 'high', 'rollback_completed' => 'high', 'delete' => 'high', 'restore' => 'high',
+                'correct' => 'high', 'rollback_completed' => 'high', 'complete' => 'high', 'restore_completion' => 'high',
+                'delete' => 'high', 'restore' => 'high',
             ]);
-            foreach (['draft.manage', 'update', 'correct', 'cancel', 'reopen', 'rollback_completed', 'delete', 'restore', 'recycle_bin.view'] as $operation) {
+            foreach (['draft.manage', 'update', 'correct', 'cancel', 'reopen', 'rollback_completed', 'complete', 'restore_completion', 'delete', 'restore', 'recycle_bin.view'] as $operation) {
                 $definitions[$kind.'.orders.'.$operation]['requires'] = [$kind.'.orders.view'];
             }
             $add($kind.'.appointments', $kind.'.appointments', ['view', 'reschedule'], $scopes, $kind.'.customers.view');

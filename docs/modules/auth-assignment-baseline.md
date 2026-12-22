@@ -2,6 +2,10 @@
 
 核验日：2026-12-12。被核验代码：`feature/crm-optimization-plan` 的 `33a12b746560b2439e69bba4ff0ecc3ea53db8e8`。以下记录区分代码、开发库和待确认的业务规则。新增诊断不属于该 SHA；不改变任何授权、归属或历史数据。V2.0 是评审稿，[ADR-0012](../adr/0012-scoped-rbac-and-system-execution.md) 仍为 Proposed。
 
+> 2026-12-22 更新：订单生命周期新增 `offline.orders.complete`、`offline.orders.restore_completion`、`direct.orders.complete`、
+> `direct.orders.restore_completion` 四个高风险权限键，当前权限目录为 194 键（普通 105、敏感 17、高风险 72）；普通角色初始模板未批量授予，
+> 超级管理员按系统身份拥有全部权限。下文 190 键及模板键数是 2026-12-12 的核验记录，不是当前总数。
+
 ## 复核方法
 
 开发 Compose 示例；在目标环境须先核对版本、环境、数据库、迁移和业务时钟，不能照搬开发命令。

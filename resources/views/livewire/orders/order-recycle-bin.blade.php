@@ -5,6 +5,7 @@
         <div>
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('orders.recycle_bin_title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('orders.recycle.description') }}</p>
+            <p class="mt-1 text-xs text-amber-700 dark:text-amber-300" data-test="recycle-hint">{{ __('orders.recycle.hint') }}</p>
         </div>
     </section>
 

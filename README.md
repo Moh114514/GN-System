@@ -1,5 +1,28 @@
 # GN-System CRM
 
+## 2026-12-22 订单日期口径与生命周期恢复（本机分支，未发布）
+
+本机分支 `feature/order-lifecycle-date-consistency`（基线 `develop` / `5ff0150`）完成经营日期合同、
+订单生命周期快照/原单恢复、财务与提醒防线、看板缓存口径和详情页动作化改造。**尚未合入、未创建 RC、
+未部署 UAT/Production，也未完成目标环境业务验收**；当前 UAT/Production 运行状态仍以
+[项目状态](docs/project-status.md)顶部只读核验记录为准。
+
+- 新增 migration `2026_12_22_000100_add_order_lifecycle_snapshots.php`、
+  `2026_12_22_000200_add_direct_order_commission_active_unique_index.php`；不改旧迁移、不改库时区、
+  不批量重写历史 `completed_at`。
+- 新环境变量 `ORDER_LIFECYCLE_RECOVERY_ENABLED`、`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`，默认均为
+  `false`，需按上线手册分阶段开启；旧取消/重开/已取消删除/恢复保持可用。
+- 报表/看板默认按 `occurred_on` 归属，`completed_at` 按 `completion_precision` 与上海墙钟解释；
+  看板缓存键升级为 `v14` + 共享数据版本 + 权限指纹，缓存值语言无关；旧保存查询/旧 URL/旧队列导出按登记口径兼容。
+- 只读核查命令：`php artisan orders:inspect-recovery --order=<ID> [--json]` 与
+  `php artisan app:business-anomalies`（新增缺消费日、回退无快照、直客重复 active、同到院日期冲突、
+  已进入月结/BD 锁定占用等只读项）。存量无快照回退不自动恢复。
+- 文档入口：[ADR-0013](docs/adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、
+  [字段字典](docs/modules/order-date-field-dictionary.md)、
+  [生命周期与恢复](docs/modules/order-lifecycle-recovery.md)、
+  [上线与回退手册](docs/operations/order-lifecycle-date-rollout.md)。
+- 本机完整门禁结果见[项目状态](docs/project-status.md)顶部；未在 UAT/Production 执行迁移、开关、备份恢复或业务验收。
+
 ## 2026-12-16 v0.9.2-rc.1 UAT 候选已构建并离线传输（待 UAT 部署）
 
 机构销售额区间口径与直客术后提醒修复（PR #84）经 PR #85 合入 `main`（`8b4b043`）。annotated
@@ -315,6 +338,9 @@ app/Modules/
 复制 `.env.example` 后只在本地修改 `.env`。不得提交密码、令牌、证书、真实
 Sentry DSN、钉钉 Webhook/Secret 或云存储凭据。模板已包含 PostgreSQL、Redis、
 日志邮件、备份、Sentry、可选钉钉机器人和可选 S3 配置。
+订单生命周期恢复开关 `ORDER_LIFECYCLE_RECOVERY_ENABLED` 与
+`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 在三套模板中默认 `false`；开启/回退步骤见
+[上线手册](docs/operations/order-lifecycle-date-rollout.md)。
 本地和 UAT 模板默认开启 `APP_IMPERSONATION_ENABLED`，允许超级管理员在网页中以启用且已接受邀请的 BD/客服用户身份测试权限；Production 模板明确关闭，代码还会按 `APP_DEPLOYMENT_ENV=production` 硬关闭。该功能只保存会话中的真实账号和目标账号 ID，不修改任何用户角色或权限数据。
 
 ## 分支规范
