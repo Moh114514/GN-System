@@ -21,6 +21,9 @@
   [字段字典](docs/modules/order-date-field-dictionary.md)、
   [生命周期与恢复](docs/modules/order-lifecycle-recovery.md)、
   [上线与回退手册](docs/operations/order-lifecycle-date-rollout.md)。
+- 依赖安全补丁：CI 首次运行发现 2026-12-16～22 新披露的 Composer/npm 公告，已升级 `composer.lock` / `package-lock.json`
+  中的补丁版本（Symfony 7.4.27、Guzzle 7.19.1、Fortify 1.45.0、CommonMark 2.11.1、Vite 8.4.5 等），`composer audit` 与
+  `npm audit --audit-level=high` 均无漏洞；应用代码未因依赖升级改动。
 - 本机完整门禁结果见[项目状态](docs/project-status.md)顶部；未在 UAT/Production 执行迁移、开关、备份恢复或业务验收。
 
 ## 2026-12-16 v0.9.2-rc.1 UAT 候选已构建并离线传输（待 UAT 部署）

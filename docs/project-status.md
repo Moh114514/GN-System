@@ -34,6 +34,10 @@
   - `docker compose exec -T app composer ci:check` 通过：测试预检、文档检查（57 Markdown / 13 ADR）、Pint（729 文件）、
     PHPStan（0 errors）、模块边界检查及完整 PHPUnit **822 tests / 9,366 assertions**。
   - `docker compose exec -T vite npm run build` 成功转换 **597 个模块**（保留既有大包体积提示）。
+  - CI 复核（PR #88 首次运行）：GitHub Actions 在 `composer audit` / `npm audit` 步骤失败，原因是 2026-12-16～22 新披露的
+    依赖安全公告（Composer：38 条公告 / 11 个包，含 Symfony、Guzzle、Fortify、CommonMark；npm：Vite critical 公告），与本次业务代码无关。
+    已升级安全补丁版本（Symfony 7.4.27、Guzzle 7.19.1、Fortify 1.45.0、CommonMark 2.11.1、Vite 8.4.5 等，仅 `composer.lock` / `package-lock.json` 变化），
+    `composer audit` 与 `npm audit --audit-level=high` 均为 0 漏洞；升级后重新执行完整本机门禁通过（822 tests / 9,366 assertions）与前端构建。
   - 新增/更新专项覆盖：`ReportDateConsistencyTest`（9）、`ReportCacheInvalidationTest`（3）、`OrderRecoveryTest`（8）、
     `OrderLifecycleAccessTest`（3）、`OrderRecoveryInspectorTest`（4）、`OrderLifecycleFinanceTest`（16）、`OrderDetailActionsTest`（11）、
     `OrderManagementTest`（23）、`PhaseFiveReminderTest`（69，含新增 13 个提醒状态/旧键/冲突用例），以及 Dashboard、Phase Six 配置、
