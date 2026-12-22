@@ -1,6 +1,7 @@
 # 订单生命周期动作、快照与原单恢复
 
-本文描述 2026-12-22 实现（[ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)）的订单生命周期能力。
+本文描述 2026-12-22 实现（[ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、
+[ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)）的订单生命周期能力。
 代码和自动化测试已在 `feature/order-lifecycle-date-consistency` 分支落地；UAT/Production 尚未部署、未验收。
 
 ## 1. 开关与权限
@@ -46,11 +47,18 @@
 - 直客提成：新记录统一 `HALF_UP`；记录前校验已有 `active` 唯一与字段一致；部分唯一索引 `direct_order_commissions_active_order_unique (order_id) WHERE status='active'` 由 `2026_12_22_000200` 创建，迁移前只读盘点，存在重复 `active` 时阻断迁移，不清洗数据。
 - 直客恢复：保留原负责人、原首次登记墙钟、原费率与规则快照；新 `active` + 旧 `voided` 留存；原快照缺失/不一致时阻断并提示人工核对，不套用当前配置。
 - 代理恢复：消费日改变时按新 `occurred_on` 重配当前有效规则；仅金额变化且日期未变时沿用原快照费率与 `override_reason`；写 `corrections` / `restored_at` 追踪。
-- BD 跨季度 `onOrderCorrected` 既有算法未重构；本次通过 `lifecycleLockFacts.bd_locked` 阻断已审核/已确认/已有调整的季度，避免新增双重冲销。该缺口保留为已知风险。
+- 普通更正 `updatePending` 在 completed 代理商订单的金额/消费日期变化时检查 `lifecycleLockFacts.bd_locked`：
+  已审核/已确认 BD 季度或已有 BD 调整即抛 `order_lifecycle.errors.bd_locked`，不写订单/提成/BD 调整；备注、翻译等非财务字段仍可修改。
+- BD 服务层 `onOrderCorrected` 在事务内锁定订单明细所属季度并重读状态：已有任意 BD 调整拒绝（`order_already_adjusted`），
+  多个 confirmed 或 confirmed/reviewed 混合来源拒绝（`correction_source_ambiguous`）；仅 reviewed 来源 no-op；
+  目标季度跳过 reviewed/confirmed，只写 draft/generated；`addAdjustment` 也拒绝 reviewed/confirmed 季度。
+  BD 跨季度更正既有算法（新归属仍待后续生成）未重构，保留为已知风险。
 
 ## 5. 到院与提醒
 
 - 以“本次到院的有效完成订单数”处理：0→1 补齐客户成交、预约完成与预约提醒取消并生成/复活一套直客术后 7/30 天提醒；1→多或多→1 不重复改客户，保留一套提醒并重挂到仍有效的直客订单；1→0 不回退客户/预约事实，只取消该单触发且未完成的提醒。
+- 所有入口（登记、回退、作废、删除、首次确认、原单恢复、消费日更正后的提醒重排）在判定有效完成订单集合和客户/预约/提醒效果前，先锁定到院记录行（`appointments FOR UPDATE`）；
+  同一到院的并发回退/恢复/追加/首次完成因此串行化，不会因读取旧集合残留过期提醒或重复生成一套提醒。
 - 人工取消（`source=manual`）的提醒不复活；只有回退/作废/删除来源且到期时间仍为未来的提醒才在原单恢复后重新激活；`sent` 事实保留且不重复推送；`completed` 不重开；已过期不补发；`snoozed` 不自动重排；`transferred` 保留状态与负责人。
 - 有到院保持 `visit:{appointmentId}` 到院键；无到院改按 `order:{orderId}` 键，兼容旧日期键并记录冲突；同到院多单消费日冲突或旧键多候选时跳过并写 `Log::warning`，不自动合并/翻转。
 - 提醒中心、历史与订单详情显示真实状态（`pending/completed/cancelled/snoozed/transferred/unknown`），未知状态使用 `reminders.statuses.unknown` 兜底。
@@ -69,7 +77,9 @@
 
 ## 8. 已知限制
 
-- 生成/刷新月结与订单写并发锁未做完整重构；回退与生成并发仍可能表现为明确错误或需刷新待审核月结，已付款/已对账不会被改写。
+- 月结/订单/导入并发通过 PostgreSQL 事务级 advisory lock（代理商 + 消费月）互斥，要求同一 PostgreSQL 数据库；不替代行锁、版本校验和唯一约束。
+  跨月更正/恢复与跨期月结按排序键取锁；仍有历史异常（多个 confirmed 来源、已有 BD 调整、导入后已被修改或存在引用）需人工核对。
 - 直客仍无付款/结算锁定模型；复核已发放提成需业务另行确认。
-- 导入批次回滚已付款/已对账历史账单的既有缺口未处理；历史 `intdiv` 直客行与严格 `HALF_UP` 校验的兼容需按只读盘点结果人工处理。
+- 导入批次回滚已付款/已对账、已审核/已结清、被月结/差额/BD/快照/提醒/直客提成引用的账单会在预检与实际删除前阻断；
+  但历史 `intdiv` 直客行与严格 `HALF_UP` 校验的兼容、已存在引用的人工解除仍需按只读盘点结果处理。
 - 机构回传指定待完成原单（P2 可选）不在本次范围；旧模板沿用原契约并提示重复风险。

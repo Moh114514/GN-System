@@ -3,7 +3,7 @@
 ## 2026-12-22 订单日期口径、生命周期快照与原单恢复（本机分支，未发布）
 
 - 本机分支 `feature/order-lifecycle-date-consistency` 基于 `develop` / `5ff0150`（与 `main` / `8b4b043`
-  代码相同，仅差 2 个文档提交）实现并完成本地验证；**未合入 `develop`/`main`、未创建 RC、未部署或验收
+  代码相同，仅差 2 个文档提交）实现并完成本地验证；第三轮专项修复基于 `d9024b0`。**未合入 `develop`/`main`、未创建 RC、未部署或验收
   UAT/Production**。当前 UAT/Production 运行状态仍以 2026-12-16 只读核验记录为准。
 - 经营日期合同：多维查询/全局搜索/保存查询/导出增加 `date_field`（`occurred_on | created_at | completed_at`，
   默认 `occurred_on`）；看板营收、成交、趋势、代理商排名、推广费月份、复购和生命周期累计改按 `occurred_on`；
@@ -30,22 +30,44 @@
 - 文档：新增 [ADR-0013](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、
   [字段字典](modules/order-date-field-dictionary.md)、[生命周期与恢复](modules/order-lifecycle-recovery.md)、
   [上线手册](operations/order-lifecycle-date-rollout.md)，并同步订单、报表、月结/提醒、权限、模块边界与两份运维文档。
+- 第三轮专项修复（2026-12-22，基于 `d9024b0`；无新增 migration/环境变量/依赖）：
+  - FIX-01：`updatePending` 对已审核/已确认 BD 季度或已有 BD 调整的 completed 代理商订单在金额/消费日等财务字段变化时抛 `bd_locked`，
+    非财务字段仍可改；`BdQuarterlyCommissionService` 事务内锁季度并重读，拒绝已有调整订单再次自动更正（`order_already_adjusted`）、
+    拒绝多 confirmed 或 confirmed/reviewed 混合来源（`correction_source_ambiguous`），目标季度跳过 reviewed/confirmed，人工调整拒绝 reviewed/confirmed。
+  - FIX-02：历史导入回滚在预检与实际删除前共享同一 blockers 实现，覆盖非 draft 结算状态（含导入即 paid/reconciled）、月结批次/明细/差额、BD 明细/调整、
+    生命周期快照、提醒、直客提成、外部引用等；`ImportBatchRollback` 事务内批次行 `lockForUpdate` 重读，提交/回滚使用排序的代理商+消费月锁；
+    并发回滚同一批次仅一次成功；提交/回滚后失效报表缓存。
+  - FIX-03：新增 `SettlementPeriodLock`（`gn:settlement-period:agent:{id}:month:{YYYY-MM}` 事务级 advisory lock）与 `OrderPeriodLock`；
+    月结生成/刷新/regenerate/审批/结清/状态更正/驳回/恢复读取/写入先按排序键持锁再取行业务行锁并重读；期间键覆盖期间各月+次月（负余额结转）；
+    订单登记/更正/回退/恢复/作废/删除/首次完成/原单恢复/导入/回滚接入同一锁键，跨月改期/恢复锁旧+新（+快照/当前业务月）；已付款差额的当前业务月亦纳入。
+  - FIX-04：`DatabaseReportOrderReader` 的登记时间日期边界/时段改用 `(completed_at AT TIME ZONE 'UTC')` 表达式，展示/排序/筛选/导出在 UTC 与 Asia/Shanghai 会话下一致。
+  - FIX-05：`CompletedOrderRegistrar`、`DatabaseOrderLifecycleGateway` 及到院相关入口在有效完成订单集合/提醒决策前统一锁到院记录行，覆盖登记/回退/作废/删除/首次完成/原单恢复/消费日更正重排。
+  - FIX-06：`ReportDataVersion::bumpAfterCommit()` 只在最外层事务提交后失效报表缓存；全部写路径改用它，历史导入提交/回滚也递增；回滚/嵌套 savepoint 回滚不失效，Redis 异常只记录 warning 不阻断业务。
+  - 决策与边界见 [ADR-0014](adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)；上线前只读盘点见[上线手册](operations/order-lifecycle-date-rollout.md)第 9 节。
 - **本机验证记录（2026-12-22）**：
-  - `docker compose exec -T app composer ci:check` 通过：测试预检、文档检查（57 Markdown / 13 ADR）、Pint（729 文件）、
-    PHPStan（0 errors）、模块边界检查及完整 PHPUnit **822 tests / 9,366 assertions**。
+  - `docker compose exec -T app composer ci:check` 通过：测试预检、文档检查（58 Markdown / 14 ADR）、Pint（737 文件）、
+    PHPStan（0 errors）、模块边界检查及完整 PHPUnit **875 tests / 9,825 assertions**（第三轮新增 50 个测试函数/数据组，共 +53 例）。
   - `docker compose exec -T vite npm run build` 成功转换 **597 个模块**（保留既有大包体积提示）。
+  - 第三轮专项测试：`BdQuarterlyCommissionTest`（20）、`OrderRecoveryTest`（9）、`DataImportCommitTest`（10）、`DataImportRollbackTest`（18）、
+    `DataImportConcurrencyTest`（3）、`SettlementOrderConcurrencyTest`（12）、`OrderSettlementConcurrencyTest`（2）、`OrderAppointmentConcurrencyTest`（2）、
+    `ReportRegistrationTimezoneTest`（2）、`ReportDataVersionTransactionTest`（6）；相关回归批次定位到测试夹具误改并修复后，由完整门禁复核通过。
+  - 基线失败复现：FIX-01 回退服务/网关至 `d9024b0` 后 `BdQuarterlyCommissionTest` 5 failed、`OrderRecoveryTest` 新增 BD 阻断用例 1 failed；
+    FIX-02 回退导入 4 个实现文件后导入三文件 19 failed；FIX-03 回退 4 个 Settlement 实现文件后 `SettlementOrderConcurrencyTest` 12 failed；
+    FIX-04 回退 reader 后时区测试 2 failed；FIX-05 回退 Registrar/Gateway 后到院并发测试 1 failed；修复后均通过。
   - CI 复核（PR #88 首次运行）：GitHub Actions 在 `composer audit` / `npm audit` 步骤失败，原因是 2026-12-16～22 新披露的
     依赖安全公告（Composer：38 条公告 / 11 个包，含 Symfony、Guzzle、Fortify、CommonMark；npm：Vite critical 公告），与本次业务代码无关。
     已升级安全补丁版本（Symfony 7.4.27、Guzzle 7.19.1、Fortify 1.45.0、CommonMark 2.11.1、Vite 8.4.5 等，仅 `composer.lock` / `package-lock.json` 变化），
     `composer audit` 与 `npm audit --audit-level=high` 均为 0 漏洞；升级后重新执行完整本机门禁通过（822 tests / 9,366 assertions）与前端构建。
-  - 新增/更新专项覆盖：`ReportDateConsistencyTest`（9）、`ReportCacheInvalidationTest`（3）、`OrderRecoveryTest`（8）、
+  - 新增/更新专项覆盖（前两轮）：`ReportDateConsistencyTest`（9）、`ReportCacheInvalidationTest`（3）、`OrderRecoveryTest`（8）、
     `OrderLifecycleAccessTest`（3）、`OrderRecoveryInspectorTest`（4）、`OrderLifecycleFinanceTest`（16）、`OrderDetailActionsTest`（11）、
     `OrderManagementTest`（23）、`PhaseFiveReminderTest`（69，含新增 13 个提醒状态/旧键/冲突用例），以及 Dashboard、Phase Six 配置、
     直接/代理提成、月结、BD 季度、导入、客户生命周期/转交、本地化、权限与模块边界等既有回归测试。
+  - CI 复核（PR #88 第二次运行 `51065090151`）：`ci` 与 `production-images` 均成功；第三轮专项修复推送后由同一 PR 工作流再次复核，结果以 PR #88 最新运行记录和最终交付说明为准。
   - 说明：容器内 `git` 报 `detected dubious ownership in repository at '/var/www/html'` 是非阻断 stderr 提示，不影响任何检查结果；
     `.codex-temp-php/` 与 `docs/manuals/` 为既有未跟踪本机文件，不属于本次改动。
 - **未验证项**：UAT/Production 的 migration、环境变量与分阶段开关、真实 Redis 持久化/历史 `completed_at` 查询性能、
-  真实备份恢复、真实账号权限与中韩页面、并发月结/BD 锁定和业务验收均未在目标环境执行；不得把本机结果表述为目标环境已验证。
+  真实备份恢复、真实账号权限与中韩页面、真实多实例下的 advisory lock、第三轮 BD/导入回滚保护在历史数据上的表现和业务验收均未在目标环境执行；
+  不得把本机结果表述为目标环境已验证。
 
 ## 2026-12-16 v0.9.2-rc.1 候选构建、离线包传输与 UAT/Production 只读核验（UAT 待部署）
 

@@ -13,6 +13,7 @@
   - `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`
 - 业务行为：经营报表/看板默认按 `occurred_on`；看板缓存键 `v14` + 数据版本 + 权限指纹；旧保存查询/旧 URL/旧排队导出按登记口径兼容；订单生命周期动作/快照/恢复、财务锁定、提醒状态修正；详情页动作化；`config/cache.php` 的 Redis 可反序列化类白名单（修复看板快照在 Redis 上无法命中的既有问题）。
 - 依赖/镜像：无新增 Composer 或 npm 依赖；app 镜像仍包含既有 CJK 字体；本次无需重建前端特殊资源，但仍按标准流程构建/晋级同一提交的 app/web 镜像。
+- 第三轮专项修复（同分支 `d9024b0` 之后，2026-12-22）：**无新增 migration、无新增环境变量、无新增依赖**；新增代理商+消费月事务互斥（PostgreSQL advisory lock，需要同一 PostgreSQL 实例）、已审核/已确认 BD 与已有调整的更正阻断、历史导入回滚预检与删除双保护、到院记录并发锁、登记时间会话时区无关查询、报表缓存 `bumpAfterCommit` 与历史导入失效。决策见 [ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。应用层锁不替代备份和只读盘点；回滚代码前仍必须先停止写入并核对在途事务。
 
 ## 2. 上线前只读预检（旧版本仍运行时执行）
 
@@ -90,6 +91,10 @@ sudo ./deploy/deploy.sh .env.uat
 6. **提醒**：人工取消不复活；回退后未来到期可复活；已发送不重推；已完成不重开；提醒中心/历史/订单详情显示真实状态（含已延期/已转交）。
 7. **权限**：无新权限的普通角色看不到/不可调用新动作；直接调服务返回 403；`restore_original`、组合动作权限分别验证；中韩界面无 raw key。
 8. **只读核查**：`orders:inspect-recovery --order=<ID>` 对已快照回退单、历史无快照回退单、BD 锁定单分类正确且不写表；记录输出供业务逐单裁定。
+9. **BD 锁定更正**：对 reviewed/confirmed BD 季度或已有 BD 调整的代理商订单，普通更正金额/消费日应返回 `bd_locked` 且订单/提成/BD 均不变化；仅改备注/翻译/项目描述应成功；服务层重复更正、已有调整、多 confirmed 来源分别返回明确错误；reviewed/confirmed 季度人工调整被拒绝且页面不显示调整表单。
+10. **历史导入回滚**：导入时即为 paid/reconciled、reviewed/confirmed、已结清或被月结批次/明细/差额/BD/快照/提醒/直客提成引用的账单必须被阻断；未修改的 draft 历史账单仍可回滚；两个并发回滚同一批次只有一个成功。
+11. **月结/订单并发**：在 UAT 用两个独立会话抽样验证：月结生成/刷新/审批/结清/状态更正与订单登记/更正/回退/恢复/导入/回滚不会同时读写同一代理商+消费月；订单更正（含已付款差额进入当前业务月）和跨月改期会锁旧月+新月+当前业务月；回滚锁定后月结读取一致结果。应用锁基于同一 PostgreSQL 实例，跨库/跨实例不共享。
+12. **到院并发与报表缓存**：同一到院同时回退/恢复/追加/首次完成不残留过期提醒、不重复生成提醒；报表登记时间查询在 UTC 与 Asia/Shanghai 会话下展示/筛选/排序/导出结果一致；事务回滚不递增缓存版本，Redis 异常不阻断已提交业务，历史导入/回滚后缓存失效。
 
 ## 7. 回退、恢复与禁止事项
 
@@ -103,4 +108,23 @@ sudo ./deploy/deploy.sh .env.uat
 
 - 本机开发环境为 Docker Compose 本地卷；UAT/Production 使用独立目录、Compose 项目、`.env`、卷、持久化目录、证书和发布台账，必须分别执行备份、迁移、开关和验收。
 - 本机仅验证了测试库 `gn_system_test` 上的自动化测试与本地构建；以下均未在目标环境验证：真实 Redis 持久化下的缓存版本/序列化、真实历史 `completed_at` 分布与查询性能、UAT 业务数据上的恢复分类、并发月结/BD 锁定、队列/调度在开关切换后的行为、生产备份恢复演练。
-- 已知残余风险（详见[生命周期文档](../modules/order-lifecycle-recovery.md)）：BD 跨季度更正既有缺口、直客无付款/结算锁定、导入批次回滚历史已付款账单缺口、月结生成与回退并发锁未重构、P2 指定原单回传未实现、存量恢复写操作未自动执行。
+- 已知残余风险（详见[生命周期文档](../modules/order-lifecycle-recovery.md)与 [ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)）：BD 跨季度更正新归属仍依赖后续生成且多 confirmed/已有调整需人工核对、直客无付款/结算锁定、已存在引用的历史导入批次需人工解除后才能回滚、应用层 advisory lock 仅覆盖同一 PostgreSQL 实例且不替代行锁/唯一约束、P2 指定原单回传未实现、存量恢复写操作未自动执行。
+- 第三轮并发/回滚保护的真实多实例部署、真实 Redis 故障切换、真实历史数据上的锁等待/超时和 UAT/Production 既有多 confirmed 来源、已付款导入账单盘点均未在目标环境验证；上线前按第 9 节只读核对，并在 UAT 按第 6 节第 9–12 项验收。
+
+## 9. 第三轮上线前只读盘点（目标环境执行，不写库）
+
+```bash
+# 1) 已付款/已对账/已审核/已结清的历史导入批次结算（回滚会被阻断，需业务确认）
+docker compose exec -T postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT b.id AS batch_id, s.id, s.status, s.settlement_run_id FROM import_batches b JOIN settlements s ON s.import_batch_id = b.id WHERE b.kind = '"'"'historical'"'"' AND b.status = '"'"'completed'"'"' AND (s.status <> '"'"'draft'"'"' OR s.settlement_run_id IS NOT NULL) ORDER BY b.id, s.id;"'
+
+# 2) 同一订单被多个 confirmed BD 季度明细占用（服务层会 fail-closed）
+docker compose exec -T postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT i.order_id, COUNT(*) FROM bd_quarterly_commission_items i JOIN bd_quarterly_commissions p ON p.id = i.quarterly_commission_id WHERE p.status = '"'"'confirmed'"'"' GROUP BY i.order_id HAVING COUNT(*) > 1;"'
+
+# 3) 已有 BD 调整的订单（再次更正会要求人工核对）
+docker compose exec -T postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT source_order_id, COUNT(*) FROM bd_commission_adjustments WHERE source_order_id IS NOT NULL GROUP BY source_order_id ORDER BY source_order_id;"'
+
+# 4) 已付款/已对账代理商订单（更正将追加当前业务月差额，月结/更正串行执行）
+docker compose exec -T postgres sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT status, COUNT(*) FROM settlements GROUP BY status ORDER BY status;"'
+```
+
+盘点结果先交业务/财务确认，不自动清洗、不删除历史调整或账单。第三轮没有数据库结构变更，因此无需新增 migration；上线重点是部署同一提交的 app/web 镜像并重启 queue/scheduler，使新的代码路径生效。

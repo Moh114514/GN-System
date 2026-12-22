@@ -4,11 +4,13 @@
 
 本节覆盖下文较早日期中“默认按成交/登记时间”“看板营收按 `completed_at`”“缓存键 `v13`”等历史描述，
 字段字典见[订单经营日期字段字典](order-date-field-dictionary.md)，决策见
-[ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)。
+[ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md) 与
+[ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。
 
 - 多维查询、全局搜索、保存查询和同步/排队导出新增 `date_field` 白名单 `occurred_on | created_at | completed_at`，默认 `occurred_on`；
   日期范围按 `Asia/Shanghai` 自然日。`occurred_on` 为纯日期并拒绝时段；`created_at` 按上海墙钟范围+时段；
-  `completed_at` 按 `completion_precision=date` 只按登记日期过滤、`datetime` 按原始墙钟范围和时段过滤并展示 `Y-m-d H:i`（不二次 `+8`）。
+  `completed_at` 按 `completion_precision=date` 只按登记日期过滤、`datetime` 按原始 UTC 墙钟范围和时段过滤并展示 `Y-m-d H:i`（不二次 `+8`）；
+  日期边界和时段统一使用 `(completed_at AT TIME ZONE 'UTC')` 表达式，查询结果不随 PostgreSQL 会话时区（UTC 或 Asia/Shanghai）漂移。
   旧 URL/旧保存查询/旧排队导出（无 `date_field` 且含 `completed_from/to`）按 `completed_at` 兼容并提示；非法 `date_field`、非法时间和 `occurred_on` 带时段均拒绝。
 - 查询结果与导出统一为 9 列：消费日期、创建时间、首次登记时间、客户、来源/代理商、项目、机构、翻译、金额 KRW；直客显示“直客”，
   受限代理商与缺失代理商分别显示且不泄露名称。分页、计数和导出共用同一规范化 DTO；默认排序 `occurred_on desc, created_at desc, id desc`（支持字段排序时追加 `id desc` 保证稳定）。
@@ -19,9 +21,11 @@
   `interval_repeat_customers` 暴露区间复购供快照消费。
 - 看板缓存键升级为 `report:dashboard:v14:{ReportDataVersion}:{sha256(range|asOf|fingerprint)}`，TTL 为配置刷新秒数（最低 30 秒）；
   共享数据版本在订单/提成/结算写成功及导出强制刷新时递增，缓存值保持语言无关，Locale 不进入 key。
+  写路径版本递增改为 `ReportDataVersion::bumpAfterCommit()`：只在最外层事务提交后失效缓存，回滚或嵌套 savepoint 回滚不失效；
+  历史导入提交/回滚也递增版本。缓存异常只记录 warning，不影响已提交业务。
   `config/cache.php` 显式允许 Redis 反序列化看板快照 DTO 与 `CarbonImmutable`，修复看板快照在 Redis 缓存上读回不完整对象的既有问题。
 - 看板下钻链接显式携带 `dateField=occurred_on&dateFrom/To`；旧 `completedFrom/To` 仍被查询页兼容映射。本机验证见
-  `ReportDateConsistencyTest`、`ReportCacheInvalidationTest`、`DashboardTest`、`PhaseSixReportingConfigurationTest` 及既有回归测试；
+  `ReportDateConsistencyTest`、`ReportRegistrationTimezoneTest`、`ReportDataVersionTransactionTest`、`ReportCacheInvalidationTest`、`DashboardTest`、`PhaseSixReportingConfigurationTest` 及既有回归测试；
   UAT/Production 未部署。
 
 ## 2026-10-30 v0.8.0-rc.2 UAT 部署与验收状态

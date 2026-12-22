@@ -2,8 +2,9 @@
 
 ## 2026-12-22 订单日期口径与生命周期恢复（本机分支，未发布）
 
-本机分支 `feature/order-lifecycle-date-consistency`（基线 `develop` / `5ff0150`）完成经营日期合同、
-订单生命周期快照/原单恢复、财务与提醒防线、看板缓存口径和详情页动作化改造。**尚未合入、未创建 RC、
+本机分支 `feature/order-lifecycle-date-consistency`（基线 `develop` / `5ff0150`，第二/三轮基于 `d9024b0`）
+完成经营日期合同、订单生命周期快照/原单恢复、财务与提醒防线、看板缓存口径、详情页动作化，
+以及第三轮并发互斥/更正与回滚保护/报表时区与缓存修复。**尚未合入、未创建 RC、
 未部署 UAT/Production，也未完成目标环境业务验收**；当前 UAT/Production 运行状态仍以
 [项目状态](docs/project-status.md)顶部只读核验记录为准。
 
@@ -17,7 +18,13 @@
 - 只读核查命令：`php artisan orders:inspect-recovery --order=<ID> [--json]` 与
   `php artisan app:business-anomalies`（新增缺消费日、回退无快照、直客重复 active、同到院日期冲突、
   已进入月结/BD 锁定占用等只读项）。存量无快照回退不自动恢复。
+- 第三轮专项修复（无新增 migration/环境变量/依赖）：月结生成/刷新/审批/结清/状态更正/驳回/恢复与订单登记/更正/回退/恢复/作废/删除/导入/回滚按
+  “代理商 + 消费月”获取 PostgreSQL 事务级 advisory lock，跨月/跨期按排序键；到院回退/恢复/追加/首次完成统一切换到院记录行锁；
+  reviewed/confirmed BD 季度或已有 BD 调整的代理商订单财务更正返回 `bd_locked`，非财务字段仍可改；BD 服务层拒绝重复冲销与多 confirmed 歧义来源；
+  历史导入回滚在预检与实际删除前都阻断已审核/已结清/已付款/已对账及被月结/明细/差额/BD/快照/提醒/直客提成引用的账单，并发回滚仅一次成功；
+  登记时间查询改为会话时区无关的 UTC 墙钟表达式；报表缓存版本改为最外层事务提交后递增（历史导入/回滚也递增）。
 - 文档入口：[ADR-0013](docs/adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、
+  [ADR-0014](docs/adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)、
   [字段字典](docs/modules/order-date-field-dictionary.md)、
   [生命周期与恢复](docs/modules/order-lifecycle-recovery.md)、
   [上线与回退手册](docs/operations/order-lifecycle-date-rollout.md)。

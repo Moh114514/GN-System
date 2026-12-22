@@ -3,7 +3,8 @@
 ## 2026-12-22 经营日期与生命周期动作（本机，未发布）
 
 本节为当前订单中心动作、详情页和日期口径的现状，覆盖下文较早日期中“不提供人工完成入口”“已完成订单不允许取消/删除”等历史描述；
-长期决策见 [ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)，字段口径见
+长期决策见 [ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md) 与
+[ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)，字段口径见
 [订单经营日期字段字典](order-date-field-dictionary.md)，完整动作/快照/恢复规则见
 [订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)。
 
@@ -13,6 +14,10 @@
   trashed 可“恢复订单”（恢复为 cancelled）或“恢复原状态”（`restore_completion`，消费最近未消费快照）。所有新动作均先预览影响、填写原因码和原因。
 - 受控回退/作废/删除会先写入 `order_lifecycle_snapshots` 操作账本，再在同一事务内清理提成、重挂/取消提醒、更新订单和审计；
   原单恢复保留原订单 ID、首次登记墙钟、原消费日/金额/明细、负责人、直客原费率和代理提成快照。已进入月结、已付款或被 BD 已审核/确认季度占用的订单由服务端统一阻断。
+- 普通更正 `updatePending` 对已进入 reviewed/confirmed BD 季度或已有 BD 调整的 completed 代理商订单，
+  在金额或消费日期等财务字段变化时抛 `order_lifecycle.errors.bd_locked`；备注、翻译、项目描述等非财务修改仍允许。
+  登记/更正/回退/恢复/作废/删除/首次完成/原单恢复统一先获取代理商+消费月 advisory lock，再取订单行锁和到院记录行锁，
+  与月结生成/刷新/审批/结清/状态更正及历史导入/回滚互斥；同一到院的并发回退/恢复/追加/首次完成不会残留过期或重复提醒。
 - 新动作受 `ORDER_LIFECYCLE_RECOVERY_ENABLED` 和 `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 控制，默认均关闭；旧取消、重开、已取消删除/恢复继续可用。
   新增权限 `*.orders.complete`、`*.orders.restore_completion`；组合动作按原状态叠加既有权限，已付款更正仍要求超级管理员。
 - 订单中心日期筛选与展示继续区分消费日与登记时间；报表/看板默认归属改为 `occurred_on`，

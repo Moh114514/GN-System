@@ -18,7 +18,14 @@
 - **展示**：提醒中心、历史和订单详情按真实状态显示 `pending/completed/cancelled/snoozed/transferred/unknown`；订单详情使用
   `reminders.statuses.*` 文案（含新增 `snoozed/transferred/unknown`）。取消原因与回退备注保持可见。
 - **写入后缓存**：直客/代理提成、已付款差额、结算审核/结清/状态更正/刷新、实际生成结算成功后递增共享报表数据版本，使看板 v14 快照失效；
-  仅额外提前失效，不改变月结计算和事务边界。BD 跨季度更正与导入批次回滚历史已付款账单的既有缺口未重构，保留为已知风险。
+  版本递增改为 `ReportDataVersion::bumpAfterCommit()`：只在最外层事务提交后执行，回滚/嵌套 savepoint 回滚不失效，Redis 异常只记录日志不阻断提交；历史导入提交与回滚同样递增版本。
+- **并发互斥（2026-12-22 第三轮）**：月结生成、刷新、审批、结清、状态更正、驳回和恢复先获取
+  `SettlementPeriodLock` 的代理商 + 消费月 advisory lock（跨期按排序键），再获取 run/member/settlement/adjustment/commission 行锁并重读状态；
+  订单登记、更正、回退、恢复、作废、删除、导入与导入回滚使用同一组键。跨月更正/恢复同时锁旧月与新月；
+  同一到院的回退/恢复/追加/首次完成在判定有效完成订单前统一锁到院记录行。详见
+  [ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。
+- **残余限制**：应用层 advisory lock 依赖同一 PostgreSQL 实例；BD 跨季度更正仍只做失败关闭与人工核对；直客仍无付款/结算锁定模型；
+  历史导入回滚的已付款/已对账账单缺口已由 FIX-02 阻断，但已有历史引用需人工解除。
 - **只读核查**：`app:business-anomalies` 新增已进入月结/BD 锁定占用、直客重复 active、历史回退无快照等只读项；存量恢复不自动执行。
 
 ## 2026-10-30 v0.8.0-rc.2 UAT 部署与验收状态
