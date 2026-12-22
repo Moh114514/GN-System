@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
 use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\AgentBusinessAttributionReader;
@@ -83,7 +84,19 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $orderId = DB::transaction(function () use ($data, $actorId, $ipAddress): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $extraScopes = [];
+            if ($data->agentId !== null) {
+                // Paid-agent corrections append a settlement adjustment whose
+                // eligible period starts in the current business month; lock
+                // that month as well as the order's old/new consumption months.
+                $extraScopes = array_values(array_unique([
+                    ...OrderPeriodLock::scopesForAgentDate((int) $data->agentId, $data->occurredOn),
+                    ...OrderPeriodLock::scopesForAgentDate((int) $data->agentId, $this->clock->now()),
+                ]));
+            }
+            $lockedScopes = $this->lockOrderScope($data->orderId, false, $extraScopes);
             $order = Order::query()->lockForUpdate()->findOrFail($data->orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeDeletedAt = $order->deleted_at;
@@ -159,6 +172,16 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 throw new DomainException(__('orders.errors.order_items_amount_mismatch'));
             }
             $financialFieldsChanged = $totalAmount !== (int) $order->amount_krw || $occurredOnChanged;
+            if ($order->status === 'completed' && ! $isDirect && $financialFieldsChanged) {
+                // A reviewed/confirmed BD quarter or an existing BD adjustment
+                // cannot be safely recalculated by the generic order-edit path.
+                // Non-financial edits (notes, translator, project description)
+                // remain allowed.
+                $bdFacts = $this->financials->lifecycleLockFacts((int) $order->id);
+                if ($bdFacts['bd_locked'] === true) {
+                    throw new DomainException(__('order_lifecycle.errors.bd_locked'));
+                }
+            }
 
             if ($order->status === 'completed' && $paidAgentCorrection && $financialFieldsChanged) {
                 $commission = $financial['commission'] ?? null;
@@ -291,6 +314,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             if ($order->status === 'completed' && $occurredOnChanged && $isDirect) {
                 // Follow-up reminders are anchored on the consumption date; a
                 // corrected business date must move them away from the registration date.
+                if ($order->appointment_id !== null) {
+                    $this->appointments->lockedAppointmentForOrder((int) $order->appointment_id);
+                }
                 $this->reminders->schedule(new CompletedTreatmentData(
                     orderId: (int) $order->id,
                     customerId: (int) $order->customer_id,
@@ -368,7 +394,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $orderId;
     }
@@ -382,7 +408,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $lockedScopes = $this->lockOrderScope($orderId, false);
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -437,7 +465,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -447,7 +475,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $lockedScopes = $this->lockOrderScope($orderId, false);
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -502,7 +532,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -512,7 +542,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $lockedScopes = $this->lockOrderScope($orderId, true);
             $order = Order::withTrashed()->lockForUpdate()->findOrFail($orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -567,7 +599,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -577,7 +609,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($orderId, $actorId, $ipAddress, $expectedVersion, $requestId): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $lockedScopes = $this->lockOrderScope($orderId, true);
             $order = Order::withTrashed()->lockForUpdate()->findOrFail($orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -631,7 +665,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -659,7 +693,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
+            $lockedScopes = $this->lockOrderScope($orderId, false);
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -744,7 +780,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -754,7 +790,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($data): int {
             $context = $this->access->current();
             $this->assertActor($data->actorId, $context);
+            $lockedScopes = $this->lockOrderScope($data->orderId, false);
             $order = Order::query()->lockForUpdate()->findOrFail($data->orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
@@ -846,7 +884,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -856,7 +894,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         $id = DB::transaction(function () use ($data): int {
             $context = $this->access->current();
             $this->assertActor($data->actorId, $context);
+            $lockedScopes = $this->lockOrderScope($data->orderId, true);
             $order = Order::withTrashed()->lockForUpdate()->findOrFail($data->orderId);
+            $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeDeletedAt = $order->deleted_at;
@@ -990,7 +1030,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -1006,7 +1046,15 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $id = DB::transaction(function () use ($data, &$storedPaths): int {
                 $context = $this->access->current();
                 $this->assertActor($data->actorId, $context);
+                $preview = Order::withTrashed()->find($data->orderId);
+                $previewSnapshot = $this->snapshots->latestUnconsumedCompletedSnapshot($data->orderId);
+                $extraScopes = $this->snapshotScopes($previewSnapshot, $preview);
+                if ($preview !== null && $preview->agent_id !== null && $data->occurredOn !== null) {
+                    $extraScopes = [...$extraScopes, ...OrderPeriodLock::scopesForAgentDate((int) $preview->agent_id, $data->occurredOn)];
+                }
+                $lockedScopes = $this->lockOrderScope($data->orderId, true, $extraScopes);
                 $order = Order::query()->lockForUpdate()->findOrFail($data->orderId);
+                $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
                 $this->assertVisible($order);
                 $beforeStatus = (string) $order->status;
                 $beforeVersion = $this->currentVersion($order);
@@ -1354,7 +1402,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             throw $exception;
         }
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -1370,7 +1418,15 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $id = DB::transaction(function () use ($data, &$storedPaths): int {
                 $context = $this->access->current();
                 $this->assertActor($data->actorId, $context);
+                $preview = Order::withTrashed()->find($data->orderId);
+                $previewSnapshot = $this->snapshots->latestUnconsumedCompletedSnapshot($data->orderId);
+                $extraScopes = $this->snapshotScopes($previewSnapshot, $preview);
+                if ($preview !== null && $preview->agent_id !== null && $data->occurredOn !== null) {
+                    $extraScopes = [...$extraScopes, ...OrderPeriodLock::scopesForAgentDate((int) $preview->agent_id, $data->occurredOn)];
+                }
+                $lockedScopes = $this->lockOrderScope($data->orderId, true, $extraScopes);
                 $order = Order::withTrashed()->lockForUpdate()->findOrFail($data->orderId);
+                $lockedScopes = OrderPeriodLock::ensureOrderLocked($order, $lockedScopes);
                 $this->assertVisible($order);
                 $beforeStatus = (string) $order->status;
                 $beforeDeletedAt = $order->deleted_at;
@@ -1634,7 +1690,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             throw $exception;
         }
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $id;
     }
@@ -2067,6 +2123,43 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     }
 
     /**
+     * Acquire the shared agent + consumption-month advisory lock(s) before
+     * taking the order row lock. The pre-read is only used to discover the
+     * scope keys; authoritative validation still happens after lockForUpdate.
+     *
+     * @param  list<string>  $extraScopes
+     * @return list<string>
+     */
+    private function lockOrderScope(int $orderId, bool $withTrashed = false, array $extraScopes = []): array
+    {
+        $preview = ($withTrashed ? Order::withTrashed() : Order::query())->find($orderId);
+        if ($preview === null) {
+            return SettlementPeriodLock::lockScopes($extraScopes);
+        }
+
+        return OrderPeriodLock::lockForOrder($preview, $extraScopes);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function snapshotScopes(?OrderLifecycleSnapshot $snapshot, ?Order $fallback = null): array
+    {
+        if ($snapshot === null) {
+            return [];
+        }
+        $payload = is_array($snapshot->snapshot) ? $snapshot->snapshot : [];
+        $snapOrder = is_array($payload['order'] ?? null) ? $payload['order'] : [];
+        $agentId = $snapOrder['agent_id'] ?? ($fallback?->agent_id);
+        $occurredOn = $snapOrder['occurred_on'] ?? null;
+        if ($agentId === null || ! is_string($occurredOn) || $occurredOn === '') {
+            return [];
+        }
+
+        return OrderPeriodLock::scopesForAgentDate((int) $agentId, $occurredOn);
+    }
+
+    /**
      * @param  list<array<string, mixed>>|null  $items
      * @return array<string, mixed>
      */
@@ -2096,6 +2189,10 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
      */
     private function undoCompletionEffects(Order $order, int $actorId, string $reason): void
     {
+        if ($order->appointment_id !== null) {
+            // Serialize 1->0 / many->1 reminder decisions on the visit row.
+            $this->appointments->lockedAppointmentForOrder((int) $order->appointment_id);
+        }
         if ((string) $order->source_type === 'direct') {
             $this->directCommissions->voidForOrder((int) $order->id, $actorId, $reason);
         } else {

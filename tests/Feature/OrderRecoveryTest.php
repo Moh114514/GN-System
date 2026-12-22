@@ -623,6 +623,106 @@ final class OrderRecoveryTest extends TestCase
         $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $orderId, 'event' => 'restored_completion']);
     }
 
+    public function test_bd_reviewed_confirmed_or_adjusted_order_blocks_financial_correction_but_allows_non_financial_edit(): void
+    {
+        $agent = $this->agent();
+        [$orderId] = $this->registerAgentOrder($agent, 'BD保护代理商', '2026-12-05', 100000);
+        $workspace = app(OrderManagementWorkspace::class);
+        $edit = function (int $amount, ?string $notes = null) use ($orderId, $agent, $workspace): void {
+            $workspace->updatePending(new OrderUpdateData(
+                orderId: $orderId,
+                institutionId: (int) $this->institution->id,
+                agentId: (int) $agent->id,
+                projectName: '代理商项目',
+                amountKrw: $amount,
+                translatorName: null,
+                notes: $notes,
+                treatmentProjectId: null,
+                translatorLanguageId: null,
+                translatorLanguageName: null,
+                occurredOn: CarbonImmutable::parse('2026-12-05'),
+                items: [[
+                    'project_name' => '代理商项目',
+                    'treatment_project_id' => null,
+                    'specification' => null,
+                    'quantity' => '1',
+                    'unit_price_krw' => $amount,
+                    'amount_krw' => $amount,
+                    'notes' => null,
+                ]],
+                reason: 'BD 保护更正测试',
+                expectedUpdatedAt: $this->version($orderId),
+                requestId: (string) Str::uuid(),
+                reasonCode: 'misentry',
+            ), (int) $this->admin->id, null);
+        };
+        $blocked = function (int $amount) use ($edit): void {
+            try {
+                $edit($amount);
+                $this->fail('A BD-locked order must reject financial corrections.');
+            } catch (DomainException $exception) {
+                $this->assertSame(__('order_lifecycle.errors.bd_locked'), $exception->getMessage());
+            }
+        };
+
+        $periodId = (int) DB::table('bd_quarterly_commissions')->insertGetId([
+            'quarter_start' => '2026-10-01',
+            'quarter_end' => '2026-12-31',
+            'status' => 'reviewed',
+            'currency' => 'KRW',
+            'total_basis_krw' => 100000,
+            'total_adjustment_krw' => 0,
+            'total_commission_krw' => 10000,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('bd_quarterly_commission_items')->insert([
+            'quarterly_commission_id' => $periodId,
+            'order_id' => $orderId,
+            'occurred_on' => '2026-12-05',
+            'basis_krw' => 100000,
+            'rate_bps' => 1000,
+            'commission_krw' => 10000,
+            'currency' => 'KRW',
+            'attribution_snapshot' => json_encode([], JSON_THROW_ON_ERROR),
+            'rule_snapshot' => json_encode([], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Non-financial fields remain editable while the BD quarter is locked.
+        $edit(100000, '备注允许修改');
+        $this->assertSame('备注允许修改', Order::query()->findOrFail($orderId)->notes);
+        $this->assertSame(100000, (int) Order::query()->findOrFail($orderId)->amount_krw);
+        $this->assertSame(0, DB::table('bd_commission_adjustments')->where('source_order_id', $orderId)->count());
+
+        $blocked(200000);
+        $this->assertSame(100000, (int) Order::query()->findOrFail($orderId)->amount_krw);
+        $this->assertSame('备注允许修改', Order::query()->findOrFail($orderId)->notes);
+
+        DB::table('bd_quarterly_commissions')->where('id', $periodId)->update(['status' => 'confirmed', 'updated_at' => now()]);
+        $blocked(200000);
+        $this->assertSame(100000, (int) Order::query()->findOrFail($orderId)->amount_krw);
+
+        DB::table('bd_quarterly_commissions')->where('id', $periodId)->update(['status' => 'generated', 'updated_at' => now()]);
+        DB::table('bd_commission_adjustments')->insert([
+            'quarterly_commission_id' => $periodId,
+            'bd_user_id' => null,
+            'amount_krw' => -1000,
+            'currency' => 'KRW',
+            'source' => 'manual',
+            'source_order_id' => $orderId,
+            'source_quarterly_commission_id' => $periodId,
+            'reason' => '手工调整后禁止自动更正',
+            'created_by' => $this->admin->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $blocked(200000);
+        $this->assertSame(100000, (int) Order::query()->findOrFail($orderId)->amount_krw);
+        $this->assertSame(1, DB::table('bd_commission_adjustments')->where('source_order_id', $orderId)->count());
+    }
+
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------

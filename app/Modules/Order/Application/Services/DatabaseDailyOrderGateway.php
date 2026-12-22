@@ -63,6 +63,10 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
                 throw new DomainException(__('orders.errors.invalid_status'));
             }
             $occurredOn = $data->completedOn?->startOfDay();
+            OrderPeriodLock::lockForAgentDate(
+                $sourceType === 'agent' ? $data->agentId : null,
+                $data->status === 'completed' ? $occurredOn : null,
+            );
             $completedAt = $data->status === 'completed' && $occurredOn !== null
                 ? $this->clock->now()
                 : null;
@@ -120,7 +124,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $orderId;
     }
@@ -131,7 +135,18 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
         $completedAt = $this->clock->now();
 
         $result = DB::transaction(function () use ($orderId, $occurredOn, $completedAt, $actorId, $ipAddress): int {
+            $preview = Order::query()->find($orderId);
+            if ($preview !== null) {
+                OrderPeriodLock::lockForAgentDate(
+                    $preview->agent_id === null ? null : (int) $preview->agent_id,
+                    $occurredOn,
+                );
+            }
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            OrderPeriodLock::ensureOrderLocked($order, OrderPeriodLock::scopesForAgentDate(
+                $order->agent_id === null ? null : (int) $order->agent_id,
+                $occurredOn,
+            ));
             app(OrderAccessScope::class)->authorize($order, 'update');
             $this->assertOrderVisible($order);
             if ($order->status === 'completed') {
@@ -177,7 +192,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
             return (int) $order->id;
         });
-        ReportDataVersion::bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $result;
     }

@@ -104,6 +104,16 @@ final readonly class CompletedOrderRegistrar
             $orderId = DB::transaction(function () use ($data, $customer, $sourceType, $items, $totalAmount, $idempotencyKey, $fingerprint, &$storedPaths): int {
                 $occurredOn = $data->occurredOn->startOfDay();
                 $completedAt = $this->clock->now();
+                // Serialize with settlement generation/refresh and other order
+                // writes for the same agent + consumption month before taking
+                // any row lock, then serialize per-visit completion effects.
+                OrderPeriodLock::lockForAgentDate(
+                    $sourceType === 'agent' ? ($data->agentId === null ? null : (int) $data->agentId) : null,
+                    $occurredOn,
+                );
+                if ($data->appointmentId !== null) {
+                    $this->appointments->lockedAppointmentForOrder($data->appointmentId);
+                }
                 if ($data->requireArrived) {
                     $visit = $data->appointmentId === null
                         ? null
@@ -242,7 +252,7 @@ final readonly class CompletedOrderRegistrar
 
                 return (int) $order->id;
             }, 3);
-            ReportDataVersion::bump();
+            ReportDataVersion::bumpAfterCommit();
 
             return $orderId;
         } catch (QueryException $exception) {
@@ -293,6 +303,12 @@ final readonly class CompletedOrderRegistrar
         string $sourceType,
         bool $rescheduleReminders = false,
     ): void {
+        if ($appointmentId !== null) {
+            // Lock the visit row before deciding 0->1, 1->many or many->1 so
+            // concurrent registration/restore/rollback cannot both observe the
+            // old set of effective orders.
+            $this->appointments->lockedAppointmentForOrder($appointmentId);
+        }
         $others = $appointmentId === null
             ? []
             : $this->appointments->validCompletedOrdersForAppointment($appointmentId, $orderId);

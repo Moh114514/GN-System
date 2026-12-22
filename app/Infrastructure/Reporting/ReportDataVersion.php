@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Reporting;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -42,5 +43,29 @@ final class ReportDataVersion
                 'exception' => $exception->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * Invalidate cached reporting snapshots only after the outermost database
+     * transaction commits. When no transaction is active the bump happens
+     * immediately. Inside a transaction the callback is registered with
+     * Laravel's transaction manager, so a rollback (including a nested
+     * savepoint rollback) discards it and nested commits defer until the outer
+     * transaction commits.
+     *
+     * The optional connection parameter exists for tests that verify real
+     * commit/rollback semantics on an isolated connection; production write
+     * paths always use the default connection.
+     */
+    public static function bumpAfterCommit(?string $connection = null): void
+    {
+        $db = $connection === null ? DB::connection() : DB::connection($connection);
+        if ($db->transactionLevel() === 0) {
+            self::bump();
+
+            return;
+        }
+
+        $db->afterCommit(static fn () => self::bump());
     }
 }
