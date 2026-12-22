@@ -2,11 +2,13 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
 use App\Modules\Settlement\Application\Contracts\SettlementImportGateway;
 use App\Modules\Settlement\Application\Data\CommissionImportData;
 use App\Modules\Settlement\Application\Data\SettlementImportData;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
+use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -15,6 +17,23 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 {
     public function recordCommission(CommissionImportData $data): int
     {
+        if (DB::transactionLevel() === 0) {
+            return DB::transaction(fn (): int => $this->recordCommission($data), 3);
+        }
+
+        $order = DB::table('orders')->where('id', $data->orderId)->first(['agent_id', 'occurred_on']);
+        if ($order !== null && $order->occurred_on !== null && (string) $order->occurred_on !== '') {
+            $orderAgentId = $order->agent_id === null ? null : (int) $order->agent_id;
+            $scopes = [];
+            if ($orderAgentId !== null && $orderAgentId > 0) {
+                $scopes[] = SettlementPeriodLock::forDate($orderAgentId, (string) $order->occurred_on);
+            }
+            if ($data->agentId > 0 && $data->agentId !== $orderAgentId) {
+                $scopes[] = SettlementPeriodLock::forDate($data->agentId, (string) $order->occurred_on);
+            }
+            SettlementPeriodLock::lockScopes($scopes);
+        }
+
         $commission = OrderCommission::query()->updateOrCreate(
             ['order_id' => $data->orderId],
             [
@@ -32,6 +51,12 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
     public function upsertSettlement(SettlementImportData $data): int
     {
+        if (DB::transactionLevel() === 0) {
+            return DB::transaction(fn (): int => $this->upsertSettlement($data), 3);
+        }
+
+        SettlementPeriodLock::lockScopes($this->periodScopes($data->agentId, $data->periodStart, $data->periodEnd));
+
         $settlement = Settlement::query()->updateOrCreate(
             [
                 'agent_id' => $data->agentId,
@@ -61,6 +86,16 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
     public function materializeHistoricalItems(string $importBatchId): void
     {
+        if (DB::transactionLevel() === 0) {
+            DB::transaction(function () use ($importBatchId): void {
+                $this->materializeHistoricalItems($importBatchId);
+            }, 3);
+
+            return;
+        }
+
+        $this->lockScopesForBatch($importBatchId);
+
         $settlements = Settlement::query()->where('import_batch_id', $importBatchId)->get();
         foreach ($settlements as $settlement) {
             $rows = DB::table('order_commissions as commission')
@@ -110,13 +145,18 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
     public function deleteImportedByBatch(string $batchId): int
     {
-        $referenced = DB::table('settlement_run_members')
-            ->join('settlements', 'settlements.id', '=', 'settlement_run_members.settlement_id')
-            ->where('settlements.import_batch_id', $batchId)
-            ->pluck('settlements.id');
-        if ($referenced->isNotEmpty()) {
-            throw new RuntimeException('该历史月结已被月结批次引用，请先处理相关月结关系。');
+        if (DB::transactionLevel() === 0) {
+            return DB::transaction(fn (): int => $this->deleteImportedByBatch($batchId), 3);
         }
+
+        $this->lockScopesForBatch($batchId);
+        $blockers = $this->blockers($batchId, $this->completedAtForBatch($batchId));
+        if ($blockers !== []) {
+            throw new RuntimeException(__('data_import.rollback_blocked', [
+                'blockers' => implode('、', array_slice($blockers, 0, 50)),
+            ]));
+        }
+
         $deleted = Settlement::query()->where('import_batch_id', $batchId)->delete();
         OrderCommission::query()->where('import_batch_id', $batchId)->delete();
 
@@ -125,25 +165,260 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
     public function rollbackBlockers(string $batchId, DateTimeInterface $completedAt): array
     {
-        $blockers = [];
-        foreach (['settlements', 'order_commissions'] as $table) {
-            $ids = DB::table($table)
-                ->where('import_batch_id', $batchId)
-                ->where('updated_at', '>', $completedAt)
-                ->pluck('id');
+        return $this->blockers($batchId, $completedAt);
+    }
 
-            foreach ($ids as $id) {
-                $blockers[] = "{$table}:{$id}";
+    /**
+     * Block rollback while imported settlements are reviewed/settled/paid/
+     * reconciled or still referenced by monthly runs, items, adjustments or
+     * generated facts. The checks are independent of updated_at so historical
+     * bills imported directly as paid/reconciled are protected even when they
+     * were never modified after import.
+     *
+     * @return list<string>
+     */
+    private function blockers(string $batchId, ?DateTimeInterface $completedAt): array
+    {
+        $blockers = [];
+
+        $settlements = DB::table('settlements')
+            ->where('import_batch_id', $batchId)
+            ->orderBy('id')
+            ->get([
+                'id',
+                'status',
+                'settlement_run_id',
+                'reviewed_by',
+                'reviewed_at',
+                'settled_by',
+                'confirmed_at',
+                'rejection_reason',
+                'payment_due_on',
+                'updated_at',
+            ]);
+        $settlementIds = [];
+        foreach ($settlements as $settlement) {
+            $id = (int) $settlement->id;
+            $settlementIds[] = $id;
+            $status = (string) $settlement->status;
+            if ($status !== 'draft') {
+                $blockers[] = "settlements:{$id}:status:{$status}";
+            }
+            if ($settlement->reviewed_by !== null
+                || $settlement->reviewed_at !== null
+                || $settlement->settled_by !== null
+                || $settlement->confirmed_at !== null
+                || $settlement->rejection_reason !== null
+                || $settlement->payment_due_on !== null) {
+                $blockers[] = "settlements:{$id}:processing_facts";
+            }
+            if ($settlement->settlement_run_id !== null) {
+                $blockers[] = "settlements:{$id}:run:{$settlement->settlement_run_id}";
+            }
+            if ($this->updatedAfter($settlement->updated_at, $completedAt)) {
+                $blockers[] = "settlements:{$id}";
             }
         }
-        $referenced = DB::table('settlement_run_members')
-            ->join('settlements', 'settlements.id', '=', 'settlement_run_members.settlement_id')
-            ->where('settlements.import_batch_id', $batchId)
-            ->pluck('settlement_run_members.id');
-        foreach ($referenced as $id) {
-            $blockers[] = "settlement_run_members:{$id}";
+
+        $commissions = DB::table('order_commissions')
+            ->where('import_batch_id', $batchId)
+            ->orderBy('id')
+            ->get(['id', 'updated_at']);
+        $commissionIds = [];
+        foreach ($commissions as $commission) {
+            $id = (int) $commission->id;
+            $commissionIds[] = $id;
+            if ($this->updatedAfter($commission->updated_at, $completedAt)) {
+                $blockers[] = "order_commissions:{$id}";
+            }
         }
 
-        return $blockers;
+        $orderIds = DB::table('orders')
+            ->where('import_batch_id', $batchId)
+            ->orderBy('id')
+            ->pluck('id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->all();
+
+        if ($commissionIds !== []) {
+            $externalItems = DB::table('settlement_items')->whereIn('order_commission_id', $commissionIds);
+            if ($settlementIds !== []) {
+                $externalItems->whereNotIn('settlement_id', $settlementIds);
+            }
+            foreach ($externalItems->orderBy('id')->pluck('id') as $itemId) {
+                $blockers[] = 'settlement_items:'.(int) $itemId;
+            }
+        }
+
+        if ($settlementIds !== []) {
+            $ownedItems = DB::table('settlement_items')
+                ->whereIn('settlement_id', $settlementIds)
+                ->orderBy('id')
+                ->get(['id', 'import_batch_id', 'updated_at']);
+            foreach ($ownedItems as $item) {
+                $id = (int) $item->id;
+                $foreign = $item->import_batch_id === null || (string) $item->import_batch_id !== $batchId;
+                if ($foreign || $this->updatedAfter($item->updated_at, $completedAt)) {
+                    $blockers[] = "settlement_items:{$id}";
+                }
+            }
+        }
+
+        $conditions = [];
+        if ($settlementIds !== []) {
+            $conditions[] = ['original_settlement_id', $settlementIds];
+            $conditions[] = ['target_settlement_id', $settlementIds];
+        }
+        if ($commissionIds !== []) {
+            $conditions[] = ['order_commission_id', $commissionIds];
+        }
+        if ($orderIds !== []) {
+            $conditions[] = ['source_order_id', $orderIds];
+        }
+        if ($conditions !== []) {
+            $adjustments = DB::table('settlement_adjustments');
+            $adjustments->where(function ($query) use ($conditions): void {
+                foreach ($conditions as $index => [$column, $values]) {
+                    if ($index === 0) {
+                        $query->whereIn($column, $values);
+                    } else {
+                        $query->orWhereIn($column, $values);
+                    }
+                }
+            });
+            foreach ($adjustments->orderBy('id')->pluck('id') as $adjustmentId) {
+                $blockers[] = 'settlement_adjustments:'.(int) $adjustmentId;
+            }
+        }
+
+        $runMemberIds = DB::table('settlement_run_members')
+            ->join('settlements', 'settlements.id', '=', 'settlement_run_members.settlement_id')
+            ->where('settlements.import_batch_id', $batchId)
+            ->orderBy('settlement_run_members.id')
+            ->pluck('settlement_run_members.id');
+        foreach ($runMemberIds as $runMemberId) {
+            $blockers[] = 'settlement_run_members:'.(int) $runMemberId;
+        }
+
+        return array_values(array_unique($blockers));
+    }
+
+    private function lockScopesForBatch(string $batchId): void
+    {
+        SettlementPeriodLock::lockScopes($this->scopesForBatch($batchId));
+    }
+
+    /**
+     * Derive every protected agent + consumption-month key from the imported
+     * settlements and commissions currently stored for the batch.
+     *
+     * @return list<string>
+     */
+    private function scopesForBatch(string $batchId): array
+    {
+        $scopes = [];
+
+        $settlements = DB::table('settlements')
+            ->where('import_batch_id', $batchId)
+            ->get(['agent_id', 'period_start', 'period_end']);
+        foreach ($settlements as $settlement) {
+            array_push(
+                $scopes,
+                ...$this->periodScopes(
+                    (int) $settlement->agent_id,
+                    (string) $settlement->period_start,
+                    (string) $settlement->period_end,
+                ),
+            );
+        }
+
+        $commissions = DB::table('order_commissions as commission')
+            ->join('orders as order', 'order.id', '=', 'commission.order_id')
+            ->where('commission.import_batch_id', $batchId)
+            ->get([
+                'commission.agent_id as commission_agent_id',
+                'order.agent_id as order_agent_id',
+                'order.occurred_on',
+            ]);
+        foreach ($commissions as $commission) {
+            if ($commission->occurred_on === null || (string) $commission->occurred_on === '') {
+                continue;
+            }
+            $agentIds = [];
+            if ($commission->order_agent_id !== null && (int) $commission->order_agent_id > 0) {
+                $agentIds[] = (int) $commission->order_agent_id;
+            }
+            if ($commission->commission_agent_id !== null) {
+                $commissionAgentId = (int) $commission->commission_agent_id;
+                if ($commissionAgentId > 0 && ! in_array($commissionAgentId, $agentIds, true)) {
+                    $agentIds[] = $commissionAgentId;
+                }
+            }
+            foreach ($agentIds as $agentId) {
+                $scopes[] = SettlementPeriodLock::forDate($agentId, (string) $commission->occurred_on);
+            }
+        }
+
+        return $scopes;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function periodScopes(int $agentId, DateTimeInterface|string|null $start, DateTimeInterface|string|null $end): array
+    {
+        if ($agentId < 1 || $start === null || $start === '' || $end === null || $end === '') {
+            return [];
+        }
+        try {
+            $from = $this->monthOf($start);
+            $to = $this->monthOf($end);
+        } catch (\Throwable) {
+            return [];
+        }
+        if ($from->gt($to)) {
+            return [];
+        }
+
+        $scopes = [];
+        for ($month = $from; $month->lte($to); $month = $month->addMonthNoOverflow()) {
+            $scopes[] = SettlementPeriodLock::agentMonth($agentId, $month->format('Y-m'));
+        }
+
+        return $scopes;
+    }
+
+    private function monthOf(DateTimeInterface|string $value): CarbonImmutable
+    {
+        $date = $value instanceof DateTimeInterface
+            ? CarbonImmutable::instance($value)
+            : CarbonImmutable::parse($value, 'Asia/Shanghai');
+
+        return $date->setTimezone('Asia/Shanghai')->startOfMonth();
+    }
+
+    private function completedAtForBatch(string $batchId): ?DateTimeInterface
+    {
+        $value = DB::table('import_batches')->where('id', $batchId)->value('completed_at');
+        if (! is_string($value) || $value === '') {
+            return null;
+        }
+        try {
+            return CarbonImmutable::parse($value);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function updatedAfter(mixed $updatedAt, ?DateTimeInterface $completedAt): bool
+    {
+        if ($completedAt === null || ! is_string($updatedAt) || $updatedAt === '') {
+            return false;
+        }
+        try {
+            return CarbonImmutable::parse($updatedAt) > CarbonImmutable::instance($completedAt);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }
