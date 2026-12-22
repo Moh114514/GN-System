@@ -537,6 +537,11 @@ final class DatabaseReportOrderReader implements ReportOrderReader
         return $query;
     }
 
+    // Registration-time expressions intentionally use the stored UTC wall clock
+    // (`completed_at AT TIME ZONE 'UTC'`), which is independent of the
+    // PostgreSQL session TimeZone. Do not compare the timestamptz column with
+    // naive strings or cast it with `::time`, because PostgreSQL resolves both
+    // through the session timezone and would drift between UTC and Asia/Shanghai.
     private const REGISTERED_DATE_SQL = "COALESCE(completed_on, occurred_on, (completed_at AT TIME ZONE 'UTC')::date)";
 
     private const REGISTERED_SORT_SQL = "CASE WHEN completion_precision = 'date' THEN (COALESCE(completed_on, occurred_on, (completed_at AT TIME ZONE 'UTC')::date))::timestamp ELSE (completed_at AT TIME ZONE 'UTC') END";
@@ -697,29 +702,34 @@ final class DatabaseReportOrderReader implements ReportOrderReader
     private function applyWallClockDateBounds(Builder $query, ?string $from, ?string $to): void
     {
         if ($from !== null) {
-            $query->where('completed_at', '>=', $from.' 00:00:00');
+            $query->whereRaw("(completed_at AT TIME ZONE 'UTC') >= ?", [$from.' 00:00:00']);
         }
         if ($to !== null) {
-            $query->where('completed_at', '<', $this->nextDayStart($to));
+            $query->whereRaw("(completed_at AT TIME ZONE 'UTC') < ?", [$this->nextDayStart($to)]);
         }
     }
 
     /** @param Builder<Order> $query */
     private function applyTimeFilter(Builder $query, string $column, ?string $timeFrom, ?string $timeTo): void
     {
+        $time = match ($column) {
+            'created_at' => 'created_at::time',
+            'completed_at' => "(completed_at AT TIME ZONE 'UTC')::time",
+            default => throw new \LogicException('Unsupported report time column.'),
+        };
         if ($timeFrom !== null && $timeTo !== null && $timeFrom > $timeTo) {
-            $query->where(function (Builder $time) use ($column, $timeFrom, $timeTo): void {
-                $time->whereRaw($column.'::time >= ?', [$timeFrom])
-                    ->orWhereRaw($column.'::time <= ?', [$timeTo]);
+            $query->where(function (Builder $timeRange) use ($time, $timeFrom, $timeTo): void {
+                $timeRange->whereRaw($time.' >= ?', [$timeFrom])
+                    ->orWhereRaw($time.' <= ?', [$timeTo]);
             });
 
             return;
         }
         if ($timeFrom !== null) {
-            $query->whereRaw($column.'::time >= ?', [$timeFrom]);
+            $query->whereRaw($time.' >= ?', [$timeFrom]);
         }
         if ($timeTo !== null) {
-            $query->whereRaw($column.'::time <= ?', [$timeTo]);
+            $query->whereRaw($time.' <= ?', [$timeTo]);
         }
     }
 
