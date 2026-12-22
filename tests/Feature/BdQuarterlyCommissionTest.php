@@ -17,6 +17,7 @@ use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Settlement\Application\Data\BdCommissionOrderData;
 use App\Modules\Settlement\Application\Services\BdQuarterlyCommissionDocumentGenerator;
 use App\Modules\Settlement\Application\Services\BdQuarterlyCommissionService;
+use App\Modules\Settlement\Infrastructure\Models\BdCommissionAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\BdCommissionRule;
 use App\Modules\Settlement\Infrastructure\Models\BdQuarterlyCommission;
 use App\Modules\Settlement\Presentation\Livewire\BdQuarterlyCommissionCenter;
@@ -24,6 +25,7 @@ use App\Support\Exports\DTO\FinancialDocumentData;
 use App\Support\Exports\FinancialWorkbookTemplate;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
+use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -270,6 +272,203 @@ final class BdQuarterlyCommissionTest extends TestCase
         $q3 = BdQuarterlyCommission::query()->whereDate('quarter_start', '2027-01-01')->firstOrFail();
         $this->assertSame(1000, (int) $q3->total_adjustment_krw);
         $this->assertSame(0, (int) $q2->fresh()->total_adjustment_krw);
+    }
+
+    public function test_order_correction_skips_a_reviewed_next_quarter_and_uses_the_next_open_quarter(): void
+    {
+        $before = $this->order(6101, 10000, '2026-07-15', $this->firstBd->id);
+        $this->reader->orders = [$before];
+        $service = $this->service();
+        $source = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->review((int) $source->id, $this->admin->id, null);
+        $service->confirm((int) $source->id, $this->admin->id, null);
+
+        $reviewed = $service->generate(CarbonImmutable::parse('2026-10-01'), $this->admin->id, null);
+        $service->review((int) $reviewed->id, $this->admin->id, null);
+        $this->assertSame('reviewed', (string) $reviewed->fresh()->status);
+
+        $service->onOrderCorrected(
+            $before,
+            $this->order(6101, 20000, '2026-07-15', $this->firstBd->id),
+            $this->admin->id,
+            null,
+        );
+
+        $reviewed->refresh();
+        $this->assertSame('reviewed', (string) $reviewed->status);
+        $this->assertSame(0, $reviewed->adjustments()->count());
+        $this->assertSame(0, (int) $reviewed->total_adjustment_krw);
+        $this->assertSame(0, (int) $reviewed->total_commission_krw);
+        $this->assertSame(0, $reviewed->adjustments()->where('source_order_id', 6101)->count());
+
+        $next = BdQuarterlyCommission::query()->whereDate('quarter_start', '2027-01-01')->firstOrFail();
+        $this->assertSame('draft', (string) $next->status);
+        $this->assertSame(2, $next->adjustments()->count());
+        $this->assertSame(1000, (int) $next->total_adjustment_krw);
+        $this->assertSame(1000, (int) $next->total_commission_krw);
+    }
+
+    public function test_order_correction_does_not_write_when_the_only_source_quarter_is_reviewed(): void
+    {
+        $before = $this->order(6151, 10000, '2026-07-15', $this->firstBd->id);
+        $this->reader->orders = [$before];
+        $service = $this->service();
+        $source = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->review((int) $source->id, $this->admin->id, null);
+
+        $service->onOrderCorrected(
+            $before,
+            $this->order(6151, 20000, '2026-07-15', $this->firstBd->id),
+            $this->admin->id,
+            null,
+        );
+
+        $source->refresh();
+        $this->assertSame('reviewed', (string) $source->status);
+        $this->assertSame(1, $source->items()->count());
+        $this->assertSame(0, $source->adjustments()->count());
+        $this->assertSame(0, (int) $source->total_adjustment_krw);
+        $this->assertSame(1000, (int) $source->total_commission_krw);
+        $this->assertSame(0, BdCommissionAdjustment::query()->where('source_order_id', 6151)->count());
+        $this->assertSame(0, BdQuarterlyCommission::query()->whereDate('quarter_start', '2026-10-01')->count());
+    }
+
+    public function test_repeated_order_correction_is_rejected_without_reversing_the_original_quarter_twice(): void
+    {
+        $before = $this->order(6201, 10000, '2026-07-15', $this->firstBd->id);
+        $this->reader->orders = [$before];
+        $service = $this->service();
+        $source = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->review((int) $source->id, $this->admin->id, null);
+        $service->confirm((int) $source->id, $this->admin->id, null);
+
+        $service->onOrderCorrected(
+            $before,
+            $this->order(6201, 20000, '2026-07-15', $this->firstBd->id),
+            $this->admin->id,
+            null,
+        );
+        $target = BdQuarterlyCommission::query()->whereDate('quarter_start', '2026-10-01')->firstOrFail();
+        $this->assertSame(2, $target->adjustments()->count());
+        $this->assertSame(1000, (int) $target->total_adjustment_krw);
+        $this->assertSame(1, BdCommissionAdjustment::query()->where('source_order_id', 6201)->where('amount_krw', -1000)->count());
+
+        try {
+            $service->onOrderCorrected(
+                $before,
+                $this->order(6201, 30000, '2026-07-15', $this->firstBd->id),
+                $this->admin->id,
+                null,
+            );
+            $this->fail('A second automatic BD correction for the same order must be rejected.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.order_already_adjusted'), $exception->getMessage());
+        }
+
+        $target->refresh();
+        $this->assertSame(2, $target->adjustments()->count());
+        $this->assertSame(1000, (int) $target->total_adjustment_krw);
+        $this->assertSame(1, BdCommissionAdjustment::query()->where('source_order_id', 6201)->where('amount_krw', -1000)->count());
+        $this->assertSame(2, BdCommissionAdjustment::query()->where('source_order_id', 6201)->count());
+    }
+
+    public function test_order_correction_rejects_an_order_with_an_existing_bd_adjustment(): void
+    {
+        $order = $this->order(6301, 10000, '2026-07-15', $this->firstBd->id);
+        $period = BdQuarterlyCommission::query()->create([
+            'quarter_start' => '2026-10-01',
+            'quarter_end' => '2026-12-31',
+            'status' => 'draft',
+            'currency' => 'KRW',
+        ]);
+        BdCommissionAdjustment::query()->create([
+            'quarterly_commission_id' => $period->id,
+            'bd_user_id' => $this->firstBd->id,
+            'amount_krw' => -100,
+            'currency' => 'KRW',
+            'source' => 'manual',
+            'source_order_id' => $order->orderId,
+            'reason' => '既有调整',
+            'created_by' => $this->admin->id,
+        ]);
+        $service = $this->service();
+
+        try {
+            $service->onOrderCorrected(
+                $order,
+                $this->order(6301, 20000, '2026-07-15', $this->firstBd->id),
+                $this->admin->id,
+                null,
+            );
+            $this->fail('An order that already has a BD adjustment must not be automatically corrected again.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.order_already_adjusted'), $exception->getMessage());
+        }
+
+        $period->refresh();
+        $this->assertSame(1, $period->adjustments()->count());
+        $this->assertSame(0, (int) $period->total_adjustment_krw);
+    }
+
+    public function test_order_correction_rejects_an_order_with_multiple_confirmed_source_quarters(): void
+    {
+        $before = $this->order(6501, 10000, '2026-07-15', $this->firstBd->id);
+        $this->reader->orders = [$before];
+        $service = $this->service();
+        $first = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->review((int) $first->id, $this->admin->id, null);
+        $service->confirm((int) $first->id, $this->admin->id, null);
+
+        $this->reader->orders = [$this->order(6501, 10000, '2026-10-15', $this->firstBd->id)];
+        $second = $service->generate(CarbonImmutable::parse('2026-10-01'), $this->admin->id, null);
+        $service->review((int) $second->id, $this->admin->id, null);
+        $service->confirm((int) $second->id, $this->admin->id, null);
+
+        try {
+            $service->onOrderCorrected(
+                $before,
+                $this->order(6501, 20000, '2026-10-15', $this->firstBd->id),
+                $this->admin->id,
+                null,
+            );
+            $this->fail('An order whose items are confirmed in multiple quarters must not be automatically corrected.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.correction_source_ambiguous'), $exception->getMessage());
+        }
+
+        $this->assertSame(0, BdCommissionAdjustment::query()->where('source_order_id', 6501)->count());
+        $this->assertSame(0, (int) $first->fresh()->total_adjustment_krw);
+        $this->assertSame(0, (int) $second->fresh()->total_adjustment_krw);
+    }
+
+    public function test_manual_adjustment_is_rejected_after_the_quarter_is_reviewed_or_confirmed(): void
+    {
+        $this->reader->orders = [$this->order(6401, 10000, '2026-07-15', $this->firstBd->id)];
+        $service = $this->service();
+        $period = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->addAdjustment((int) $period->id, $this->firstBd->id, -100, '生成态人工调整', $this->admin->id, null);
+        $service->review((int) $period->id, $this->admin->id, null);
+
+        try {
+            $service->addAdjustment((int) $period->id, $this->firstBd->id, -50, '审核后人工调整', $this->admin->id, null);
+            $this->fail('A reviewed BD quarter must not accept a manual adjustment.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.period_locked'), $exception->getMessage());
+        }
+        $period->refresh();
+        $this->assertSame(1, $period->adjustments()->count());
+        $this->assertSame(900, (int) $period->total_commission_krw);
+
+        $service->confirm((int) $period->id, $this->admin->id, null);
+        try {
+            $service->addAdjustment((int) $period->id, $this->firstBd->id, -25, '确认后人工调整', $this->admin->id, null);
+            $this->fail('A confirmed BD quarter must not accept a manual adjustment.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.period_locked'), $exception->getMessage());
+        }
+        $period->refresh();
+        $this->assertSame(1, $period->adjustments()->count());
+        $this->assertSame(900, (int) $period->total_commission_krw);
     }
 
     public function test_bd_quarterly_page_is_available_to_bd_and_admin_with_dashboard_back_link(): void

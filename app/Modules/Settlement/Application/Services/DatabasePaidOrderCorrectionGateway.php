@@ -129,7 +129,7 @@ final readonly class DatabasePaidOrderCorrectionGateway implements PaidOrderCorr
         }
 
         if ($created) {
-            app(ReportDataVersion::class)->bump();
+            ReportDataVersion::bumpAfterCommit();
         }
     }
 

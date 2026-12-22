@@ -96,7 +96,7 @@ final readonly class DatabaseDirectOrderCommissionGateway implements DirectOrder
                     return (int) $commission->id;
                 }, 3);
 
-                app(ReportDataVersion::class)->bump();
+                ReportDataVersion::bumpAfterCommit();
 
                 return $commissionId;
             } catch (QueryException $exception) {
@@ -185,7 +185,7 @@ final readonly class DatabaseDirectOrderCommissionGateway implements DirectOrder
                     return (int) $commission->id;
                 }, 3);
 
-                app(ReportDataVersion::class)->bump();
+                ReportDataVersion::bumpAfterCommit();
 
                 return $commissionId;
             } catch (QueryException $exception) {
@@ -236,7 +236,7 @@ final readonly class DatabaseDirectOrderCommissionGateway implements DirectOrder
         }, 3);
 
         if ($voided > 0) {
-            app(ReportDataVersion::class)->bump();
+            ReportDataVersion::bumpAfterCommit();
         }
     }
 

@@ -39,6 +39,8 @@ return [
             'attribution_missing' => '주문 :order_id 에 불변 BD 업무 귀속 스냅샷이 없어 분기 인센티브를 생성할 수 없습니다.',
             'rule_missing' => ':date 에 적용되는 BD 인센티브 규칙 버전이 없습니다.',
             'date_invalid' => '날짜 형식은 YYYY-MM-DD여야 합니다.',
+            'order_already_adjusted' => '이 주문에는 이미 BD 분기 조정 기록이 있어 자동으로 다시 수정할 수 없습니다. 관련 조정을 먼저 확인하고 수동으로 처리하세요.',
+            'correction_source_ambiguous' => '이 주문이 여러 검토/확정 BD 분기 상세에 동시에 포함되어 상계 원본을 하나로 특정할 수 없습니다. 분기 기록을 먼저 수동으로 확인하세요.',
         ],
         'audit' => ['rule_created' => 'BD 인센티브 규칙 버전 생성', 'generated' => 'BD 분기 인센티브 생성', 'reviewed' => 'BD 분기 인센티브 검토', 'confirmed' => 'BD 분기 인센티브 확정', 'adjusted' => 'BD 분기 인센티브 수동 조정', 'corrected' => 'BD 분기 주문 수정 차액 기록'],
     ],

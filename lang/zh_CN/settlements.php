@@ -39,6 +39,8 @@ return [
             'attribution_missing' => '订单 :order_id 缺少不可变BD业务归属快照，无法安全生成季度提成。',
             'rule_missing' => '日期 :date 没有生效的BD提成规则版本。',
             'date_invalid' => '日期格式必须为 YYYY-MM-DD。',
+            'order_already_adjusted' => '该订单已存在BD季度调整记录，不能再次自动更正；请先核对并人工处理相关调整。',
+            'correction_source_ambiguous' => '该订单同时命中多个已审核或已确认BD季度明细，无法确定唯一冲销来源；请先人工核对季度记录。',
         ],
         'audit' => ['rule_created' => 'BD提成规则版本已创建', 'generated' => 'BD季度提成已生成', 'reviewed' => 'BD季度提成已审核', 'confirmed' => 'BD季度提成已确认', 'adjusted' => 'BD季度提成已人工调整', 'corrected' => '已记录BD季度订单更正差额'],
     ],

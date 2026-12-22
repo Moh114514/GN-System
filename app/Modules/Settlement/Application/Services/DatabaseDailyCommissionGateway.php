@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
 use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Modules\Agent\Application\Contracts\AgentCommissionContextReader;
 use App\Modules\Agent\Application\Data\AgentCommissionContextData;
@@ -30,68 +31,75 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
 
     public function recordForCompletedOrder(CompletedOrderCommissionData $data): int
     {
-        $existingId = OrderCommission::query()->where('order_id', $data->orderId)->value('id');
-        if ($existingId !== null) {
-            return (int) $existingId;
-        }
+        return DB::transaction(function () use ($data): int {
+            // Serialize with settlement generation/refresh and other order writes
+            // for the same agent + consumption month before reading or creating
+            // the commission snapshot. Re-acquiring a key already held by an
+            // outer order transaction is a no-op in PostgreSQL.
+            SettlementPeriodLock::lockScopes(SettlementPeriodLock::scopesForDates($data->agentId, [$data->completedOn]));
+            $existingId = OrderCommission::query()->where('order_id', $data->orderId)->value('id');
+            if ($existingId !== null) {
+                return (int) $existingId;
+            }
 
-        $resolved = $this->resolveRateForOrder($data->agentId, $data->institutionId, $data->completedOn);
-        $context = $resolved['context'];
-        $rateBps = $resolved['rate_bps'];
-        $commissionAmount = BigDecimal::of($data->orderAmountKrw)
-            ->multipliedBy($rateBps)
-            ->dividedBy(10000, 0, RoundingMode::HalfUp)
-            ->toInt();
+            $resolved = $this->resolveRateForOrder($data->agentId, $data->institutionId, $data->completedOn);
+            $context = $resolved['context'];
+            $rateBps = $resolved['rate_bps'];
+            $commissionAmount = BigDecimal::of($data->orderAmountKrw)
+                ->multipliedBy($rateBps)
+                ->dividedBy(10000, 0, RoundingMode::HalfUp)
+                ->toInt();
 
-        $commission = OrderCommission::query()->firstOrCreate(
-            ['order_id' => $data->orderId],
-            [
-                'agent_id' => $data->agentId,
-                'rate_bps' => $rateBps,
-                'amount_krw' => $commissionAmount,
-                'rule_snapshot' => [
-                    'agent' => [
-                        'id' => $context->agentId,
-                        'code' => $context->agentCode,
-                        'name' => $context->agentName,
-                    ],
-                    'policy_system' => [
-                        'id' => $context->policySystemId,
-                        'name' => $context->policySystemName,
-                    ],
-                    'policy_grade' => [
-                        'id' => $context->policyGradeId,
-                        'name' => $context->policyGradeName,
-                        'assignment_id' => $context->assignmentId,
-                        'effective_month' => $context->effectiveMonth->format('Y-m-d'),
-                    ],
-                    'institution_id' => $data->institutionId,
-                    'rule_source' => $resolved['rule_source'],
-                    'rule_id' => $resolved['rule_id'],
-                    'rule_effective_month' => $resolved['effective_month'],
+            $commission = OrderCommission::query()->firstOrCreate(
+                ['order_id' => $data->orderId],
+                [
+                    'agent_id' => $data->agentId,
                     'rate_bps' => $rateBps,
-                    'order_amount_krw' => $data->orderAmountKrw,
-                    'commission_amount_krw' => $commissionAmount,
-                    'calculated_at' => now()->toIso8601String(),
+                    'amount_krw' => $commissionAmount,
+                    'rule_snapshot' => [
+                        'agent' => [
+                            'id' => $context->agentId,
+                            'code' => $context->agentCode,
+                            'name' => $context->agentName,
+                        ],
+                        'policy_system' => [
+                            'id' => $context->policySystemId,
+                            'name' => $context->policySystemName,
+                        ],
+                        'policy_grade' => [
+                            'id' => $context->policyGradeId,
+                            'name' => $context->policyGradeName,
+                            'assignment_id' => $context->assignmentId,
+                            'effective_month' => $context->effectiveMonth->format('Y-m-d'),
+                        ],
+                        'institution_id' => $data->institutionId,
+                        'rule_source' => $resolved['rule_source'],
+                        'rule_id' => $resolved['rule_id'],
+                        'rule_effective_month' => $resolved['effective_month'],
+                        'rate_bps' => $rateBps,
+                        'order_amount_krw' => $data->orderAmountKrw,
+                        'commission_amount_krw' => $commissionAmount,
+                        'calculated_at' => now()->toIso8601String(),
+                    ],
+                    'override_reason' => $resolved['override_reason'],
                 ],
-                'override_reason' => $resolved['override_reason'],
-            ],
-        );
-
-        if ($commission->wasRecentlyCreated) {
-            $this->audit->record(
-                description: '推广费已核算',
-                properties: $commission->rule_snapshot,
-                causerId: $data->actorId,
-                subject: $commission,
-                logName: 'commission',
-                event: 'calculated',
-                ipAddress: $data->ipAddress,
             );
-            app(ReportDataVersion::class)->bump();
-        }
 
-        return (int) $commission->id;
+            if ($commission->wasRecentlyCreated) {
+                $this->audit->record(
+                    description: '推广费已核算',
+                    properties: $commission->rule_snapshot,
+                    causerId: $data->actorId,
+                    subject: $commission,
+                    logName: 'commission',
+                    event: 'calculated',
+                    ipAddress: $data->ipAddress,
+                );
+                ReportDataVersion::bumpAfterCommit();
+            }
+
+            return (int) $commission->id;
+        });
     }
 
     public function previewForOrder(int $agentId, int $institutionId, CarbonImmutable $occurredOn): array
@@ -112,6 +120,10 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
     public function correctForCompletedOrder(CompletedOrderCommissionCorrectionData $data): array
     {
         $result = DB::transaction(function () use ($data): array {
+            // Lock both the old month (read from the order row before the caller
+            // updates occurred_on) and the new month in sorted order before
+            // taking the commission row lock.
+            $this->lockOrderCommissionScope($data->orderId, $data->agentId, [$data->occurredOn]);
             $commission = OrderCommission::query()
                 ->where('order_id', $data->orderId)
                 ->lockForUpdate()
@@ -214,7 +226,7 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
             ];
         }, 3);
 
-        app(ReportDataVersion::class)->bump();
+        ReportDataVersion::bumpAfterCommit();
 
         return $result;
     }
@@ -225,6 +237,11 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
         while (true) {
             try {
                 $commissionId = DB::transaction(function () use ($data): int {
+                    // The restored order row may already carry the new occurred_on;
+                    // the Order-side transaction also holds the previous month's
+                    // key when the date changed. Lock every month we can observe
+                    // before taking the commission row lock.
+                    $this->lockOrderCommissionScope($data->orderId, $data->agentId, [$data->occurredOn]);
                     $existing = OrderCommission::query()
                         ->where('order_id', $data->orderId)
                         ->lockForUpdate()
@@ -282,7 +299,7 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
                     return (int) $commission->id;
                 }, 3);
 
-                app(ReportDataVersion::class)->bump();
+                ReportDataVersion::bumpAfterCommit();
 
                 return $commissionId;
             } catch (QueryException $exception) {
@@ -633,6 +650,10 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
     public function rollbackForOrder(int $orderId): void
     {
         $deleted = DB::transaction(function () use ($orderId): bool {
+            // Discover the agent + consumption month from the order row before
+            // locking the commission row, so a concurrent settlement generation
+            // for that month cannot miss the rollback.
+            $this->lockOrderCommissionScope($orderId, null, []);
             $commission = OrderCommission::query()
                 ->where('order_id', $orderId)
                 ->lockForUpdate()
@@ -648,7 +669,34 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
         }, 3);
 
         if ($deleted) {
-            app(ReportDataVersion::class)->bump();
+            ReportDataVersion::bumpAfterCommit();
         }
+    }
+
+    /**
+     * Acquire the shared agent + consumption-month advisory mutex before any
+     * commission row lock. The non-locking order pre-read only discovers scope
+     * keys (the current occurred_on month plus any explicitly supplied month);
+     * authoritative checks still happen after the row locks.
+     *
+     * @param  list<CarbonImmutable>  $dates
+     * @return list<string> the normalized lock keys acquired
+     */
+    private function lockOrderCommissionScope(int $orderId, ?int $agentId, array $dates): array
+    {
+        $order = DB::table('orders')->where('id', $orderId)->first(['agent_id', 'occurred_on']);
+        $resolvedAgentId = $agentId ?? ($order?->agent_id === null ? null : (int) $order->agent_id);
+        if ($resolvedAgentId === null || $resolvedAgentId < 1) {
+            return [];
+        }
+        $dates = [...$dates];
+        if ($order?->occurred_on !== null && $order->occurred_on !== '') {
+            $dates[] = (string) $order->occurred_on;
+        }
+        if ($dates === []) {
+            return [];
+        }
+
+        return SettlementPeriodLock::lockScopes(SettlementPeriodLock::scopesForDates($resolvedAgentId, $dates));
     }
 }
