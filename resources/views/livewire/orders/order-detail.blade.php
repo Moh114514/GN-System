@@ -110,7 +110,206 @@
             </div>
         @endif
 
-        @if ($needsReason)
+        @if (! $deleted && ($statusPanel['available'] ?? false))
+            <section class="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 dark:border-indigo-900 dark:bg-indigo-950/20" data-test="status-transition-panel">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <h4 class="font-semibold">{{ __('orders.detail.status_panel_title') }}</h4>
+                        <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ __('orders.detail.status_panel_description') }}</p>
+                    </div>
+                    <span class="text-xs text-zinc-500">{{ __('orders.detail.status_current', ['status' => $statusLabels[$status] ?? $status]) }}</span>
+                </div>
+
+                @if (($order['source_type'] ?? null) === 'direct')
+                    <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300" data-test="status-direct-warning">
+                        <p class="font-medium">{{ __('orders.detail.direct_payment_gap_title') }}</p>
+                        <p class="mt-1">{{ __('orders.detail.direct_payment_gap_hint') }}</p>
+                    </div>
+                @endif
+
+                @if (($statusPanel['locked'] ?? false) === true)
+                    <div class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-test="status-transition-locked">
+                        <p class="font-medium">{{ __('orders.detail.status_locked_title') }}</p>
+                        <ul class="mt-1 list-disc space-y-1 pl-5">
+                            @foreach ($statusLockedMessages as $message)
+                                <li>{{ $message }}</li>
+                            @endforeach
+                        </ul>
+                        <p class="mt-2 text-xs">{{ __('orders.detail.status_locked_hint') }}</p>
+                    </div>
+                @else
+                    <div class="mt-4 grid gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
+                        <div>
+                            <flux:select wire:model.live="targetStatus" :label="__('orders.fields.status')" data-test="status-target-select">
+                                <flux:select.option value="">{{ __('orders.detail.status_target_placeholder') }}</flux:select.option>
+                                @foreach ($statusPanel['targets'] as $targetKey => $targetInfo)
+                                    @if (! ($targetInfo['is_current'] ?? false))
+                                        <flux:select.option value="{{ $targetKey }}">{{ $statusLabels[$targetKey] ?? $targetKey }}</flux:select.option>
+                                    @endif
+                                @endforeach
+                            </flux:select>
+                            @error('targetStatus') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div class="text-sm text-zinc-600 dark:text-zinc-300">
+                            @if ($statusTargetSelected)
+                                <p class="font-medium text-zinc-800 dark:text-zinc-100">{{ __('orders.detail.status_selected_target', ['status' => $statusLabels[$statusTarget['status']] ?? $statusTarget['status']]) }}</p>
+                                @if (($statusTarget['action'] ?? null) !== null)
+                                    <p class="mt-1 text-xs text-zinc-500">{{ __('orders.detail.status_action_hint', ['action' => __('orders.actions.'.($statusTarget['action'] === 'complete_existing' && $snapshotAvailable ? 'reconfirm' : $statusTarget['action'])), 'status' => $statusLabels[$statusTarget['status']] ?? $statusTarget['status']]) }}</p>
+                                @endif
+                            @else
+                                <p class="text-zinc-500">{{ __('orders.detail.status_target_hint') }}</p>
+                            @endif
+                        </div>
+                    </div>
+                @endif
+
+                @if ($statusTargetSelected && ! ($statusPanel['locked'] ?? false))
+                    <div class="mt-4 space-y-4 border-t border-indigo-100 pt-4 dark:border-indigo-900/60" data-test="status-transition-form">
+                        @if ($statusBlockerMessages !== [])
+                            <div class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-test="status-transition-blockers">
+                                <p class="font-medium">{{ __('orders.detail.blocked_reasons') }}</p>
+                                <ul class="mt-1 list-disc space-y-1 pl-5">
+                                    @foreach ($statusBlockerMessages as $message)
+                                        <li>{{ $message }}</li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endif
+
+                        @if (is_array($statusTarget['legacy_inspector'] ?? null))
+                            <div class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-test="status-legacy-inspector">
+                                <p class="font-medium">{{ __('orders.detail.status_legacy_inspector_title') }}</p>
+                                <p class="mt-1 text-xs">{{ __('orders.detail.status_legacy_inspector_hint') }}</p>
+                                <dl class="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                                    <div><dt class="text-amber-700/80">{{ __('orders.detail.status_legacy_classification') }}</dt><dd class="font-medium">{{ $statusTarget['legacy_inspector']['classification'] ?? __('orders.values.empty') }}</dd></div>
+                                    <div><dt class="text-amber-700/80">{{ __('orders.detail.status_legacy_occurred_on') }}</dt><dd class="font-medium">{{ $statusTarget['legacy_inspector']['candidate']['occurred_on'] ?? __('orders.values.empty') }}</dd></div>
+                                    <div><dt class="text-amber-700/80">{{ __('orders.detail.status_legacy_completed_at') }}</dt><dd class="font-medium">{{ $statusTarget['legacy_inspector']['candidate']['completed_at'] ?? __('orders.values.empty') }}</dd></div>
+                                    <div><dt class="text-amber-700/80">{{ __('orders.detail.status_legacy_missing') }}</dt><dd class="font-medium">{{ implode('、', $statusTarget['legacy_inspector']['missing'] ?? []) ?: __('orders.values.empty') }}</dd></div>
+                                </dl>
+                                <p class="mt-2 text-xs">{{ __('orders.detail.status_legacy_command_hint', ['id' => $order['id']]) }}</p>
+                            </div>
+                        @endif
+
+                        @if (($statusTarget['allowed'] ?? false) === true)
+                            <div class="grid gap-4 md:grid-cols-[14rem_minmax(0,1fr)]" data-test="status-transition-reason">
+                                <div>
+                                    <flux:select wire:model="reasonCode" :label="__('orders.fields.reason_code')" required>
+                                        @foreach ($reasonCodes as $code)
+                                            <flux:select.option value="{{ $code }}">{{ __('orders.reasons.'.$code) }}</flux:select.option>
+                                        @endforeach
+                                    </flux:select>
+                                    @error('reasonCode') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                </div>
+                                <div>
+                                    <flux:textarea wire:model="reason" :label="__('orders.fields.reason')" rows="2" :placeholder="__('orders.detail.reason_placeholder')" required />
+                                    @error('reason') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                    <p class="mt-1 text-xs text-zinc-500">{{ __('orders.detail.reason_hint') }}</p>
+                                </div>
+                            </div>
+
+                            @if ($targetStatus === 'completed')
+                                <div class="grid gap-4 md:grid-cols-2" data-test="status-transition-completion">
+                                    <div>
+                                        <flux:input wire:model.live="occurredOn" type="date" :label="__('orders.fields.occurred_on')" />
+                                        <p class="mt-1 text-xs text-zinc-500">{{ __('orders.detail.occurred_on_hint') }}</p>
+                                        @error('occurredOn') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                        <p class="mt-3 text-xs {{ $evidenceCount > 0 ? 'text-teal-700 dark:text-teal-300' : 'text-amber-700 dark:text-amber-300' }}">
+                                            {{ $evidenceCount > 0 ? __('orders.detail.evidence_existing', ['count' => $evidenceCount]) : __('orders.detail.evidence_none') }}
+                                        </p>
+                                    </div>
+                                    <div class="space-y-3">
+                                        <div>
+                                            <flux:input type="file" wire:model="communicationScreenshots" accept=".jpg,.jpeg,.png,.webp,.pdf" multiple :label="__('orders.registration.communication_screenshot')" />
+                                            @error('communicationScreenshots') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                            @error('communicationScreenshots.*') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                        </div>
+                                        <div>
+                                            <flux:input type="file" wire:model="settlementReceipts" accept=".jpg,.jpeg,.png,.webp,.pdf" multiple :label="__('orders.registration.settlement_receipt')" />
+                                            @error('settlementReceipts') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                            @error('settlementReceipts.*') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                        </div>
+                                        <p class="text-xs text-zinc-500">{{ __('orders.detail.evidence_upload_description') }}</p>
+                                        @error('evidence') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                    </div>
+                                </div>
+                            @endif
+
+                            @if (($statusTarget['requires_appointment'] ?? false) === true)
+                                <div class="rounded-lg border border-teal-200 bg-teal-50/50 p-3 dark:border-teal-900 dark:bg-teal-950/20" data-test="status-appointment">
+                                    <p class="text-sm font-medium">{{ __('orders.detail.appointment_association_title') }}</p>
+                                    <p class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">{{ __('orders.detail.appointment_association_hint') }}</p>
+                                    @if (($statusPanel['current_appointment'] ?? null) !== null)
+                                        <p class="mt-2 text-xs text-zinc-600 dark:text-zinc-300">{{ __('orders.detail.current_appointment', ['id' => $statusPanel['current_appointment']['id'], 'arrived_at' => $statusPanel['current_appointment']['arrived_at'] ?? __('orders.values.empty')]) }}</p>
+                                    @endif
+                                    @if (($statusPanel['appointment_candidates'] ?? []) !== [])
+                                        <p class="mt-3 text-xs font-medium {{ count($statusPanel['appointment_candidates']) === 1 ? 'text-teal-700 dark:text-teal-300' : 'text-amber-700 dark:text-amber-300' }}">
+                                            {{ count($statusPanel['appointment_candidates']) === 1 ? __('orders.detail.appointment_unique_match') : __('orders.detail.appointment_multiple_matches') }}
+                                        </p>
+                                        <div class="mt-2 space-y-2">
+                                            @foreach ($statusPanel['appointment_candidates'] as $candidate)
+                                                <label class="flex cursor-pointer items-start gap-2 rounded-md border border-zinc-200 bg-white/70 p-2 text-sm dark:border-zinc-700 dark:bg-zinc-900/40">
+                                                    <input type="radio" wire:model.live="selectedAppointmentId" value="{{ $candidate['id'] }}" class="mt-0.5 rounded-full border-zinc-300 text-teal-600 focus:ring-teal-500">
+                                                    <span>
+                                                        <span class="font-medium">#{{ $candidate['id'] }}</span>
+                                                        · {{ $candidate['arrived_at_display'] ?? ($candidate['arrived_at'] ?? '-') }}
+                                                        · {{ __('orders.detail.appointment_status_'.($candidate['status'] ?? 'arrived')) }}
+                                                        @if (($candidate['is_current'] ?? false) === true)
+                                                            <span class="ml-1 text-xs text-teal-700">{{ __('orders.detail.current_appointment_badge') }}</span>
+                                                        @endif
+                                                    </span>
+                                                </label>
+                                            @endforeach
+                                        </div>
+                                        @if (count($statusPanel['appointment_candidates']) === 1)
+                                            <p class="mt-2 text-xs text-zinc-500">{{ __('orders.detail.appointment_unique_confirm_hint') }}</p>
+                                        @endif
+                                    @else
+                                        <p class="mt-3 text-xs text-amber-800 dark:text-amber-200">{{ __('orders.detail.appointment_no_match') }}</p>
+                                        <div class="mt-2 max-w-sm">
+                                            <flux:input wire:model="appointmentArrivedAt" type="datetime-local" :label="__('orders.detail.appointment_arrived_at')" />
+                                        </div>
+                                        <p class="mt-1 text-xs text-zinc-500">{{ __('orders.detail.appointment_backfill_hint') }}</p>
+                                    @endif
+                                    @error('appointment') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                    @error('appointmentArrivedAt') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                    @error('selectedAppointmentId') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                                </div>
+                            @endif
+
+                            @if ($statusImpactRows !== [])
+                                <div class="rounded-lg border border-zinc-200 bg-white/60 p-3 dark:border-zinc-700 dark:bg-zinc-900/40" data-test="status-transition-impact">
+                                    <p class="text-sm font-medium">{{ __('orders.detail.status_impact_title') }}</p>
+                                    <dl class="mt-2 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
+                                        @foreach ($statusImpactRows as $row)
+                                            <div>
+                                                <dt class="text-xs text-zinc-500">{{ $row['label'] }}</dt>
+                                                <dd class="mt-0.5 font-medium tabular-nums">{{ $row['value'] }}</dd>
+                                            </div>
+                                        @endforeach
+                                    </dl>
+                                </div>
+                            @endif
+
+                            @if ($statusTransitionError !== '')
+                                <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300" data-test="status-transition-error">{{ $statusTransitionError }}</div>
+                            @endif
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <flux:button type="button" wire:click="changeOrderStatus" wire:loading.attr="disabled" wire:target="changeOrderStatus" variant="primary" wire:confirm="{{ __('orders.detail.status_change_confirm') }}" data-test="status-change-submit">{{ __('orders.detail.apply_status_change') }}</flux:button>
+                                <span class="text-xs text-zinc-500">{{ __('orders.detail.status_change_hint') }}</span>
+                            </div>
+                        @else
+                            @if ($statusTransitionError !== '')
+                                <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300" data-test="status-transition-error">{{ $statusTransitionError }}</div>
+                            @endif
+                            <p class="text-sm text-amber-800 dark:text-amber-200" data-test="status-target-blocked">{{ __('orders.detail.status_target_blocked') }}</p>
+                        @endif
+                    </div>
+                @endif
+            </section>
+        @endif
+
+        @if ($needsReason && ! $statusTargetSelected)
             <div class="mt-5 grid gap-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 md:grid-cols-[14rem_minmax(0,1fr)] dark:border-zinc-700 dark:bg-zinc-800/40" data-test="action-reason">
                 <div>
                     <flux:select wire:model="reasonCode" :label="__('orders.fields.reason_code')" required>
@@ -128,7 +327,7 @@
             </div>
         @endif
 
-        @if ($hasActionButton)
+        @if ($hasActionButton && ! $statusTargetSelected)
             <div class="mt-5 flex flex-wrap items-center gap-2" data-test="action-buttons">
                 @if (! $deleted)
                     @if ($status === 'pending')
@@ -174,7 +373,7 @@
             <p class="mt-4 text-sm text-zinc-500" data-test="no-actions">{{ __('orders.detail.no_actions_hint') }}</p>
         @endif
 
-        @if ($showCompletePanel)
+        @if ($showCompletePanel && ! $statusTargetSelected)
             <div class="mt-5 rounded-xl border border-teal-200 bg-teal-50/60 p-4 dark:border-teal-900 dark:bg-teal-950/30" data-test="complete-panel">
                 <h4 class="font-semibold">{{ $snapshotAvailable ? __('orders.detail.reconfirm_panel_title') : __('orders.detail.complete_panel_title') }}</h4>
                 <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ $snapshotAvailable ? __('orders.detail.reconfirm_panel_description') : __('orders.detail.complete_panel_description') }}</p>
@@ -224,7 +423,7 @@
             </div>
         @endif
 
-        @if ($preview !== [])
+        @if ($preview !== [] && ! $statusTargetSelected)
             <section class="mt-5 rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-900 dark:bg-blue-950/30" data-test="action-preview">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>

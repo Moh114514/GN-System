@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Infrastructure\Models\OrderItem;
 use App\Modules\Order\Infrastructure\Models\OrderLifecycleSnapshot;
@@ -213,6 +214,14 @@ final class OrderLifecycleSnapshotter
                 $expected = $this->comparable($field, $expected);
                 $actual = $this->comparable($field, $actual);
             }
+            if ($field === 'appointment_id'
+                && $expected !== $actual
+                && ! $this->appointmentChangeIsMaterial($order, $expected, $actual)) {
+                // Historical visit repair: a missing/invalid snapshot visit or
+                // a missing/invalid current link is relinked to a valid arrived
+                // record without treating the link repair as a business edit.
+                continue;
+            }
             if ($expected !== $actual) {
                 $changed[$field] = ['snapshot' => $expected, 'current' => $actual];
             }
@@ -262,5 +271,31 @@ final class OrderLifecycleSnapshotter
         }
 
         return $value;
+    }
+
+    /**
+     * Only a move between two valid arrived records is a business change; a
+     * repair from empty/invalid to valid (historical link completion) is not.
+     */
+    private function appointmentChangeIsMaterial(Order $order, mixed $expected, mixed $actual): bool
+    {
+        return $this->isValidAppointmentId($order, $expected)
+            && $this->isValidAppointmentId($order, $actual);
+    }
+
+    private function isValidAppointmentId(Order $order, mixed $appointmentId): bool
+    {
+        if ($appointmentId === null || $appointmentId === '' || ! is_numeric($appointmentId)) {
+            return false;
+        }
+        $appointment = Appointment::query()->find((int) $appointmentId);
+        if ($appointment === null) {
+            return false;
+        }
+
+        return (int) $appointment->customer_id === (int) $order->customer_id
+            && (int) $appointment->institution_id === (int) $order->institution_id
+            && in_array((string) $appointment->status, ['arrived', 'completed'], true)
+            && $appointment->arrived_at !== null;
     }
 }

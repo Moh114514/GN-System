@@ -328,7 +328,8 @@ final class OrderRecoveryTest extends TestCase
         ]);
         $gateway = app(OrderLifecycleGateway::class);
 
-        // 1) Missing occurred_on: rejected, nothing written.
+        // 1) Missing occurred_on is derived from the linked arrival date; the
+        //    missing evidence still rejects the request without partial writes.
         try {
             $gateway->completeExisting(new OrderActionData(
                 orderId: (int) $order->id,
@@ -339,9 +340,9 @@ final class OrderRecoveryTest extends TestCase
                 actorId: $this->admin->id,
                 ipAddress: null,
             ));
-            $this->fail('First completion requires occurred_on.');
+            $this->fail('First completion still requires evidence after deriving occurred_on from the arrival date.');
         } catch (DomainException $exception) {
-            $this->assertSame(__('orders.errors.occurred_on_required'), $exception->getMessage());
+            $this->assertSame(__('orders.errors.order_evidence_required'), $exception->getMessage());
         }
         $this->assertSame('pending', Order::query()->findOrFail($order->id)->status);
         $this->assertSame(0, DB::table('direct_order_commissions')->where('order_id', $order->id)->count());
@@ -386,7 +387,8 @@ final class OrderRecoveryTest extends TestCase
         }
         $this->assertSame(0, DB::table('order_evidence_files')->where('order_id', $order->id)->count());
 
-        // 4) Valid first completion.
+        // 4) Valid first completion without an explicit occurred_on: the
+        //    consumption date is derived from the linked arrival date.
         $gateway->completeExisting(new OrderActionData(
             orderId: (int) $order->id,
             expectedVersion: $this->version((int) $order->id),
@@ -395,7 +397,6 @@ final class OrderRecoveryTest extends TestCase
             reason: '补录到院后确认完成',
             actorId: $this->admin->id,
             ipAddress: null,
-            occurredOn: '2026-12-05',
             evidence: [new OrderEvidenceUploadData('communication_screenshot', '凭证.png', 'image/png', 'evidence-bytes')],
         ));
         $completed = Order::query()->findOrFail($order->id);

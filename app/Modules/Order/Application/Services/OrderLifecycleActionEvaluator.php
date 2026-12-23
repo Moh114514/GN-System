@@ -63,6 +63,7 @@ final readonly class OrderLifecycleActionEvaluator
         'direct_customer_owner_required' => 'orders.errors.direct_customer_owner_required',
         'agent_required' => 'orders.errors.agent_required',
         'agent_ineligible' => 'agents.validation.ineligible_for_order_month',
+        'legacy_completion_manual_review' => 'order_lifecycle.errors.legacy_completion_manual_review',
     ];
 
     public function __construct(
@@ -76,6 +77,7 @@ final readonly class OrderLifecycleActionEvaluator
         private DailyCommissionGateway $commissions,
         private BusinessClock $clock,
         private OrderLifecycleSnapshotter $snapshots,
+        private OrderCompletionHistoryClassifier $history,
     ) {}
 
     /**
@@ -132,15 +134,16 @@ final readonly class OrderLifecycleActionEvaluator
         $appointmentModel = $order->appointment_id === null
             ? null
             : Appointment::query()->find((int) $order->appointment_id);
-        $appointment = $appointmentModel === null ? null : [
-            'id' => (int) $appointmentModel->id,
-            'status' => (string) $appointmentModel->status,
-            'arrived_at' => $appointmentModel->arrived_at?->toIso8601String(),
-            'scheduled_at' => $appointmentModel->scheduled_at?->toIso8601String(),
-            'customer_id' => (int) $appointmentModel->customer_id,
-            'institution_id' => (int) $appointmentModel->institution_id,
-            'exists' => true,
-        ];
+        $appointment = $this->appointmentFacts($appointmentModel);
+        $snapshotOrder = $snapshot === null
+            ? []
+            : (is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : []);
+        $snapshotAppointmentId = $snapshotOrder['appointment_id'] ?? ($snapshot?->snapshot['appointment']['id'] ?? null);
+        $snapshotAppointmentModel = $snapshotAppointmentId === null
+            || ($appointmentModel !== null && (int) $appointmentModel->id === (int) $snapshotAppointmentId)
+            ? null
+            : Appointment::query()->find((int) $snapshotAppointmentId);
+        $snapshotAppointment = $this->appointmentFacts($snapshotAppointmentModel);
         $others = $appointmentModel === null
             ? []
             : $this->appointments->validCompletedOrdersForAppointment((int) $appointmentModel->id, (int) $order->id);
@@ -159,6 +162,7 @@ final readonly class OrderLifecycleActionEvaluator
             'snapshot' => $snapshot,
             'reminders' => $reminders,
             'appointment' => $appointment,
+            'snapshot_appointment' => $snapshotAppointment,
             'others' => $others,
             'diff' => $diff,
         ];
@@ -241,8 +245,8 @@ final readonly class OrderLifecycleActionEvaluator
         $invalidState = match ($action) {
             'rollback_completed', 'void_completed' => ! $active || $trashed || $status !== 'completed',
             'delete_with_effects' => ! $active || $trashed,
-            'complete_existing' => ! $active || $trashed || $status !== 'pending',
-            'restore_completion' => ! $active || $trashed || $status !== 'pending',
+            'complete_existing' => ! $active || $trashed || ! in_array($status, ['pending', 'cancelled'], true),
+            'restore_completion' => ! $active || $trashed || ! in_array($status, ['pending', 'cancelled'], true),
             'restore_original' => ! $active || ! $trashed || $status !== 'cancelled',
             'cancel' => ! $active || $trashed || $status !== 'pending',
             'reopen' => ! $active || $trashed || $status !== 'cancelled',
@@ -292,14 +296,19 @@ final readonly class OrderLifecycleActionEvaluator
             'complete_existing' => $isReconfirm
                 ? array_values(array_filter([
                     'restore_completion',
+                    $status === 'cancelled' ? 'reopen' : null,
                     $financialDiff ? 'correct' : null,
                     $state['evidence_count'] === 0 ? 'order_evidence' : null,
                 ]))
-                : array_filter([
+                : array_values(array_filter([
                     'complete',
+                    $status === 'cancelled' ? 'reopen' : null,
                     $state['evidence_count'] === 0 ? 'order_evidence' : null,
-                ]),
-            'restore_completion' => ['restore_completion'],
+                ])),
+            'restore_completion' => array_filter([
+                'restore_completion',
+                $status === 'cancelled' ? 'reopen' : null,
+            ]),
             'restore_original' => ['restore', 'reopen', 'restore_completion'],
             'cancel' => ['cancel'],
             'reopen' => ['reopen'],
@@ -318,16 +327,12 @@ final readonly class OrderLifecycleActionEvaluator
         }
 
         $facts = $state['facts'];
-        $addFinancialBlockers = function () use (&$add, $facts): void {
-            $refs = is_array($facts['settlement_refs'] ?? null) ? $facts['settlement_refs'] : [];
-            $adjustments = is_array($facts['settlement_adjustments'] ?? null) ? $facts['settlement_adjustments'] : [];
-            if ($refs !== [] || $adjustments !== []) {
-                $add('order_in_settlement');
-            }
-            if (($facts['bd_locked'] ?? false) === true) {
-                $add('bd_locked');
-            }
-        };
+        // Strict unsettled guard: every status transition is blocked while the
+        // order is referenced by settlement items/adjustments or a locked BD
+        // quarter (including legacy single-step actions).
+        foreach (OrderStatusGuard::blockersForFacts($facts) as $financialBlocker) {
+            $add($financialBlocker['code'], $financialBlocker['message_key'], $financialBlocker['parameters']);
+        }
 
         $directActive = is_array($facts['direct_commission']['active'] ?? null) ? $facts['direct_commission']['active'] : [];
         $orderCommission = is_array($facts['order_commission'] ?? null) ? $facts['order_commission'] : null;
@@ -336,20 +341,20 @@ final readonly class OrderLifecycleActionEvaluator
 
         switch ($action) {
             case 'rollback_completed':
-                $addFinancialBlockers();
                 if ($sourceType === 'direct' && count($directActive) > 1) {
                     $add('duplicate_active_commission');
                 }
+                $this->addRollbackRecoverabilityBlockers($order, $state, $add);
                 $summary['snapshot_will_be_created'] = true;
                 $summary['will_rollback'] = true;
                 $summary = $this->applyRemoveCommissionSummary($summary, $currentCommission);
                 break;
 
             case 'void_completed':
-                $addFinancialBlockers();
                 if ($sourceType === 'direct' && count($directActive) > 1) {
                     $add('duplicate_active_commission');
                 }
+                $this->addRollbackRecoverabilityBlockers($order, $state, $add);
                 $summary['snapshot_will_be_created'] = true;
                 $summary['will_rollback'] = true;
                 $summary['will_cancel'] = true;
@@ -357,7 +362,6 @@ final readonly class OrderLifecycleActionEvaluator
                 break;
 
             case 'delete_with_effects':
-                $addFinancialBlockers();
                 if ($status === 'completed') {
                     if ($sourceType === 'direct' && count($directActive) > 1) {
                         $add('duplicate_active_commission');
@@ -380,16 +384,23 @@ final readonly class OrderLifecycleActionEvaluator
             case 'complete_existing':
                 $summary['requires_correct'] = $financialDiff;
                 if ($isReconfirm) {
-                    $addFinancialBlockers();
+                    $summary['completion_kind'] = 'snapshot';
                     $summary = $this->evaluateReconfirm($order, $state, $add, $summary);
                 } else {
-                    $summary = $this->evaluateFirstCompletion($order, $state, $add, $summary);
+                    $classification = $this->history->classify((int) $order->id);
+                    $summary['completion_kind'] = $classification['kind'];
+                    if ($classification['kind'] === 'legacy_audit_no_snapshot') {
+                        // A historical completion without a snapshot must never
+                        // be treated as an ordinary first completion.
+                        $add('legacy_completion_manual_review');
+                    } else {
+                        $summary = $this->evaluateFirstCompletion($order, $state, $add, $summary);
+                    }
                 }
                 break;
 
             case 'restore_completion':
             case 'restore_original':
-                $addFinancialBlockers();
                 if ($sourceType === 'direct' && count($directActive) > 0) {
                     $add('commission_snapshot_invalid');
                 }
@@ -436,22 +447,31 @@ final readonly class OrderLifecycleActionEvaluator
      */
     private function evaluateFirstCompletion(Order $order, array $state, callable $add, array $summary): array
     {
-        $appointment = $state['appointment'];
-        $appointmentValid = $appointment !== null
-            && (int) $appointment['customer_id'] === (int) $order->customer_id
-            && (int) $appointment['institution_id'] === (int) $order->institution_id
-            && in_array((string) $appointment['status'], ['arrived', 'completed'], true)
-            && $appointment['arrived_at'] !== null;
+        $appointment = $this->validAppointment($order, $state);
+        $appointmentValid = $appointment !== null;
         if (! $appointmentValid) {
             $add('appointment_missing');
+        } else {
+            $summary['appointment'] = $appointment;
         }
-        $arrivedOn = $appointmentValid ? CarbonImmutable::parse((string) $appointment['arrived_at'])->startOfDay() : null;
+        $arrivedOn = $appointmentValid ? $this->appointmentArrivedDate($appointment) : null;
 
         if (! in_array($state['customer_status_key'], ['arrived', 'treatment_completed'], true)) {
             $add('customer_not_arrived');
         }
 
         $sourceType = (string) $order->source_type;
+        $facts = $state['facts'];
+        $directActive = is_array($facts['direct_commission']['active'] ?? null) ? $facts['direct_commission']['active'] : [];
+        $orderCommission = is_array($facts['order_commission'] ?? null) ? $facts['order_commission'] : null;
+        if ($sourceType === 'direct' && $directActive !== []) {
+            // A never-completed order must not already carry an active direct
+            // commission row; that state needs manual review, not first completion.
+            $add('commission_snapshot_invalid');
+        }
+        if ($sourceType !== 'direct' && $orderCommission !== null) {
+            $add('commission_snapshot_invalid');
+        }
         if ($sourceType === 'direct') {
             if ($state['owner_id'] === null) {
                 $add('direct_customer_owner_required');
@@ -542,7 +562,7 @@ final readonly class OrderLifecycleActionEvaluator
             return $summary;
         }
 
-        $summary = $this->inspectSnapshot($order, $state, $snapshot, $add, $summary);
+        $summary = $this->inspectSnapshot($order, $state, $snapshot, $add, $summary, 'reconfirm');
         if ($state['evidence_count'] === 0) {
             $add('evidence_required');
             $summary['evidence_required'] = true;
@@ -564,7 +584,7 @@ final readonly class OrderLifecycleActionEvaluator
             $summary['evidence_required'] = true;
         }
 
-        return $this->inspectSnapshot($order, $state, $snapshot, $add, $summary);
+        return $this->inspectSnapshot($order, $state, $snapshot, $add, $summary, 'restore');
     }
 
     /**
@@ -577,7 +597,7 @@ final readonly class OrderLifecycleActionEvaluator
      * @param  array<string, mixed>  $summary
      * @return array<string, mixed>
      */
-    private function inspectSnapshot(Order $order, array $state, OrderLifecycleSnapshot $snapshot, callable $add, array $summary): array
+    private function inspectSnapshot(Order $order, array $state, OrderLifecycleSnapshot $snapshot, callable $add, array $summary, string $mode): array
     {
         $payload = is_array($snapshot->snapshot) ? $snapshot->snapshot : [];
         /** @var array<string, mixed> $snapOrder */
@@ -590,9 +610,32 @@ final readonly class OrderLifecycleActionEvaluator
             $add('first_registration_time_missing');
         }
 
+        $appointment = $this->validAppointment($order, $state);
+        $appointmentValid = $appointment !== null;
+        if (! $appointmentValid) {
+            $add('appointment_missing');
+        } else {
+            $summary['appointment'] = $appointment;
+        }
+        $arrivedOn = $appointmentValid ? $this->appointmentArrivedDate($appointment) : null;
+
         $currentOccurredOn = $order->occurred_on?->format('Y-m-d');
-        $originalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) ? $snapOrder['occurred_on'] : null;
-        $resolvedOccurredOn = $currentOccurredOn ?? $originalOccurredOn;
+        $originalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) && $snapOrder['occurred_on'] !== ''
+            ? $snapOrder['occurred_on']
+            : null;
+        if ($mode === 'reconfirm') {
+            $resolvedOccurredOn = $currentOccurredOn ?? $originalOccurredOn;
+            if ($resolvedOccurredOn === null && $arrivedOn !== null) {
+                // Historical completion without a business date: the arrival
+                // date (Asia/Shanghai) is the only allowed derivation.
+                $resolvedOccurredOn = $arrivedOn->format('Y-m-d');
+                $summary['occurred_on_derived_from_arrival'] = true;
+            }
+        } else {
+            // Restoring the original completion restores the snapshot's
+            // business date; a missing original date requires manual review.
+            $resolvedOccurredOn = $originalOccurredOn;
+        }
         $summary['occurred_on_expected'] = $resolvedOccurredOn;
         if ($resolvedOccurredOn === null) {
             $add('occurred_on_required');
@@ -601,20 +644,10 @@ final readonly class OrderLifecycleActionEvaluator
             $add('occurred_on_in_future');
         }
 
-        $appointmentId = $snapOrder['appointment_id'] ?? null;
-        $appointment = $state['appointment'];
-        $appointmentValid = $appointmentId !== null
-            && $appointment !== null
-            && (int) $appointment['id'] === (int) $appointmentId
-            && (int) $appointment['customer_id'] === (int) $order->customer_id
-            && (int) $appointment['institution_id'] === (int) $order->institution_id
-            && in_array((string) $appointment['status'], ['arrived', 'completed'], true)
-            && $appointment['arrived_at'] !== null;
-        if (! $appointmentValid) {
-            $add('appointment_missing');
-        }
-
-        if ($state['others'] === [] && ! in_array($state['customer_status_key'], [null, 'booked', 'arrived', 'treatment_completed'], true)) {
+        $others = $appointmentValid
+            ? $this->appointments->validCompletedOrdersForAppointment((int) $appointment['id'], (int) $order->id)
+            : $state['others'];
+        if ($others === [] && ! in_array($state['customer_status_key'], [null, 'booked', 'arrived', 'treatment_completed'], true)) {
             $add('customer_status_review_required');
         }
 
@@ -640,10 +673,19 @@ final readonly class OrderLifecycleActionEvaluator
                 $rowOwner = $row['owner_id'] ?? null;
                 $consistent = $rate >= 0 && $rate <= 10000
                     && $orderAmount > 0
-                    && $commission === $this->commissionAmount($orderAmount, $rate)
+                    && $this->directAmountMatches($orderAmount, $rate, $commission)
                     && $originalOwner !== null
                     && $rowOwner !== null
                     && (int) $rowOwner === (int) $originalOwner;
+                if ($consistent) {
+                    $consistent = $this->directRuleSnapshotConsistent(
+                        is_array($row['rule_snapshot'] ?? null) ? $row['rule_snapshot'] : [],
+                        $orderAmount,
+                        $commission,
+                        $rate,
+                        (int) $rowOwner,
+                    );
+                }
                 if (! $consistent) {
                     $add('commission_snapshot_invalid');
                 } else {
@@ -679,7 +721,8 @@ final readonly class OrderLifecycleActionEvaluator
                     && $orderAmount > 0
                     && $order->agent_id !== null
                     && (int) ($row['agent_id'] ?? 0) === (int) $order->agent_id
-                    && $commission === $this->commissionAmount($orderAmount, $rate);
+                    && $commission === $this->commissionAmount($orderAmount, $rate)
+                    && $this->agentRuleSnapshotConsistent($order, $snapshotRule, $orderAmount, $commission, $rate);
                 if (! $consistent) {
                     $add('commission_snapshot_invalid');
                 } else {
@@ -692,7 +735,7 @@ final readonly class OrderLifecycleActionEvaluator
                         'owner_id' => $order->owner_id === null ? null : (int) $order->owner_id,
                         'agent_id' => (int) $order->agent_id,
                     ];
-                    $occurredOnChanged = $resolvedOccurredOn !== null && $originalOccurredOn !== null && $resolvedOccurredOn !== $originalOccurredOn;
+                    $occurredOnChanged = $resolvedOccurredOn !== null && $resolvedOccurredOn !== $originalOccurredOn;
                     if ($occurredOnChanged) {
                         try {
                             $preview = $this->commissions->previewForOrder((int) $order->agent_id, (int) $order->institution_id, CarbonImmutable::parse($resolvedOccurredOn));
@@ -723,6 +766,249 @@ final readonly class OrderLifecycleActionEvaluator
         }
 
         return $summary;
+    }
+
+    /**
+     * Pre-rollback restorability checks shared by rollback_completed and
+     * void_completed: the action may only create a restorable snapshot when a
+     * valid arrived visit, the first registration time, consistent items and a
+     * consistent commission snapshot are all present. A legacy order without
+     * an appointment or without a commission snapshot must not be rolled back.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    private function addRollbackRecoverabilityBlockers(Order $order, array $state, callable $add): void
+    {
+        if ($this->validAppointment($order, $state) === null) {
+            $add('appointment_missing');
+        }
+        if ($order->completed_at === null) {
+            $add('first_registration_time_missing');
+        }
+        $amount = (int) $order->amount_krw;
+        $items = $state['items'];
+        if ($amount < 1 || ($items !== [] && $this->snapshots->itemsAmount($items) !== $amount)) {
+            $add('order_items_amount_mismatch');
+        }
+        $facts = $state['facts'];
+        if ((string) $order->source_type === 'direct') {
+            $active = is_array($facts['direct_commission']['active'] ?? null) ? $facts['direct_commission']['active'] : [];
+            if (count($active) !== 1 || ! $this->directSnapshotConsistent($order, is_array($active[0] ?? null) ? $active[0] : null, $amount)) {
+                $add('commission_snapshot_invalid');
+            }
+        } else {
+            $row = is_array($facts['order_commission'] ?? null) ? $facts['order_commission'] : null;
+            if (! $this->agentSnapshotConsistent($order, $row, $amount)) {
+                $add('commission_snapshot_invalid');
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $row
+     */
+    private function directSnapshotConsistent(Order $order, ?array $row, int $amount): bool
+    {
+        if ($row === null) {
+            return false;
+        }
+        $ownerId = $order->owner_id === null ? null : (int) $order->owner_id;
+        $rowOwner = $row['owner_id'] ?? null;
+        $rate = $row['rate_bps'] ?? null;
+        $rowAmount = $row['order_amount_krw'] ?? null;
+        $commission = $row['commission_amount_krw'] ?? null;
+        if ($ownerId === null
+            || ! is_numeric($rowOwner) || (int) $rowOwner !== $ownerId
+            || ! is_numeric($rate) || (int) $rate < 0 || (int) $rate > 10000
+            || ! is_numeric($rowAmount) || (int) $rowAmount !== $amount || $amount < 1
+            || ! is_numeric($commission)) {
+            return false;
+        }
+        $rateBps = (int) $rate;
+        $commissionKrw = (int) $commission;
+        if (! $this->directAmountMatches($amount, $rateBps, $commissionKrw)) {
+            return false;
+        }
+        $rule = is_array($row['rule_snapshot'] ?? null) ? $row['rule_snapshot'] : [];
+
+        return $this->directRuleSnapshotConsistent($rule, $amount, $commissionKrw, $rateBps, (int) $rowOwner);
+    }
+
+    /**
+     * Direct commission rows only restore from a real recorded snapshot; the
+     * snapshot must agree with the row's owner/rate/amount when present.
+     *
+     * @param  array<string, mixed>  $rule
+     */
+    private function directRuleSnapshotConsistent(array $rule, int $orderAmount, int $commission, int $rate, int $ownerId): bool
+    {
+        $ruleAmount = $rule['order_amount_krw'] ?? null;
+        $ruleCommission = $rule['commission_amount_krw'] ?? null;
+        if (! is_numeric($ruleAmount) || (int) $ruleAmount !== $orderAmount
+            || ! is_numeric($ruleCommission) || (int) $ruleCommission !== $commission) {
+            return false;
+        }
+        foreach ([
+            'rate_bps' => $rate,
+            'owner_id_at_completion' => $ownerId,
+        ] as $key => $expected) {
+            if (! array_key_exists($key, $rule) || $rule[$key] === null) {
+                continue;
+            }
+            if (! is_numeric($rule[$key]) || (int) $rule[$key] !== $expected) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $row
+     */
+    private function agentSnapshotConsistent(Order $order, ?array $row, int $amount): bool
+    {
+        if ($row === null || $order->agent_id === null || $amount < 1) {
+            return false;
+        }
+        $rowAgent = $row['agent_id'] ?? null;
+        $rate = $row['rate_bps'] ?? null;
+        $commission = $row['amount_krw'] ?? null;
+        if (! is_numeric($rowAgent) || (int) $rowAgent !== (int) $order->agent_id
+            || ! is_numeric($rate) || (int) $rate < 0 || (int) $rate > 10000
+            || ! is_numeric($commission)) {
+            return false;
+        }
+        $rateBps = (int) $rate;
+        $commissionKrw = (int) $commission;
+        if ($commissionKrw !== $this->commissionAmount($amount, $rateBps)) {
+            return false;
+        }
+        $rule = is_array($row['rule_snapshot'] ?? null) ? $row['rule_snapshot'] : [];
+
+        return $this->agentRuleSnapshotConsistent($order, $rule, $amount, $commissionKrw, $rateBps);
+    }
+
+    /**
+     * @param  array<string, mixed>  $rule
+     */
+    private function agentRuleSnapshotConsistent(Order $order, array $rule, int $orderAmount, int $commission, int $rate): bool
+    {
+        if ($rule === []) {
+            return false;
+        }
+        $ruleSource = $rule['rule_source'] ?? ($rule['source'] ?? null);
+        if (! is_string($ruleSource) || trim($ruleSource) === '') {
+            return false;
+        }
+        if ($ruleSource !== 'historical_import') {
+            $ruleId = $rule['rule_id'] ?? null;
+            $effectiveMonth = $rule['rule_effective_month'] ?? ($rule['effective_month'] ?? null);
+            if (! is_numeric($ruleId) || (int) $ruleId < 1
+                || ! is_string($effectiveMonth) || preg_match('/^\d{4}-\d{2}-\d{2}$/', $effectiveMonth) !== 1) {
+                return false;
+            }
+        }
+        $ruleRate = $rule['rate_bps'] ?? null;
+        $ruleAmount = $rule['order_amount_krw'] ?? null;
+        $ruleCommission = $rule['commission_amount_krw'] ?? null;
+        $ruleAgent = data_get($rule, 'agent.id');
+        $ruleInstitution = $rule['institution_id'] ?? null;
+        if (! is_numeric($ruleRate) || (int) $ruleRate !== $rate) {
+            return false;
+        }
+        if ($ruleAmount !== null && (! is_numeric($ruleAmount) || (int) $ruleAmount !== $orderAmount)) {
+            return false;
+        }
+        if ($ruleCommission !== null && (! is_numeric($ruleCommission) || (int) $ruleCommission !== $commission)) {
+            return false;
+        }
+        if ($ruleAgent !== null && (! is_numeric($ruleAgent) || (int) $ruleAgent !== (int) ($order->agent_id ?? 0))) {
+            return false;
+        }
+
+        return $ruleInstitution === null
+            || (is_numeric($ruleInstitution) && (int) $ruleInstitution === (int) $order->institution_id);
+    }
+
+    /**
+     * @return array{id: int, status: string, arrived_at: string|null, scheduled_at: string|null, customer_id: int, institution_id: int, exists: bool}|null
+     */
+    private function appointmentFacts(?Appointment $appointment): ?array
+    {
+        if ($appointment === null) {
+            return null;
+        }
+
+        return [
+            'id' => (int) $appointment->id,
+            'status' => (string) $appointment->status,
+            'arrived_at' => $appointment->arrived_at?->toIso8601String(),
+            'scheduled_at' => $appointment->scheduled_at?->toIso8601String(),
+            'customer_id' => (int) $appointment->customer_id,
+            'institution_id' => (int) $appointment->institution_id,
+            'exists' => true,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $appointment
+     */
+    private function appointmentIsValid(Order $order, ?array $appointment): bool
+    {
+        return is_array($appointment)
+            && isset($appointment['id'])
+            && (int) ($appointment['customer_id'] ?? 0) === (int) $order->customer_id
+            && (int) ($appointment['institution_id'] ?? 0) === (int) $order->institution_id
+            && in_array((string) ($appointment['status'] ?? ''), ['arrived', 'completed'], true)
+            && ($appointment['arrived_at'] ?? null) !== null;
+    }
+
+    /**
+     * Effective valid visit: current order link first (already associated in
+     * the write transaction), then the snapshot's original visit for legacy
+     * snapshot repair.
+     *
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>|null
+     */
+    private function validAppointment(Order $order, array $state): ?array
+    {
+        foreach ([$state['appointment'] ?? null, $state['snapshot_appointment'] ?? null] as $candidate) {
+            if ($this->appointmentIsValid($order, $candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $appointment
+     */
+    private function appointmentArrivedDate(array $appointment): ?CarbonImmutable
+    {
+        $raw = $appointment['arrived_at'] ?? null;
+        if (! is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        try {
+            return CarbonImmutable::parse($raw)->setTimezone('Asia/Shanghai')->startOfDay();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function directAmountMatches(int $orderAmountKrw, int $rateBps, int $commissionAmountKrw): bool
+    {
+        if ($this->commissionAmount($orderAmountKrw, $rateBps) === $commissionAmountKrw) {
+            return true;
+        }
+        // Historical direct rows may have been calculated with truncation; the
+        // direct restore path accepts them as restore evidence.
+        $product = $orderAmountKrw * $rateBps;
+
+        return (int) (($product - ($product % 10000)) / 10000) === $commissionAmountKrw;
     }
 
     /**
@@ -764,6 +1050,7 @@ final readonly class OrderLifecycleActionEvaluator
             'expected_commission_krw' => 0,
             'requires_permissions' => [],
             'requires_correct' => false,
+            'completion_kind' => null,
             'snapshot_will_be_created' => false,
             'snapshot_operation_id' => $snapshot instanceof OrderLifecycleSnapshot ? $snapshot->operation_id : null,
             'will_rollback' => false,

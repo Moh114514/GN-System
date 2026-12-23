@@ -13,6 +13,7 @@ use App\Modules\Config\Application\Contracts\OrderDictionaryReader;
 use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Data\OrderActionData;
+use App\Modules\Order\Application\Data\OrderStatusChangeData;
 use App\Modules\Order\Application\Data\OrderUpdateData;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Reminder\Application\Contracts\OrderReminderReader;
@@ -41,6 +42,7 @@ final readonly class OrderManagementWorkspace
         private AccessContextResolver $access,
         private InternalUserReferenceReader $users,
         private ReportUserReader $userNames,
+        private OrderStatusTransitionService $statusTransitions,
     ) {}
 
     /** @return array<string, array<int, array<string, mixed>>> */
@@ -448,6 +450,23 @@ final readonly class OrderManagementWorkspace
         $this->assertVisible($data->orderId);
 
         return $this->lifecycle->completeExisting($data);
+    }
+
+    /** @return array<string, mixed> */
+    public function statusTransitionPanel(int $orderId, ?string $targetStatus = null, ?string $occurredOn = null): array
+    {
+        return $this->statusTransitions->panel($orderId, $targetStatus, $occurredOn);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function statusAppointmentCandidates(int $orderId, ?string $occurredOn = null): array
+    {
+        return $this->statusTransitions->candidates($orderId, $occurredOn);
+    }
+
+    public function changeStatus(OrderStatusChangeData $data): int
+    {
+        return $this->statusTransitions->changeStatus($data);
     }
 
     public function restoreCompletion(OrderActionData $data): int

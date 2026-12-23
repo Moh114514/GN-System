@@ -4,7 +4,9 @@ namespace App\Modules\Order\Presentation\Livewire;
 
 use App\Modules\Order\Application\Data\OrderActionData;
 use App\Modules\Order\Application\Data\OrderEvidenceUploadData;
+use App\Modules\Order\Application\Data\OrderStatusChangeData;
 use App\Modules\Order\Application\Services\OrderManagementWorkspace;
+use App\Modules\Order\Application\Services\OrderStatusTransitionService;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeImmutable;
@@ -56,6 +58,15 @@ class OrderDetail extends Component
     public array $settlementReceipts = [];
 
     public string $occurredOn = '';
+
+    /** Unified status transition target selected in the "change status" panel. */
+    public string $targetStatus = '';
+
+    public string $selectedAppointmentId = '';
+
+    public string $appointmentArrivedAt = '';
+
+    public string $statusTransitionError = '';
 
     public function mount(int $order, OrderManagementWorkspace $workspace): void
     {
@@ -247,6 +258,266 @@ class OrderDetail extends Component
         );
     }
 
+    public function updatedTargetStatus(): void
+    {
+        $this->resetValidation();
+        $this->statusTransitionError = '';
+        $this->selectedAppointmentId = '';
+        $this->appointmentArrivedAt = '';
+        $this->actionPreview = [];
+        $this->previewError = '';
+        if ($this->targetStatus !== '') {
+            try {
+                $panel = app(OrderStatusTransitionService::class)->panel($this->orderId, $this->targetStatus, $this->occurredOn);
+                $expected = $panel['selected_target']['summary']['occurred_on_expected'] ?? null;
+                if (trim($this->occurredOn) === '' && is_string($expected) && $expected !== '') {
+                    $this->occurredOn = $expected;
+                }
+            } catch (Throwable) {
+                // The server still validates on submit; a preview failure must
+                // not prevent the panel from rendering.
+            }
+        }
+        $this->syncStatusAppointment();
+    }
+
+    public function updatedOccurredOn(): void
+    {
+        if ($this->targetStatus !== '') {
+            $this->statusTransitionError = '';
+            $this->syncStatusAppointment();
+        }
+    }
+
+    public function updatedSelectedAppointmentId(): void
+    {
+        $this->statusTransitionError = '';
+        if ($this->targetStatus !== 'completed' || $this->selectedAppointmentId === '') {
+            return;
+        }
+        try {
+            $candidates = app(OrderStatusTransitionService::class)->candidates($this->orderId);
+        } catch (Throwable) {
+            return;
+        }
+        foreach ($candidates as $candidate) {
+            if ((int) ($candidate['id'] ?? 0) === (int) $this->selectedAppointmentId && is_string($candidate['occurred_on'] ?? null)) {
+                $this->occurredOn = $candidate['occurred_on'];
+
+                return;
+            }
+        }
+    }
+
+    /**
+     * Unified "change status" entry point for unsettled orders.
+     */
+    public function changeOrderStatus(OrderManagementWorkspace $workspace): void
+    {
+        $this->resetValidation();
+        $this->statusTransitionError = '';
+        $rules = [
+            'targetStatus' => ['required', 'string', 'in:'.implode(',', OrderStatusTransitionService::STATUSES)],
+            'reasonCode' => ['required', 'string', 'in:'.implode(',', self::REASON_CODES)],
+            'reason' => ['required', 'string', 'max:1000'],
+            'occurredOn' => [
+                'nullable',
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+                    $value = (string) $value;
+                    $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) === 1
+                        ? DateTimeImmutable::createFromFormat('!Y-m-d', $value)
+                        : false;
+                    if ($date === false || $date->format('Y-m-d') !== $value) {
+                        $fail(__('orders.errors.invalid_date'));
+                    }
+                },
+            ],
+            'selectedAppointmentId' => ['nullable', 'integer', 'min:1'],
+            'appointmentArrivedAt' => ['nullable', 'date'],
+            'communicationScreenshots' => ['nullable', 'array'],
+            'communicationScreenshots.*' => ['file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:20480'],
+            'settlementReceipts' => ['nullable', 'array'],
+            'settlementReceipts.*' => ['file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:20480'],
+        ];
+        $this->validate($rules, [
+            'targetStatus.required' => __('orders.detail.status_target_required'),
+            'targetStatus.in' => __('order_lifecycle.errors.invalid_state'),
+            'reasonCode.required' => __('orders.errors.reason_code_required'),
+            'reasonCode.in' => __('orders.errors.invalid_reason_code'),
+            'reason.required' => __('orders.errors.reason_required'),
+            'reason.max' => __('orders.errors.reason_too_long'),
+            'occurredOn.*' => __('orders.errors.invalid_date'),
+            'selectedAppointmentId.integer' => __('order_lifecycle.errors.appointment_missing'),
+            'appointmentArrivedAt.date' => __('orders.errors.invalid_date'),
+            'communicationScreenshots.*.file' => __('orders.errors.evidence_invalid'),
+            'communicationScreenshots.*.mimes' => __('orders.errors.evidence_invalid'),
+            'communicationScreenshots.*.max' => __('orders.errors.evidence_invalid'),
+            'settlementReceipts.*.file' => __('orders.errors.evidence_invalid'),
+            'settlementReceipts.*.mimes' => __('orders.errors.evidence_invalid'),
+            'settlementReceipts.*.max' => __('orders.errors.evidence_invalid'),
+        ], [
+            'targetStatus' => __('orders.fields.status'),
+            'reasonCode' => __('orders.fields.reason_code'),
+            'reason' => __('orders.fields.reason'),
+            'occurredOn' => __('orders.fields.occurred_on'),
+            'selectedAppointmentId' => __('orders.detail.appointment_record'),
+            'appointmentArrivedAt' => __('orders.detail.appointment_arrived_at'),
+            'communicationScreenshots' => __('orders.registration.communication_screenshot'),
+            'settlementReceipts' => __('orders.registration.settlement_receipt'),
+        ]);
+
+        $current = (string) ($this->orderDetails['status'] ?? '');
+        if ($this->targetStatus === $current) {
+            $this->addError('targetStatus', __('order_lifecycle.errors.invalid_state'));
+
+            return;
+        }
+
+        $panel = $workspace->statusTransitionPanel($this->orderId, $this->targetStatus, trim($this->occurredOn));
+        if (($panel['locked'] ?? false) === true) {
+            $this->addError('targetStatus', $this->blockerMessages($panel['locked_blockers'] ?? [])[0] ?? __('settlements.errors.order_in_settlement'));
+
+            return;
+        }
+        $selected = is_array($panel['selected_target'] ?? null) ? $panel['selected_target'] : null;
+        if ($selected === null || ($selected['is_current'] ?? false) === true) {
+            $this->addError('targetStatus', __('order_lifecycle.errors.invalid_state'));
+
+            return;
+        }
+        if (($selected['allowed'] ?? false) !== true) {
+            $blockers = $this->blockerMessages($selected['blockers'] ?? []);
+            $this->addError('targetStatus', $blockers[0] ?? __('order_lifecycle.errors.invalid_state'));
+
+            return;
+        }
+
+        $appointmentId = $this->selectedAppointmentId !== '' ? (int) $this->selectedAppointmentId : null;
+        $arrivedAt = null;
+        if (trim($this->appointmentArrivedAt) !== '') {
+            try {
+                $arrivedAt = CarbonImmutable::parse(trim($this->appointmentArrivedAt), (string) config('app.timezone', 'Asia/Shanghai'));
+            } catch (Throwable) {
+                $this->addError('appointmentArrivedAt', __('orders.errors.invalid_date'));
+
+                return;
+            }
+        }
+        if (($selected['requires_appointment'] ?? false) === true && $appointmentId === null && $arrivedAt === null) {
+            $this->addError('appointment', __('order_lifecycle.errors.appointment_missing'));
+
+            return;
+        }
+
+        $occurredOn = trim($this->occurredOn);
+        if ($this->targetStatus === 'completed') {
+            $expectedOccurred = $selected['summary']['occurred_on_expected'] ?? null;
+            $expectedOccurred = is_string($expectedOccurred) ? trim($expectedOccurred) : '';
+            if ($occurredOn === ''
+                && $expectedOccurred === ''
+                && $appointmentId === null
+                && $arrivedAt === null
+                && trim((string) ($this->orderDetails['occurred_on'] ?? '')) === '') {
+                $this->addError('occurredOn', __('orders.errors.occurred_on_required'));
+
+                return;
+            }
+            $existingEvidence = (int) ($this->orderDetails['evidence_count'] ?? count($this->orderDetails['evidence'] ?? []));
+            $uploads = count($this->communicationScreenshots) + count($this->settlementReceipts);
+            if ($existingEvidence + $uploads < 1) {
+                $this->addError('evidence', __('orders.errors.order_evidence_required'));
+
+                return;
+            }
+        }
+
+        try {
+            $evidence = [
+                ...$this->evidence($this->communicationScreenshots, 'communication_screenshot'),
+                ...$this->evidence($this->settlementReceipts, 'settlement_receipt'),
+            ];
+        } catch (DomainException $exception) {
+            $this->addError('evidence', $exception->getMessage());
+
+            return;
+        }
+
+        $data = new OrderStatusChangeData(
+            orderId: $this->orderId,
+            targetStatus: $this->targetStatus,
+            expectedVersion: $this->expectedVersion,
+            requestId: $this->requestId,
+            reasonCode: $this->reasonCodeOrNull(),
+            reason: $this->reason,
+            actorId: $this->actorId(),
+            ipAddress: request()->ip(),
+            occurredOn: $occurredOn === '' ? null : $occurredOn,
+            evidence: $evidence,
+            appointmentId: $appointmentId,
+            appointmentArrivedAt: $arrivedAt,
+        );
+
+        try {
+            $workspace->changeStatus($data);
+        } catch (AuthorizationException $exception) {
+            throw $exception;
+        } catch (DomainException $exception) {
+            $this->requestId = (string) Str::uuid();
+            $this->statusTransitionError = $exception->getMessage();
+            Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
+
+            return;
+        }
+
+        $this->reset(
+            'reason',
+            'communicationScreenshots',
+            'settlementReceipts',
+            'actionPreview',
+            'previewError',
+            'targetStatus',
+            'selectedAppointmentId',
+            'appointmentArrivedAt',
+            'statusTransitionError',
+        );
+        $this->reasonCode = 'other';
+        $this->requestId = (string) Str::uuid();
+        $this->load($workspace);
+        $this->resetValidation();
+        Flux::toast(variant: 'success', text: __('orders.messages.status_changed'));
+    }
+
+    private function syncStatusAppointment(): void
+    {
+        $current = (string) ($this->orderDetails['status'] ?? '');
+        $needsAppointment = $this->targetStatus === 'completed'
+            || ($current === 'completed' && in_array($this->targetStatus, ['pending', 'cancelled'], true));
+        if (! $needsAppointment) {
+            return;
+        }
+        try {
+            $candidates = app(OrderStatusTransitionService::class)->candidates(
+                $this->orderId,
+                trim($this->occurredOn) !== '' ? trim($this->occurredOn) : null,
+            );
+        } catch (Throwable) {
+            return;
+        }
+        $ids = array_map(static fn (array $candidate): int => (int) ($candidate['id'] ?? 0), $candidates);
+        if ($this->selectedAppointmentId !== '' && ! in_array((int) $this->selectedAppointmentId, $ids, true)) {
+            $this->selectedAppointmentId = '';
+        }
+        if ($this->selectedAppointmentId === '' && count($candidates) === 1) {
+            $this->selectedAppointmentId = (string) $candidates[0]['id'];
+            if (trim($this->occurredOn) === '' && is_string($candidates[0]['occurred_on'] ?? null)) {
+                $this->occurredOn = $candidates[0]['occurred_on'];
+            }
+        }
+    }
+
     /**
      * Legacy status-select entry point kept for old pages and tests.
      */
@@ -307,6 +578,13 @@ class OrderDetail extends Component
         $rollback = $this->action('rollback_completed');
         $void = $this->action('void_completed');
 
+        $statusPanel = app(OrderStatusTransitionService::class)->panel($this->orderId, $this->targetStatus, $this->occurredOn);
+        $statusTarget = is_array($statusPanel['selected_target'] ?? null) ? $statusPanel['selected_target'] : null;
+        $statusTargetSelected = $statusTarget !== null;
+        $statusBlockerMessages = $statusTargetSelected ? $this->blockerMessages($statusTarget['blockers'] ?? []) : [];
+        $statusLockedMessages = $this->blockerMessages($statusPanel['locked_blockers'] ?? []);
+        $statusImpactRows = $statusTargetSelected ? $this->summaryRows($statusTarget['summary'] ?? []) : [];
+
         $needsReason = (! $deleted && (
             ($status === 'pending' && ($cancel['allowed'] || $delete['allowed'] || $complete['allowed'] || ($snapshotAvailable && $restoreCompletion['allowed'])))
             || ($status === 'completed' && ($rollback['allowed'] || $void['allowed'] || $delete['allowed']))
@@ -324,6 +602,12 @@ class OrderDetail extends Component
             'preview' => $this->previewFor($snapshotAvailable),
             'snapshotDiff' => $this->diffFor($snapshot['diff']),
             'snapshotOriginal' => $this->snapshotOriginalRecord($snapshot),
+            'statusPanel' => $statusPanel,
+            'statusTarget' => $statusTarget,
+            'statusTargetSelected' => $statusTargetSelected,
+            'statusBlockerMessages' => $statusBlockerMessages,
+            'statusLockedMessages' => $statusLockedMessages,
+            'statusImpactRows' => $statusImpactRows,
         ])->title(__('orders.detail_title'));
     }
 

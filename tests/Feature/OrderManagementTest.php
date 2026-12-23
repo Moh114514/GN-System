@@ -16,6 +16,7 @@ use App\Modules\Config\Infrastructure\Models\DictionaryItem;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Order\Application\Services\OrderManagementWorkspace;
+use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Presentation\Livewire\OrderCenter;
 use App\Modules\Order\Presentation\Livewire\OrderDetail;
@@ -884,9 +885,18 @@ class OrderManagementTest extends TestCase
         $institution = Institution::query()->firstOrFail();
         $agent = $this->agent();
         $customer = $this->customer($agent, $user->id);
+        $appointment = Appointment::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institution->id,
+            'owner_id' => $user->id,
+            'status' => 'arrived',
+            'arrived_at' => CarbonImmutable::parse('2026-08-03 14:00:00'),
+            'scheduled_at' => CarbonImmutable::parse('2026-08-03 14:00:00'),
+        ]);
         $order = Order::query()->create([
             'customer_id' => $customer->id,
             'institution_id' => $institution->id,
+            'appointment_id' => $appointment->id,
             'agent_id' => $agent->id,
             'project_name' => '回退项目',
             'amount_krw' => 100000,
@@ -896,6 +906,22 @@ class OrderManagementTest extends TestCase
             'completed_at' => '2026-08-03 14:00:00',
             'completion_precision' => 'datetime',
             'owner_id' => $user->id,
+        ]);
+        OrderCommission::query()->create([
+            'order_id' => $order->id,
+            'agent_id' => $agent->id,
+            'rate_bps' => 1000,
+            'amount_krw' => 10000,
+            'rule_snapshot' => [
+                'rule_source' => 'policy_rule',
+                'rule_id' => 1,
+                'rule_effective_month' => '2026-08-01',
+                'rate_bps' => 1000,
+                'order_amount_krw' => 100000,
+                'commission_amount_krw' => 10000,
+                'agent' => ['id' => $agent->id],
+                'institution_id' => $institution->id,
+            ],
         ]);
 
         Livewire::actingAs($admin)

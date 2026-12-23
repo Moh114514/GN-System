@@ -52,6 +52,8 @@ return [
         'agent_ineligible' => '代理商的合作期或状态不允许在该消费日期登记订单。',
         'forbidden' => '当前账号没有执行该操作的权限。',
         'invalid_state' => '当前订单状态不支持该操作。',
+        'status_reason_required' => '请填写状态变更原因。',
+        'legacy_completion_manual_review' => '该订单存在历史完成/回退记录但缺少完整快照，不能按首次完成处理。请先运行 orders:inspect-recovery 只读核查并按人工流程处理；系统不会用当前日期或当前费率覆盖历史数据。',
     ],
     'audit' => [
         'corrected' => '已完成订单已更正',
@@ -61,5 +63,7 @@ return [
         'reconfirmed' => '订单已重新确认完成',
         'restored_completion' => '订单已恢复原完成状态',
         'restored_original' => '订单已从回收站恢复原完成状态',
+        'appointment_linked' => '订单已关联历史到院记录',
+        'appointment_backfilled' => '历史到院信息已补录并关联订单',
     ],
 ];

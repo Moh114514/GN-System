@@ -68,20 +68,10 @@ final readonly class OrderRecoveryInspector
         $sourceType = (string) $order->source_type;
         $evidenceCount = (int) $order->evidenceFiles()->count();
 
-        $appointmentId = $usedSnapshot
-            ? (isset($snapshot->snapshot['order']['appointment_id'])
-                ? (int) $snapshot->snapshot['order']['appointment_id']
-                : ($order->appointment_id === null ? null : (int) $order->appointment_id))
-            : ($order->appointment_id === null ? null : (int) $order->appointment_id);
-        $appointment = $appointmentId === null ? null : Appointment::query()->find($appointmentId);
-        $appointmentValid = $appointment !== null
-            && (int) $appointment->id === (int) $appointmentId
-            && (int) $appointment->customer_id === (int) $order->customer_id
-            && (int) $appointment->institution_id === (int) $order->institution_id
-            && in_array((string) $appointment->status, ['arrived', 'completed'], true)
-            && $appointment->arrived_at !== null;
+        $appointmentId = $this->resolveValidAppointmentId($order, $snapshot);
+        $appointmentValid = $appointmentId !== null;
         $others = $appointmentValid
-            ? $this->appointments->validCompletedOrdersForAppointment((int) $appointmentId, (int) $order->id)
+            ? $this->appointments->validCompletedOrdersForAppointment($appointmentId, (int) $order->id)
             : [];
         $customerStatusKey = null;
         try {
@@ -169,7 +159,7 @@ final readonly class OrderRecoveryInspector
         // the rollback. This is only a warning/blocker for automatic recovery; the
         // inspector never merges records.
         $rollbackAt = $latestRollback?->occurredAt;
-        $relatedOrders = $this->suspectedReentries($order, $candidate['occurred_on'], $rollbackAt);
+        $relatedOrders = $this->suspectedReentries($order, $candidate['occurred_on'], $rollbackAt, $appointmentId);
         if ($relatedOrders !== []) {
             $blocking[] = 'reentry_suspected';
         }
@@ -251,6 +241,10 @@ final readonly class OrderRecoveryInspector
             'classification' => $classification,
             'missing_fields' => $missing,
             'blocking_reasons' => $blocking,
+            // Short aliases consumed by OrderStatusTransitionService's legacy
+            // inspector summary.
+            'missing' => $missing,
+            'blocking' => $blocking,
             'next_step' => $nextStep,
             'read_only' => true,
         ];
@@ -305,7 +299,7 @@ final readonly class OrderRecoveryInspector
                 return null;
             }
             $out = [];
-            foreach (['status', 'record_status', 'occurred_on', 'completed_on', 'completed_at', 'completion_precision', 'amount_krw', 'owner_id', 'agent_id', 'appointment_id', 'reason'] as $key) {
+            foreach (['status', 'record_status', 'occurred_on', 'completed_on', 'completed_at', 'completion_precision', 'amount_krw', 'owner_id', 'agent_id', 'appointment_id', 'arrived_at', 'reason'] as $key) {
                 if (array_key_exists($key, $value)) {
                     $out[$key] = $value[$key];
                 }
@@ -419,9 +413,42 @@ final readonly class OrderRecoveryInspector
     }
 
     /**
+     * Current order link first, then the snapshot appointment: a repaired link
+     * counts as valid for the legacy candidate and for re-entry suspicion.
+     */
+    private function resolveValidAppointmentId(Order $order, ?OrderLifecycleSnapshot $snapshot): ?int
+    {
+        $candidateIds = [];
+        if ($order->appointment_id !== null) {
+            $candidateIds[] = (int) $order->appointment_id;
+        }
+        if ($snapshot !== null) {
+            $snapOrder = is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : [];
+            $snapId = $snapOrder['appointment_id'] ?? ($snapshot->snapshot['appointment']['id'] ?? null);
+            if ($snapId !== null && $snapId !== '') {
+                $candidateIds[] = (int) $snapId;
+            }
+        }
+        foreach (array_values(array_unique($candidateIds)) as $candidateId) {
+            $appointment = Appointment::query()->find($candidateId);
+            if ($appointment === null) {
+                continue;
+            }
+            if ((int) $appointment->customer_id === (int) $order->customer_id
+                && (int) $appointment->institution_id === (int) $order->institution_id
+                && in_array((string) $appointment->status, ['arrived', 'completed'], true)
+                && $appointment->arrived_at !== null) {
+                return (int) $appointment->id;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @return list<int>
      */
-    private function suspectedReentries(Order $order, ?string $candidateOccurredOn, ?CarbonImmutable $rollbackAt): array
+    private function suspectedReentries(Order $order, ?string $candidateOccurredOn, ?CarbonImmutable $rollbackAt, ?int $appointmentId = null): array
     {
         $query = Order::query()
             ->where('status', 'completed')
@@ -429,8 +456,8 @@ final readonly class OrderRecoveryInspector
             ->whereKeyNot((int) $order->id)
             ->where('customer_id', (int) $order->customer_id)
             ->where('amount_krw', (int) $order->amount_krw);
-        if ($order->appointment_id !== null) {
-            $query->where('appointment_id', (int) $order->appointment_id);
+        if ($appointmentId !== null) {
+            $query->where('appointment_id', $appointmentId);
         } elseif ($candidateOccurredOn !== null) {
             $query->whereNull('appointment_id')->whereDate('occurred_on', $candidateOccurredOn);
         } else {

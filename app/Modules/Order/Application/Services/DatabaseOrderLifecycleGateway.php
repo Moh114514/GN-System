@@ -73,6 +73,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         private OrderReminderReader $reminderReader,
         private OrderLifecycleSnapshotter $snapshots,
         private OrderLifecycleActionEvaluator $evaluator,
+        private OrderStatusAppointmentService $statusAppointments,
+        private OrderCompletionHistoryClassifier $completionHistory,
+        private OrderStatusGuard $statusGuard,
     ) {}
 
     // ---------------------------------------------------------------------
@@ -423,6 +426,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'cancel', $context);
+            $this->assertUnsettled($order);
             $this->assertVersionMatches($order, $expected);
             if ($order->status !== 'pending' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_pending_cancel'));
@@ -490,6 +494,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'reopen', $context);
+            $this->assertUnsettled($order);
             $this->assertVersionMatches($order, $expected);
             if ($order->status !== 'cancelled' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_cancelled_reopen'));
@@ -558,6 +563,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'delete', $context);
+            $this->assertUnsettled($order);
             $this->assertVersionMatches($order, $expected);
             if ($order->status !== 'cancelled' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_cancelled_delete'));
@@ -624,6 +630,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'restore', $context);
+            $this->assertUnsettled($order);
             $this->assertVersionMatches($order, $expected);
             if ($order->status !== 'cancelled' || ! $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_cancelled_restore'));
@@ -688,9 +695,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     // Snapshot-backed completion rollback / void / delete
     // ---------------------------------------------------------------------
 
-    public function rollbackCompleted(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
+    public function rollbackCompleted(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null, ?int $appointmentId = null, ?CarbonImmutable $appointmentArrivedAt = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
+        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, $appointmentId, $appointmentArrivedAt): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, false);
@@ -699,15 +706,20 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
+            $originalUpdatedAt = $order->updated_at;
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             [$code, $text] = $this->resolveReason($reason, $reasonCode, required: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
+            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text, [
+                'appointment_id' => $appointmentId,
+                'appointment_arrived_at' => $appointmentArrivedAt?->setTimezone('Asia/Shanghai')->toIso8601String(),
+            ]);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
             if ($replay !== null) {
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'rollback_completed', $context);
+            $this->assertUnsettled($order);
             if ($order->status !== 'completed' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_completed_rollback'));
             }
@@ -715,10 +727,19 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 throw new DomainException(__('order_lifecycle.errors.lifecycle_recovery_disabled'));
             }
             $this->assertVersionMatches($order, $expected);
+            $this->associateAppointmentForAction(
+                $order,
+                $appointmentId,
+                $appointmentArrivedAt,
+                $order->occurred_on?->format('Y-m-d'),
+                $actorId,
+                $ipAddress,
+                $text,
+            );
             $preview = $this->evaluator->evaluate($order, 'rollback_completed');
             $this->throwIfBlocked($preview);
 
-            $newUpdatedAt = $this->nextUpdatedAt($order->updated_at);
+            $newUpdatedAt = $this->nextUpdatedAt($originalUpdatedAt);
             $facts = $this->financials->lifecycleLockFacts((int) $order->id);
             $items = $this->snapshots->itemsFromOrder($order);
             $snapshot = $this->buildSnapshot(
@@ -796,6 +817,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $this->assertVisible($order);
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
+            $originalUpdatedAt = $order->updated_at;
             $requestId = $this->resolveRequestId($data->requestId, required: true);
             [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
             $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
@@ -809,6 +831,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             foreach ($required as $key) {
                 $this->authorizeKey($order, $key, $context);
             }
+            $this->assertUnsettled($order);
             if ($order->status !== 'completed' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('order_lifecycle.errors.invalid_state'));
             }
@@ -819,10 +842,19 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 throw new DomainException(__('order_lifecycle.errors.lifecycle_recovery_disabled'));
             }
             $this->assertVersionMatches($order, $expected);
+            $this->associateAppointmentForAction(
+                $order,
+                $data->appointmentId,
+                $data->appointmentArrivedAt,
+                $data->occurredOn ?? $order->occurred_on?->format('Y-m-d'),
+                $data->actorId,
+                $data->ipAddress,
+                $text,
+            );
             $preview = $this->evaluator->evaluate($order, 'void_completed');
             $this->throwIfBlocked($preview);
 
-            $newUpdatedAt = $this->nextUpdatedAt($order->updated_at);
+            $newUpdatedAt = $this->nextUpdatedAt($originalUpdatedAt);
             $facts = $this->financials->lifecycleLockFacts((int) $order->id);
             $items = $this->snapshots->itemsFromOrder($order);
             $snapshot = $this->buildSnapshot(
@@ -918,6 +950,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             foreach ($required as $key) {
                 $this->authorizeKey($order, $key, $context);
             }
+            $this->assertUnsettled($order);
             if ($order->trashed() || $order->record_status !== 'active' || ! in_array($beforeStatus, ['pending', 'completed', 'cancelled'], true)) {
                 throw new DomainException(__('order_lifecycle.errors.invalid_state'));
             }
@@ -1059,6 +1092,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $beforeStatus = (string) $order->status;
                 $beforeVersion = $this->currentVersion($order);
                 $beforeDeletedAt = $order->deleted_at;
+                $originalUpdatedAt = $order->updated_at;
                 $requestId = $this->resolveRequestId($data->requestId, required: true);
                 [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
                 $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
@@ -1082,6 +1116,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $requiredKeys = $isReconfirm
                     ? [$prefix.'.orders.restore_completion']
                     : [$prefix.'.orders.complete'];
+                if ($order->status === 'cancelled') {
+                    $requiredKeys[] = $prefix.'.orders.reopen';
+                }
                 if ($financialChanged) {
                     $requiredKeys[] = $prefix.'.orders.correct';
                 }
@@ -1091,13 +1128,29 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 foreach (array_values(array_unique($requiredKeys)) as $key) {
                     $this->authorizeKey($order, $key, $context);
                 }
+                $this->assertUnsettled($order);
                 if (! $this->recoveryEnabled()) {
                     throw new DomainException(__('order_lifecycle.errors.lifecycle_recovery_disabled'));
                 }
-                if ($order->status !== 'pending' || $order->trashed() || $order->record_status !== 'active') {
+                if (! in_array($order->status, ['pending', 'cancelled'], true) || $order->trashed() || $order->record_status !== 'active') {
                     throw new DomainException(__('order_lifecycle.errors.invalid_state'));
                 }
                 $this->assertVersionMatches($order, $expected);
+                $this->associateAppointmentForAction(
+                    $order,
+                    $data->appointmentId,
+                    $data->appointmentArrivedAt,
+                    $data->occurredOn ?? $order->occurred_on?->format('Y-m-d') ?? $snapshotOriginalOccurredOn,
+                    $data->actorId,
+                    $data->ipAddress,
+                    $text,
+                    $snapshot,
+                );
+                if ($snapshot === null && $this->completionHistory->classify((int) $order->id)['kind'] === 'legacy_audit_no_snapshot') {
+                    // Historical rollback without a snapshot cannot be completed
+                    // as an ordinary first completion; manual review is required.
+                    throw new DomainException(__('order_lifecycle.errors.legacy_completion_manual_review'));
+                }
                 $preview = $this->evaluator->evaluate($order, 'complete_existing');
                 $this->throwIfBlocked($preview);
 
@@ -1121,14 +1174,19 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 }
 
                 if ($isReconfirm) {
-                    $snapAppointmentId = $snapOrder['appointment_id'] ?? ($order->appointment_id === null ? null : (int) $order->appointment_id);
-                    $appointmentId = $snapAppointmentId === null ? null : (int) $snapAppointmentId;
+                    $appointmentId = $order->appointment_id === null ? null : (int) $order->appointment_id;
                     $appointment = $this->lockedValidAppointment($order, $appointmentId);
+                    if ($appointment === null || $appointmentId === null) {
+                        throw new DomainException(__('order_lifecycle.errors.appointment_missing'));
+                    }
+                    $arrivedOn = CarbonImmutable::parse((string) $appointment['arrived_at'])->setTimezone('Asia/Shanghai')->startOfDay();
                     $rawOccurred = $data->occurredOn !== null && trim($data->occurredOn) !== ''
                         ? trim($data->occurredOn)
                         : ($order->occurred_on?->format('Y-m-d') ?? $snapshotOriginalOccurredOn);
                     if ($rawOccurred === null || $rawOccurred === '') {
-                        throw new DomainException(__('orders.errors.occurred_on_required'));
+                        // Historical completion without a business date: the
+                        // arrival date (Asia/Shanghai) is the only derivation.
+                        $rawOccurred = $arrivedOn->format('Y-m-d');
                     }
                     $occurredOn = $this->parseDate($rawOccurred);
                     if ($occurredOn->gt($this->clock->now()->startOfDay())) {
@@ -1166,12 +1224,14 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     if ($appointment === null || $appointmentId === null) {
                         throw new DomainException(__('order_lifecycle.errors.appointment_missing'));
                     }
-                    $arrivedOn = CarbonImmutable::parse((string) $appointment['arrived_at'])->startOfDay();
+                    $arrivedOn = CarbonImmutable::parse((string) $appointment['arrived_at'])->setTimezone('Asia/Shanghai')->startOfDay();
                     $rawOccurred = $data->occurredOn !== null && trim($data->occurredOn) !== ''
                         ? trim($data->occurredOn)
                         : $order->occurred_on?->format('Y-m-d');
                     if ($rawOccurred === null || $rawOccurred === '') {
-                        throw new DomainException(__('orders.errors.occurred_on_required'));
+                        // A linked arrival record with no explicit business date
+                        // derives the consumption date from the arrival date.
+                        $rawOccurred = $arrivedOn->format('Y-m-d');
                     }
                     $occurredOn = $this->parseDate($rawOccurred);
                     if ($occurredOn->gt($this->clock->now()->startOfDay())) {
@@ -1210,12 +1270,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 if ($data->evidence !== []) {
                     $this->validateEvidenceUploads($data->evidence);
                 }
-                if ($appointment === null) {
-                    throw new DomainException(__('order_lifecycle.errors.appointment_missing'));
-                }
 
                 $beforeAudit = $this->auditFields($order, $items);
-                $newUpdatedAt = $this->nextUpdatedAt($order->updated_at);
+                $newUpdatedAt = $this->nextUpdatedAt($originalUpdatedAt);
                 $order->update([
                     'status' => 'completed',
                     'occurred_on' => $occurredOn,
@@ -1223,6 +1280,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     'completed_at' => $completedAt,
                     'completion_precision' => $precision,
                     'owner_id' => $ownerId,
+                    'appointment_id' => $appointmentId,
                     'business_attribution_snapshot' => $attribution,
                     'cancelled_at' => null,
                     'cancelled_by' => null,
@@ -1431,6 +1489,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $beforeStatus = (string) $order->status;
                 $beforeDeletedAt = $order->deleted_at;
                 $beforeVersion = $this->currentVersion($order);
+                $originalUpdatedAt = $order->updated_at;
                 $isTrashed = $order->trashed();
                 $actionName = $isTrashed ? 'restore_original' : 'restore_completion';
                 $requestId = $this->resolveRequestId($data->requestId, required: true);
@@ -1445,26 +1504,47 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $requiredKeys = $isTrashed
                     ? [$prefix.'.orders.restore', $prefix.'.orders.reopen', $prefix.'.orders.restore_completion']
                     : [$prefix.'.orders.restore_completion'];
+                if (! $isTrashed && $order->status === 'cancelled') {
+                    $requiredKeys[] = $prefix.'.orders.reopen';
+                }
                 if ($data->evidence !== []) {
                     $requiredKeys[] = $prefix.'.order_evidence.upload';
                 }
                 foreach (array_values(array_unique($requiredKeys)) as $key) {
                     $this->authorizeKey($order, $key, $context);
                 }
+                $this->assertUnsettled($order);
                 if (! $this->recoveryEnabled()) {
                     throw new DomainException(__('order_lifecycle.errors.lifecycle_recovery_disabled'));
                 }
                 $recoverable = $isTrashed
                     ? ($order->status === 'cancelled' && $order->record_status === 'active')
-                    : ($order->status === 'pending' && $order->record_status === 'active');
+                    : (in_array($order->status, ['pending', 'cancelled'], true) && $order->record_status === 'active');
                 if (! $recoverable) {
                     throw new DomainException(__('order_lifecycle.errors.only_recoverable_order'));
                 }
                 $this->assertVersionMatches($order, $expected);
+                $snapshot = $this->snapshots->latestUnconsumedCompletedSnapshot((int) $order->id);
+                $snapOrderForAssoc = $snapshot !== null && is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : [];
+                $snapOccurredForAssoc = is_string($snapOrderForAssoc['occurred_on'] ?? null) && $snapOrderForAssoc['occurred_on'] !== ''
+                    ? $snapOrderForAssoc['occurred_on']
+                    : null;
+                $assocOccurredOn = $data->occurredOn !== null && trim($data->occurredOn) !== ''
+                    ? trim($data->occurredOn)
+                    : ($snapOccurredForAssoc ?? $order->occurred_on?->format('Y-m-d'));
+                $this->associateAppointmentForAction(
+                    $order,
+                    $data->appointmentId,
+                    $data->appointmentArrivedAt,
+                    $assocOccurredOn,
+                    $data->actorId,
+                    $data->ipAddress,
+                    $text,
+                    $snapshot,
+                );
                 $preview = $this->evaluator->evaluate($order, $actionName);
                 $this->throwIfBlocked($preview);
 
-                $snapshot = $this->snapshots->latestUnconsumedCompletedSnapshot((int) $order->id);
                 if ($snapshot === null) {
                     throw new DomainException(__('order_lifecycle.errors.snapshot_unavailable'));
                 }
@@ -1503,7 +1583,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 if ($amount < 1 || $this->snapshots->itemsAmount($snapItems) !== $amount) {
                     throw new DomainException(__('orders.errors.order_items_amount_mismatch'));
                 }
-                $appointmentId = isset($snapOrder['appointment_id']) ? (int) $snapOrder['appointment_id'] : null;
+                $appointmentId = $order->appointment_id === null ? null : (int) $order->appointment_id;
                 $appointment = $this->lockedValidAppointment($order, $appointmentId);
                 if ($appointment === null || $appointmentId === null) {
                     throw new DomainException(__('order_lifecycle.errors.appointment_missing'));
@@ -1521,7 +1601,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $sourceType = (string) $order->source_type;
 
                 $beforeAudit = $this->auditFields($order, $this->snapshots->itemsFromOrder($order));
-                $newUpdatedAt = $this->nextUpdatedAt($order->updated_at);
+                $newUpdatedAt = $this->nextUpdatedAt($originalUpdatedAt);
                 $order->update([
                     'status' => 'completed',
                     'occurred_on' => $occurredOn,
@@ -1709,6 +1789,64 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         return (bool) config('order_lifecycle.combined_actions_enabled', false);
     }
 
+    /**
+     * Unified unsettled guard: any settlement reference, settlement adjustment
+     * or locked BD quarter blocks the transition after authorization and before
+     * any business write.
+     */
+    private function assertUnsettled(Order $order): void
+    {
+        $this->statusGuard->assertUnsettled($order);
+    }
+
+    /**
+     * Associate/backfill the visit inside the action transaction before the
+     * evaluator runs, so preview and write use the same effective appointment.
+     * A missing appointment without explicit input is left to the evaluator
+     * (appointment_missing); explicit input is validated strictly by the
+     * appointment service.
+     */
+    private function associateAppointmentForAction(
+        Order $order,
+        ?int $explicitAppointmentId,
+        ?CarbonImmutable $arrivedAt,
+        ?string $occurredOn,
+        int $actorId,
+        ?string $ipAddress,
+        string $reason,
+        ?OrderLifecycleSnapshot $snapshot = null,
+    ): void {
+        if ($explicitAppointmentId !== null || $arrivedAt !== null) {
+            $this->statusAppointments->associate($order, $explicitAppointmentId, $arrivedAt, $occurredOn, $actorId, $ipAddress, $reason);
+
+            return;
+        }
+        $currentId = $order->appointment_id === null ? null : (int) $order->appointment_id;
+        if ($currentId !== null && $this->statusAppointments->validAppointmentForOrder($order, $currentId) !== null) {
+            $this->statusAppointments->associate($order, $currentId, null, $occurredOn, $actorId, $ipAddress, $reason);
+
+            return;
+        }
+        if ($snapshot !== null) {
+            $snapshotId = $this->snapshotAppointmentId($snapshot);
+            if ($snapshotId !== null && $this->statusAppointments->validAppointmentForOrder($order, $snapshotId) !== null) {
+                // Historical snapshot repair: link the original valid visit
+                // without advancing the order version or re-judging a later
+                // business-date correction against the original arrival day.
+                $this->statusAppointments->associate($order, $snapshotId, null, null, $actorId, $ipAddress, $reason);
+            }
+        }
+    }
+
+    private function snapshotAppointmentId(OrderLifecycleSnapshot $snapshot): ?int
+    {
+        $payload = is_array($snapshot->snapshot) ? $snapshot->snapshot : [];
+        $snapOrder = is_array($payload['order'] ?? null) ? $payload['order'] : [];
+        $id = $snapOrder['appointment_id'] ?? ($payload['appointment']['id'] ?? null);
+
+        return $id === null || $id === '' ? null : (int) $id;
+    }
+
     private function assertActor(int $actorId, AccessContext $context): void
     {
         if ($context->systemExecution) {
@@ -1850,6 +1988,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 'original_name' => (string) $evidence->originalName,
                 'sha256' => hash('sha256', $evidence->contents),
             ], $data->evidence),
+            'appointment_id' => $data->appointmentId,
+            'appointment_arrived_at' => $data->appointmentArrivedAt?->setTimezone('Asia/Shanghai')->toIso8601String(),
         ]);
     }
 

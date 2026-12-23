@@ -52,6 +52,8 @@ return [
         'agent_ineligible' => '해당 소비 날짜에 에이전시의 협력 기간 또는 상태가 주문 등록을 허용하지 않습니다.',
         'forbidden' => '현재 계정에는 이 작업을 수행할 권한이 없습니다.',
         'invalid_state' => '현재 주문 상태에서는 이 작업을 수행할 수 없습니다.',
+        'status_reason_required' => '상태 변경 사유를 입력하세요.',
+        'legacy_completion_manual_review' => '이 주문에는 과거 완료/롤백 기록이 있지만 완전한 스냅샷이 없어 최초 완료로 처리할 수 없습니다. 먼저 orders:inspect-recovery로 읽기 전용 확인을 실행하고 수동 절차로 처리하세요. 시스템이 현재 날짜나 현재 요율로 이력 데이터를 덮어쓰지 않습니다.',
     ],
     'audit' => [
         'corrected' => '완료 주문이 정정되었습니다',
@@ -61,5 +63,7 @@ return [
         'reconfirmed' => '주문이 재확인 완료되었습니다',
         'restored_completion' => '주문이 원래 완료 상태로 복원되었습니다',
         'restored_original' => '휴지통에서 주문이 원래 완료 상태로 복구되었습니다',
+        'appointment_linked' => '주문이 과거 내원 기록과 연결되었습니다',
+        'appointment_backfilled' => '과거 내원 정보가 보완되어 주문에 연결되었습니다',
     ],
 ];
