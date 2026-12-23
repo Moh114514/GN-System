@@ -124,6 +124,40 @@
                         <flux:textarea wire:model="description" :label="__('permissions.description')" rows="2" />
                         <flux:textarea wire:model="reason" :label="__('permissions.reason')" rows="2" />
                     </div>
+
+                    @if ($statusCombos !== [])
+                        <div class="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-700 dark:bg-zinc-800/40" data-test="status-combos">
+                            <div>
+                                <h3 class="text-sm font-semibold text-zinc-900 dark:text-zinc-50">{{ __('permissions.status_combos.title') }}</h3>
+                                <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{{ __('permissions.status_combos.description') }}</p>
+                            </div>
+                            <div class="mt-3 grid gap-3 md:grid-cols-2">
+                                @foreach ($statusCombos as $comboPrefix => $combo)
+                                    <label
+                                        class="flex items-start gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/60 {{ $combo['enabled'] ? 'cursor-pointer' : 'opacity-70' }}"
+                                        wire:key="status-combo-{{ $comboPrefix }}-{{ $combo['checked'] ? 'on' : 'off' }}-{{ $combo['enabled'] ? 'on' : 'off' }}"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            class="mt-0.5 rounded border-zinc-300 text-teal-600 focus:ring-teal-500 dark:border-zinc-600 dark:bg-zinc-800"
+                                            data-test="status-combo-{{ $comboPrefix }}"
+                                            @if ($combo['enabled']) wire:click="toggleStatusCombo('{{ $comboPrefix }}')" @endif
+                                            @checked($combo['checked'])
+                                            @disabled(! $combo['enabled'])
+                                        />
+                                        <span class="min-w-0">
+                                            <span class="block font-medium text-zinc-900 dark:text-zinc-50">{{ __('permissions.status_combos.'.$comboPrefix.'.label') }}</span>
+                                            <span class="mt-0.5 block text-xs text-zinc-500 dark:text-zinc-400">{{ __('permissions.status_combos.'.$comboPrefix.'.description') }}</span>
+                                            @if (! $combo['enabled'])
+                                                <span class="mt-1 block text-xs text-amber-700 dark:text-amber-300">{{ __('permissions.status_combos.unavailable') }}</span>
+                                            @endif
+                                        </span>
+                                    </label>
+                                @endforeach
+                            </div>
+                            <p class="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{{ __('permissions.status_combos.scope_hint') }}</p>
+                        </div>
+                    @endif
                 </section>
             @endif
         @endif
