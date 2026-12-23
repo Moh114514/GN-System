@@ -23,9 +23,11 @@ ADR 一旦 Accepted 不直接改写决策内容。需要改变决策时新增 AD
 4. 同一编号只能存在一个 ADR 文件。
 5. 合并 Accepted ADR 时同步更新相关当前态架构文档和实现检查。
 
-下一个编号为 `0015`。订单登记与月结差额闭环见
+下一个编号为 `0016`。订单登记与月结差额闭环见
 [ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)；范围权限与系统执行见
 [ADR-0012（Accepted）](0012-scoped-rbac-and-system-execution.md)；经营日期合同、生命周期快照与
 原单恢复见 [ADR-0013（Accepted）](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)；
 月结与订单并发互斥、更正/回滚失败关闭与报表缓存一致性见
-[ADR-0014（Accepted）](0014-settlement-order-concurrency-and-fail-closed-guards.md)。
+[ADR-0014（Accepted）](0014-settlement-order-concurrency-and-fail-closed-guards.md)；
+未结算订单状态自由更正、回退前可恢复性、历史完成事实分类、无预约历史到院关联与直客付款锁定缺口的最小保护见
+[ADR-0015（Accepted）](0015-unsettled-order-status-transition.md)。

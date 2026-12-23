@@ -1,5 +1,21 @@
 # PR6 BD季度提成
 
+## 2026-12-23 未结算状态自由更正下的 BD 锁定（第四轮，本机分支，未发布）
+
+本节是 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 对 BD 季度提成的影响；季度规则、订单归属快照、人工调整、
+审核/确认状态机与更正差额算法不变。第四轮本机实现与完整门禁已通过（详见[项目状态](../project-status.md)顶部）；UAT/Production 未部署、未验收。
+
+- **BD 锁定纳入统一未结算守卫**：订单在 `bd_quarterly_commission_items` 中存在 `reviewed` 或 `confirmed` 季度明细，或
+  `bd_commission_adjustments` 中存在以该订单为来源的调整时，六个状态方向（`pending`/`completed`/`cancelled` 之间）及删除/恢复全部以 `bd_locked` 阻断，
+  超级管理员不能绕过；即使通过 `cancel`、`reopen`、`complete_existing`、`restore_completion` 或先取消/重开也不能绕过。
+- **仍不自动冲销/重算**：已审核/已确认季度或已有 BD 调整的订单状态转换/财务更正继续失败关闭；需按既有 BD 人工核对/调整流程处理，
+  不自动重算季度、不自动写冲销调整、不删除既有 BD 明细/调整。生命周期 `void_completed`/`rollback_completed` 不会对锁定季度产生冲销。
+- **与既有更正规则的关系**：`updatePending` 的 `bd_locked`、`BdQuarterlyCommissionService::onOrderCorrected` 的
+  `order_already_adjusted`/`correction_source_ambiguous`、`reviewed/confirmed` 不可重算/不可人工调整、目标季度只写 `draft/generated` 等规则保持不变；
+  本轮新增的是把相同锁定面扩展到全部未结算状态转换入口。
+- **只读盘点**：上线前用上线手册第 10 节 SQL 核对 reviewed/confirmed 明细占用、已有 BD 调整与跨季度/多 confirmed 来源历史异常；输出交业务/财务确认，
+  不自动清洗。BD 跨季度更正既有算法缺口继续保留为已知风险（ADR-0014）。
+
 ## 2026-10-30 发布状态
 
 候选 `v0.8.0-rc.1` 通过 RC 门禁，已离线部署到 UAT；候选迁移及服务健康检查通过。

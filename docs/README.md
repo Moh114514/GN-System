@@ -28,6 +28,8 @@
 - [ADR-0011：订单登记与月结差额闭环](adr/0011-order-registration-and-monthly-settlement-closure.md)
 - [ADR-0012：范围权限与系统执行（Accepted）](adr/0012-scoped-rbac-and-system-execution.md)
 - [ADR-0013：经营日期合同、订单生命周期快照与原单恢复（Accepted）](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)
+- [ADR-0014：月结与订单并发互斥、更正/回滚失败关闭与报表缓存一致性（Accepted）](adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)
+- [ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界（Accepted）](adr/0015-unsettled-order-status-transition.md)
 
 ## 模块实现
 

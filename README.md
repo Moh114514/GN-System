@@ -1,5 +1,48 @@
 # GN-System CRM
 
+## 2026-12-23 未结算订单状态自由更正（第四轮，本机分支，未发布）
+
+本机分支 `feature/order-lifecycle-date-consistency` 在第三轮基础上完成“未结算订单状态自由更正”的第四轮：
+**本机实现与完整本地门禁已通过；尚未合入、未创建 RC、未部署 UAT/Production，也未完成目标环境业务验收**。第四轮完整门禁与专项测试结果
+已回填到[项目状态](docs/project-status.md)顶部。第三轮记录保留在下节，未删除。
+
+- 决策与完整口径见 [ADR-0015](docs/adr/0015-unsettled-order-status-transition.md)；模块与运维同步更新
+  [订单生命周期动作、快照与原单恢复](docs/modules/order-lifecycle-recovery.md)、[订单中心](docs/modules/order-management.md)、
+  [Phase 5 月结/结算/提醒](docs/modules/phase-five-settlement-reminder.md)、[BD 季度提成](docs/modules/phase-six-bd-quarterly-commission.md)、
+  [报表口径](docs/modules/phase-six-reporting-configuration.md)、[上线手册](docs/operations/order-lifecycle-date-rollout.md)、
+  [完整运维手册](docs/operations/operations-manual.md)与[小白运维指南](docs/operations/beginner-operations-guide.md)。
+- **六方向统一入口**：订单详情页新增统一“更改订单状态”面板（`OrderStatusTransitionService`/`OrderStatusChangeData`）作为待完成/已完成/已取消之间
+  六个方向的主入口，未选目标时旧动作按钮保留兼容；复用 `complete_existing`、`cancel`、`rollback_completed`、`void_completed`、`reopen`、
+  `restore_completion`；`cancelled → completed` 同一事务一步完成（无快照首次确认；有快照且无业务差异/已有凭证→快照恢复，否则重新确认；
+  旧审计无快照阻断人工核查），不暴露 `pending` 中间态。权限：首次确认需 `orders.complete`，有快照重新确认/快照恢复需 `orders.restore_completion`
+  （重新确认不要求 `orders.complete`），来自已取消的完成路径均加 `orders.reopen`，重新确认财务差异加 `orders.correct`，缺/补凭证加 `order_evidence.upload`。
+- **严格未结算守卫覆盖全部方向**：任意状态 `settlement_items`（含草稿月结明细）、`settlement_adjustments`、BD `reviewed/confirmed`
+  明细或 BD 调整均阻断六方向及删除/恢复（`order_in_settlement`/`bd_locked`），超级管理员不能绕过；不能靠先取消/重开绕过。
+- **回退前可恢复性**：回退/作废写快照前校验有效到院、首次登记时间、直客/代理提成快照自洽、订单金额=明细合计
+  （`appointment_missing`/`first_registration_time_missing`/`commission_snapshot_invalid`/`order_items_amount_mismatch`）。
+- **历史三类与无预约关联**：`never_completed`/`snapshot`/`legacy_audit_no_snapshot` 分类；旧审计无快照走
+  `orders:inspect-recovery --order=<ID>` 人工核查，不用当前日期/费率覆盖；无预约历史订单按同客户同机构同消费日匹配到院候选，
+  唯一候选自动带入并需确认、多候选显式选择、无候选有权限提交真实到院时间补录并关联：优先当前/唯一一条缺到院时间的既有 `arrived/completed` 预约并写入时间，
+  没有可用既有记录（无记录或多条缺时间记录无法唯一确定）时新建 `status=arrived` 预约（`arrived_at`/`scheduled_at`=真实到院时间，`owner`=订单负责人/操作人，
+  `notes`=原因）；已有到院时间永不覆盖，禁止用客户档案最新 `arrived_at` 猜测；既有预约补录/关联写 `appointment_associated`、新建预约补录写
+  `appointment_backfilled` 审计；新订单规则不放宽。
+- **直客付款锁定缺口**：直客没有付款/结算锁定模型，`active`/`voided` 不代表已付款/已追回；本轮只做最小保护
+  （快照+旧 `voided`/恢复新增 `active` 可追溯、回退前提成快照校验、高风险权限+原因+审计、统一面板顶部直客订单显示
+  `data-test="status-direct-warning"` 即 `direct_payment_gap_title/hint` 提示“先与财务确认/已发放需人工追回”、只读台账盘点；
+  旧 `action-preview`/`OrderEdit` 尚未显示同一提示）。
+  **完整付款状态机/对账不在本轮，须另立 ADR**；系统仍无法知道提成是否已线下发放，上线前财务必须按上线手册第 10 节逐笔核对。
+- **权限方案 A + 快捷组合**：不新增权限键，角色权限页在“未结算订单状态管理”下新增“线下订单（offline）/直客订单（direct）”两组快捷勾选，
+  批量选中/移除对应五个既有权限（并清理其待保存 scope 草稿），不改变其它权限；仅当前账号可编辑范围覆盖五键时启用（高风险键通常仅超管可批量选择）；
+  已选键保留允许内原 scope、其余复用同 prefix 订单 scope、无则取最低允许范围（优先 `own`），不扩大数据范围；仍走既有预览/保存/高风险校验，不替代功能开关。
+- **本轮无新增 migration、环境变量、依赖或权限键**；仍使用 `ORDER_LIFECYCLE_RECOVERY_ENABLED` 与
+  `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`（默认 `false`）分阶段开启；旧 `cancel`/`reopen`/已取消删除/恢复保留但同样受严格未结算守卫约束。
+  新增中韩文案（仓库仍仅 `zh_CN`/`ko_KR`）。上线/权限/回退步骤与只读盘点 SQL 见[上线手册](docs/operations/order-lifecycle-date-rollout.md)第 10–11 节。
+- **本机验证（2026-12-23）**：`docker compose exec -T app composer ci:check` exit 0（624.73s）：docs check 59 Markdown/15 ADRs、Pint 745 files PASS、
+  PHPStan 604/604 paths 0 errors、PHPUnit **916 passed / 10,702 assertions**（第三轮基线 875/9,825 → 新增 41 tests / +877 assertions）、ModuleBoundary 1 passed；
+  `docker compose exec -T vite npm run build` exit 0（597 modules；JS 1,118.59 kB/gzip 370.71 kB、CSS 304.93 kB/gzip 43.20 kB，保留 >500kB 提示）。
+  新增 `OrderStatusTransitionTest`（23/482）、`OrderStatusTransitionUiTest`（7/91）、`RolePermissionStatusComboTest`（11/304）；3 个旧测试夹具/断言调整后回归通过（详见项目状态顶部）。
+  本轮无新增 migration/env/dependency/permission keys，`.env` 两开关未改（默认 `false`）。**UAT/Production 未部署、未迁移、未验收；本机结果不代表目标环境已验证。**
+
 ## 2026-12-22 订单日期口径与生命周期恢复（本机分支，未发布）
 
 本机分支 `feature/order-lifecycle-date-consistency`（基线 `develop` / `5ff0150`，第二/三轮基于 `d9024b0`）

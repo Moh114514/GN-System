@@ -1,5 +1,54 @@
 # 订单中心
 
+## 2026-12-23 未结算订单状态自由更正（第四轮，本机分支，未发布）
+
+本节是 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 的页面与操作口径，覆盖下文较早日期中
+“状态编辑入口分散/需先重开后完成”等描述；第三轮动作化与快照记录保留在下文 2026-12-22 小节。
+第四轮本机实现、测试与完整门禁已通过（详见[项目状态](../project-status.md)顶部）；UAT/Production 未部署、未验收。
+
+- **统一“更改状态”入口**：订单详情页新增“更改订单状态”统一面板（`data-test="status-transition-panel"`，`OrderStatusTransitionService::panel()` /
+  `OrderDetail::changeOrderStatus`），按当前状态列出其余两个目标状态（三状态两两转换即六方向；同状态不算转换），可用性、阻断原因与预览来自服务端；
+  页面不自行判断或绕过。未选目标时旧按动作按钮/预览保留兼容，选择目标后旧按钮区隐藏、由统一面板预览并提交；确认后携带
+  `expectedVersion`/`requestId` 经 `OrderManagementWorkspace::changeStatus(OrderStatusChangeData)` 一次提交；不提供仅改数据库状态的隐藏字段，
+  旧按动作接口/`changeStatus` 仅作兼容并受同一服务/守卫约束。
+- **六方向复用既有动作**：待完成→已完成（`complete_existing`）；待完成→已取消（`cancel`）；已完成→待完成（`rollback_completed`）；
+  已完成→已取消（`void_completed`）；已取消→待完成（`reopen`）；已取消→已完成一步完成（由 `OrderStatusTransitionService` 按
+  `OrderCompletionHistoryClassifier` 分类与快照差异/凭证选择：无快照首次确认走 `complete_existing`；有快照且无业务差异、已有凭证走
+  `restore_completion`；有快照但有差异或缺凭证走 `complete_existing` 重新确认；同一事务、不暴露待完成中间态，旧审计无快照阻断为
+  `legacy_completion_manual_review`）。**权限**：首次确认只要求 `orders.complete`；有快照重新确认或快照恢复要求 `orders.restore_completion`
+  （不要求 `orders.complete`）；来自已取消的完成路径均追加 `orders.reopen`；重新确认财务字段变化加 `orders.correct`，缺/补凭证加 `order_evidence.upload`。权限与开关组合见
+  [生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)
+  顶部第四轮小节；恢复/组合开关仍沿用既有 `ORDER_LIFECYCLE_RECOVERY_ENABLED`/`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`，默认 `false`。
+- **严格未结算守卫覆盖所有方向**：任意状态结算明细（含草稿月结明细）、结算差额、BD `reviewed`/`confirmed` 明细或 BD 调整都会阻断六个方向
+  及删除/恢复，返回 `order_in_settlement`/`bd_locked`，超级管理员不能绕过；不能通过“先取消/重开再改状态”规避。需先在既有月结/BD 流程处理引用。
+  关闭开关只停止新动作，不关闭财务守卫；旧 `cancel`/`reopen`/`soft_delete`/`restore` 也受约束。
+- **回退/作废前先校验可恢复**：已完成订单回退（`rollback_completed`）或作废（`void_completed`）写快照前必须有效到院/预约、`completed_at` 非空、
+  自洽的直客/代理提成快照、金额不小于 1 且存在明细时金额等于明细合计；否则以 `appointment_missing`、`first_registration_time_missing`、
+  `commission_snapshot_invalid`、`order_items_amount_mismatch` 阻断，不写快照、不改账。`delete_with_effects` 删除已完成保留既有快照/撤销与
+  严格未结算守卫，本轮可恢复性前置校验只加在回退/作废（恢复阶段仍按快照完整性/人工核查失败关闭）。
+- **历史完成事实三类**：从未完成走首次确认；有未消费快照走快照恢复/重新确认，保留原订单与首次登记时间、原直客费率/负责人；
+  仅历史审计无快照的旧回退以 `legacy_completion_manual_review` 阻断，使用只读 `orders:inspect-recovery --order=<ID>` 人工核查，
+  不套用当前日期/当前费率/客户档案到院时间，也不自动执行存量恢复。
+- **无预约历史订单到院关联**：订单缺有效到院/预约时，在预览/确认中按同客户、同机构、同消费日（上海自然日）列出 `arrived/completed` 且
+  `arrived_at` 非空的到院候选；唯一候选自动带入并需确认、多候选必须显式单选、无候选时由有权限人员提交**真实到院时间**补录。
+  补录优先写入当前关联或唯一一条同客户/同机构、`arrived/completed` 且缺 `arrived_at` 的既有预约；若没有可用既有记录（无记录或
+  多条缺时间记录无法唯一确定），则**新建一条 `status=arrived` 的预约**（`arrived_at`/`scheduled_at`=真实到院时间上海墙钟，`owner` 取订单负责人或操作人，
+  `notes`=原因）并关联订单；显式 `appointmentId` 无效/不匹配才以 `appointment_not_found` 拒绝。已有 `arrived_at` 永不覆盖，不用客户档案最新
+  `arrived_at` 猜测。既有预约补录/关联写 `appointment_associated` 审计，新建预约补录写 `appointment_backfilled` 审计；均与状态动作同一事务、
+  不推进 `orders.updated_at`、失败回滚；新登记/首次完成仍要求有效预约与到院日=消费日，不放宽。
+- **直客付款缺口与提示**：直客提成没有付款/结算锁定模型，系统无法判断 `active` 提成是否已线下发放。回退/作废/恢复会保留快照并把旧提成
+  置 `voided`、恢复时新增 `active`；统一“更改订单状态”面板顶部对直客订单显示 `data-test="status-direct-warning"` 与
+  `orders.detail.direct_payment_gap_title/hint`（zh/ko：无法判断是否已线下发放、先与财务确认、旧记录置 `voided`/恢复按原快照重建 `active`、
+  已发放需人工追回或核对），UI 测试已断言；同时要求高风险权限、原因码/原因与审计。**残余**：旧 `action-preview`/`OrderEdit` 尚未显示同一提示，
+  后续统一或引导使用统一面板。完整付款状态机/对账不在本轮，不得把本轮保护表述为已实现直客付款锁定
+  （详见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 第 6 条）。
+- **权限方案 A + 快捷组合**：不新增权限键，复用 `orders.complete`、`rollback_completed`、`cancel`、`reopen`、`restore_completion`；
+  角色权限页在“未结算订单状态管理”下新增“线下订单（offline）”与“直客订单（direct）”两个快捷勾选，批量选中/移除（并清理其 scope 草稿）该 prefix 五项，
+  不改变其它权限；已选键允许范围内保留原 scope、否则复用同 prefix 订单 scope、无可复用取最低允许范围（优先 `own`），不扩大数据范围；
+  仅当前账号可编辑范围覆盖五键时启用（高风险键通常仅超管可批量选择），其余禁用并提示；仍走既有预览/保存/高风险确认，非管理员不可操作。
+- **兼容与旧入口**：旧按动作端点/`changeStatus` 保留但走同一服务端守卫；已取消订单删除/恢复、回收站恢复为已取消/恢复原状态继续可用并受统一财务守卫。
+  本轮无新增 migration/环境变量/依赖/权限键，仅新增中韩文案；第四轮新增/调整测试与完整本机门禁已通过（详见[项目状态](../project-status.md)顶部），UAT/Production 未验证。
+
 ## 2026-12-22 经营日期与生命周期动作（本机，未发布）
 
 本节为当前订单中心动作、详情页和日期口径的现状，覆盖下文较早日期中“不提供人工完成入口”“已完成订单不允许取消/删除”等历史描述；

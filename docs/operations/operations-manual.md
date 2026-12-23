@@ -1,5 +1,50 @@
 # GN-System 完整运维手册
 
+## 2026-12-23 第四轮：未结算订单状态自由更正（本机分支，未发布）
+
+- 状态：第四轮在 `feature/order-lifecycle-date-consistency` 分支基于第三轮继续实现，**本机实现与完整本地门禁已通过**（`ci:check` exit 0：916 passed/10,702 assertions；
+  `npm run build` exit 0：597 modules；详见[项目状态](../project-status.md)顶部）；尚未合入、未打 RC、未部署 UAT/Production，未完成目标环境验收。
+  第三轮记录保留在下节，不得因本轮删除。
+- 变更范围：**无新增 migration、环境变量、依赖或权限键**。新增/调整六方向“更改订单状态”统一面板（`OrderStatusTransitionService`/`OrderStatusChangeData`，
+  未选目标时旧动作按钮保留兼容；复用 `complete_existing`/`cancel`/
+  `rollback_completed`/`void_completed`/`reopen`/`restore_completion`）、严格未结算守卫覆盖全部方向（任意 `settlement_items` 含草稿月结明细、
+  `settlement_adjustments`、BD `reviewed/confirmed` 明细或 BD 调整均阻断，返回 `order_in_settlement`/`bd_locked`，超管不能绕过）、回退/作废前可恢复性校验
+  （`appointment_missing`/`first_registration_time_missing`/`commission_snapshot_invalid`/`order_items_amount_mismatch`）、历史完成三类分类
+  （`never_completed`/`snapshot`/`legacy_audit_no_snapshot`，旧审计无快照阻断为 `legacy_completion_manual_review` 并走只读核查）、无预约历史订单到院候选/
+  唯一候选自动带入并确认、多候选显式选择、无候选有权限提交真实到院时间补录并关联（优先当前/唯一缺时间既有到院预约；无可用既有记录则新建 `status=arrived` 预约，
+  审计为 `appointment_backfilled`；既有预约补录/关联为 `appointment_associated`；不覆盖已有到院时间；禁止用客户档案最新 `arrived_at`）、直客付款缺口最小保护
+  （统一面板顶部对直客订单显示 `data-test="status-direct-warning"` + `orders.detail.direct_payment_gap_title/hint`；旧 `action-preview`/`OrderEdit` 未显示同一提示，列为残余）、
+  角色权限页“未结算订单状态管理”下“线下订单（offline）/直客订单（direct）”快捷组合、
+  订单详情统一“更改订单状态”面板与 zh_CN/ko_KR 文案。决策见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md)。
+- 开关与权限：沿用 `ORDER_LIFECYCLE_RECOVERY_ENABLED`（待完成→已完成、已完成→待完成、已取消→已完成、原单恢复）与
+  `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED`（已完成→已取消/作废、组合删除），默认均 `false`；`cancel`/`reopen` 仍不需要开关但受严格未结算守卫约束。
+  修改开关后必须重建 app/queue/scheduler 容器并 `optimize:clear`、`queue:restart`；分阶段仍按[上线手册](order-lifecycle-date-rollout.md)第 5 节。
+  角色权限页快捷组合不是新权限键：勾选批量授予对应 prefix 的 `orders.complete`/`rollback_completed`/`cancel`/`reopen`/`restore_completion`，
+  取消仅移除五项及其待保存 scope 草稿，不改变其它权限；已选键在允许内保留原 scope，否则复用同 prefix 订单 scope，无可复用取最低允许范围（优先 `own`），
+  **不得扩大数据范围**；仅当前账号可编辑范围覆盖全部五键时启用（高风险键通常仅超级管理员可批量选择），不可用/只读时禁用并提示；
+  必须通过既有权限预览/保存/高风险校验与审计，不直接改权限表；授权不等于开启开关。
+  动作权限按路径：首次确认（无快照）需 `orders.complete`；有快照重新确认或快照恢复需 `orders.restore_completion`（重新确认不要求 `orders.complete`）；
+  来自 `cancelled` 的完成路径均需 `orders.reopen`；重新确认财务字段变化加 `orders.correct`，缺/补凭证加 `order_evidence.upload`。
+- 直客付款锁定缺口（必须向业务/财务说明）：直客没有付款/退款/对账/结算锁定模型，`direct_order_commissions` 的 `active`/`voided` 不代表已付款/已追回；
+  系统无法判断提成是否已线下发放。本轮仅提供快照保留原费率/负责人/首次登记时间、旧 `voided` 留存、恢复新增 `active`、回退前 `commission_snapshot_invalid`
+  校验、高风险权限+原因+审计、统一“更改订单状态”面板顶部对直客订单显示 `data-test="status-direct-warning"` 与 `orders.detail.direct_payment_gap_title/hint`
+  （zh/ko：无法判断是否已线下发放、先与财务确认、旧记录置 `voided`/恢复按原快照重建 `active`、已发放需人工追回或核对；UI 测试断言）、只读盘点等最小保护；
+  **完整付款状态机与对账不在本轮，须另立 ADR**。**残余**：旧 `action-preview` 与 `OrderEdit` 尚未显示同一提示，后续统一或引导使用统一面板；
+  旧预览执行直客操作时须人工提醒财务核对。
+  上线前财务必须按上线手册第 10 节 SQL 逐笔核对直客提成发放台账；未核对不得开放相关权限/开关。UAT 验收时需在直客订单的统一面板实际看到上述提示文案。
+- 只读核查：`php artisan orders:inspect-recovery --order=<ID> [--json]`（历史候选/缺失字段/阻断原因/既有 A/B/C 分类；不写表/缓存/文件）；
+  `php artisan app:business-anomalies`（月结/BD 占用、直客重复 `active`、缺消费日、回退无快照、同到院日期冲突等只读项）。第四轮新增上线前只读 SQL 见
+  [上线手册](order-lifecycle-date-rollout.md)第 10 节；存量旧回退不自动恢复，不用当前日期/费率/客户档案到院时间覆盖。
+- 部署/回退：按标准不可变 RC 流程部署同一提交 app/web 镜像并重启 queue/scheduler；无第四轮 migration。上线前备份数据库/私有文件并验证可还原，
+  完成第四轮只读盘点、财务直客台账确认与业务月结/BD 占用确认。优先通过关闭两个开关止损；权限组合可在角色权限页撤回五项并走保存/审计；
+  代码回退前确认无依赖 `cancelled → completed` 一步完成/新分类提示的在途需求，旧镜像不识别新路径/阻断码；禁止删快照/审计/提成历史、改表或用 SQL 代替入口。
+  完整验收项（第 6 节 13–20）与回退说明见[上线手册](order-lifecycle-date-rollout.md)与[生命周期文档](../modules/order-lifecycle-recovery.md)。
+- 本机验证（2026-12-23）：`docker compose exec -T app composer ci:check` **exit 0**（624.73s）：docs check 59 Markdown/15 ADRs、Pint 745 files PASS、
+  PHPStan 604/604 paths 0 errors、PHPUnit **916 passed/10,702 assertions**（基线 875/9,825，新增 41 tests/+877 assertions）、ModuleBoundary 1 passed；
+  `docker compose exec -T vite npm run build` **exit 0**（597 modules；JS 1,118.59 kB/gzip 370.71 kB、CSS 304.93 kB/gzip 43.20 kB）。
+  新增 `OrderStatusTransitionTest` 23/482、`OrderStatusTransitionUiTest` 7/91、`RolePermissionStatusComboTest` 11/304；3 处旧测试调整与 53 项回归通过；
+  失败基线复现记录见[项目状态](../project-status.md)顶部。**目标环境 UAT/Production 未部署、未迁移、未验收；本机结果不代表目标环境已验证。**
+
 ## 2026-12-22 订单日期口径与生命周期恢复（本机分支，未发布）
 
 - 状态：分支 `feature/order-lifecycle-date-consistency` 完成本机实现与完整门禁，尚未合入、未打 RC、未部署；

@@ -1,5 +1,24 @@
 # Phase 6 多维查询、数据看板与配置中心
 
+## 2026-12-23 未结算状态自由更正对报表口径的影响（第四轮，本机分支，未发布）
+
+第四轮“未结算订单状态自由更正”决策见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md)。
+本轮**不改变**经营日期字段、`date_field` 白名单、默认 `occurred_on`、9 列导出格式、`_export_meta`/`_authorization_manifest`、
+看板缓存 `v14` 键或 `occurred_on` 统计口径；本机实现与完整门禁已通过（详见[项目状态](../project-status.md)顶部），UAT/Production 未验证。
+
+- **完成/取消集合变化按统一口径重算**：`pending → completed`、`cancelled → completed` 只有在通过到院、凭证、消费日、直客费率/提成快照等既有校验后才成为有效完成订单，
+  报表/看板沿用“有效完成且 `occurred_on` 非空”的统一谓词；`completed → pending`/`completed → cancelled` 等不再计入。无业务差异的 `snapshot` 恢复按原快照消费日、
+  原负责人与原费率恢复；有差异的重新确认保留原首次登记时间与原费率依据，只按既有更正规则处理显式确认的消费日/金额并留痕；
+  不会把旧审计无快照历史当作首次完成去套用当前日期/当前费率。首次完成以本次确认形成的真实消费日/登记事实为准。
+- **缺消费日与完成时间口径不变**：缺 `occurred_on` 的完成订单仍不纳入默认经营统计；`completed_at` 仍按 `completion_precision` 解释且不改历史值；
+  `cancelled → completed` 的首次完成路径若从有效关联到院日推导消费日，必须等于到院日（上海自然日），不会凭空补造消费日。
+- **缓存失效沿用提交后版本**：六方向写成功后继续通过 `ReportDataVersion::bumpAfterCommit()` 在最外层事务提交后递增共享数据版本，
+  使看板 `v14` 快照失效；不给状态转换新增缓存键、不直接清缓存、不改变 `diagnostics.missing_occurred_on` 或 `interval_repeat_customers`。
+- **直客提成看板/费率不变**：直客提成仍按首次登记时点与快照选择费率/归属月份；回退/作废保留旧 `voided`、恢复按快照新增 `active`，
+  直客提成看板与“首次登记时间”字段继续按既有规则读取；完整直客付款/对账状态不在报表与看板范围（缺口见 ADR-0015 第 6 条）。
+- 回归范围覆盖 `ReportDateConsistencyTest`、`ReportRegistrationTimezoneTest`、`ReportCacheInvalidationTest`、`DashboardTest`、
+`PhaseSixReportingConfigurationTest` 及既有提成/月结回归；第四轮本机新增/调整测试与完整门禁已通过，失败基线复现记录见[项目状态](../project-status.md)顶部。
+
 ## 2026-12-22 经营日期口径、看板缓存与导出口径（本机，未发布）
 
 本节覆盖下文较早日期中“默认按成交/登记时间”“看板营收按 `completed_at`”“缓存键 `v13`”等历史描述，
