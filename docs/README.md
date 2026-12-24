@@ -8,7 +8,8 @@
 > 当前阶段（2026-12-24）：第五轮“订单详情弹窗化、原因策略与无到院历史单撤销”在本机 `feature/order-lifecycle-date-consistency`
 > 分支工作区完成实现；本机完整门禁（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、PHPUnit 960 passed/17,877 assertions、ModuleBoundary 1）、
 > 前端构建（597 modules）与浏览器验收（12 张截图；只读 45/45、写流程 37/38、服务层 16/16、探针 5/5）已完成；本机开发库 `gn_system` 已执行新 migration 并显示 `Ran`；
-> 当前工作区尚未 commit/push（准备提交），推送后更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
+> 本轮已本地提交 `d27ef02`（代码/迁移/测试等）与 `8e18b38`（ADR-0016 与文档），本次文档回填另以 docs-only 提交入库；但**因本机到 GitHub 网络不可达，`git push` 失败、尚未推送**（pre-push hook 未运行，lead 将在交付前重试）；
+> 推送后将更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），当前 PR #88 仍为上一轮状态/未合并、本轮 GitHub CI 未触发；尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
 > 决策见 [ADR-0016（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)；完整验证记录见[项目状态](project-status.md)顶部。
 
 | 文档 | 用途 | 权威程度与维护责任 |

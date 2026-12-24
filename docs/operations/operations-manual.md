@@ -4,10 +4,10 @@
 
 - 状态：第五轮在 `feature/order-lifecycle-date-consistency` 分支工作区完成实现。**本机实现、完整自动化门禁与浏览器验收均已完成并通过**：`docker compose exec -T app composer ci:check` 全部子步骤 PASS
   （日志 `.codex-temp-php/round5-ci2.log`：docs **61 Markdown/16 ADRs**、Pint **751 files**、PHPStan **606/606 0 errors**、ModuleBoundary **1 passed (1 assertion)**、PHPUnit **960 passed / 17,877 assertions** 565.53s、无失败/跳过）；
-  `docker compose exec -T vite npm run build` 成功（**597 modules transformed**，1m 29s；CSS 307.83 kB/gzip 43.54 kB、JS 1,118.59 kB/gzip 370.71 kB；manifest 22:05:48 更新；日志 `.codex-temp-php/round5-build.log`）。
-  PowerShell 包装因 docker stderr 的 git dubious ownership/PHPUnit cache 权限警告显示 exit 1，composer 链无 `Script ... returned with error code`，各步骤均 PASS；构建日志明确 `✓ built`；干净退出码由 lead 复跑确认。
+  `docker compose exec -T vite sh -lc 'npm run build …; echo BUILD_EXIT=$?'` → **BUILD_EXIT=0**（`✓ built in 52.82s`；第二次运行同样成功；**597 modules transformed**；CSS 307.83 kB/gzip 43.54 kB、JS 1,118.59 kB/gzip 370.71 kB，产物为 22:05 版本；日志 `.codex-temp-php/round5-build.log`）。
+  PowerShell 直接包装因 docker stderr 的 git dubious ownership/PHPUnit result cache 权限警告显示 exit 1，composer 链无 `Script ... returned with error code`，各子步骤均 PASS（result cache 权限警告不影响测试通过）；**pre-push hook 因网络失败未执行**（本地全量门禁已单独通过）；直接 PowerShell 包装 `npm run build` 的 exit 1 亦属 docker stderr 提示，`BUILD_EXIT=0` 已复跑确认。
   **本机开发库 `gn_system` 已执行 `php artisan migrate`，`2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes` 状态为 `Ran`（batch 38）；UAT 与 Production 未执行、未操作、未部署、未验收。**
-  **当前工作区尚未 commit/push（准备提交），推送后更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），实际 commit hash/PR 运行结果以 lead 最终交付说明为准；尚未合入 `develop`/`main`、未创建 RC**；
+  **本轮已本地提交 `d27ef02 feat(order): unify detail transitions and allow no-arrival reversal` 与 `8e18b38 docs: record ADR-0016 and fifth-round rollout verification`，本次文档回填另以 docs-only 提交入库；`git push origin feature/order-lifecycle-date-consistency` 因本机到 GitHub 网络不可达失败（`schannel: failed to receive handshake, SSL/TLS connection failed`；`git ls-remote` 失败；`curl https://github.com` 超时 HTTP 000），pre-push hook 未运行、尚未推送，lead 将在交付前重试；推送后将更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），当前 PR #88 仍为上一轮状态/未合并、本轮 GitHub CI 未触发；尚未合入 `develop`/`main`、未创建 RC**；
   第四轮及更早记录保留在下文，不得因本轮删除。目标环境操作必须由管理员按[上线手册](order-lifecycle-date-rollout.md)第 12–13 节执行，不能把本机结果表述为目标环境已验证。
 - 变更范围：**新增 migration `2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes.php`**（仅扩展 `order_lifecycle_snapshots_reason_code_check` 为 8 码；
   `down()` 在存在 `no_arrival`/`customer_cancel`/`customer_request` 记录时抛 `RuntimeException` 拒绝自动回滚；无新码时恢复旧五码 CHECK；`up()` 可重复执行）。

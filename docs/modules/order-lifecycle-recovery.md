@@ -6,8 +6,8 @@
 [ADR-0015](../adr/0015-unsettled-order-status-transition.md)；第五轮“订单详情弹窗化、原因策略与无到院历史订单撤销边界”见
 [ADR-0016](../adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 与下文顶部小节。代码和自动化测试在
 `feature/order-lifecycle-date-consistency` 分支工作区；第五轮本机开发库 `gn_system` 已执行新 migration（`Ran` batch 38），本机完整门禁与浏览器验收已通过
-（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules；详见[项目状态](../project-status.md)顶部）；
-当前工作区尚未 commit/push（准备提交），推送后更新既有 PR #88（本轮不新建 PR）；UAT/Production 尚未部署、未迁移、未验收。
+（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules、`BUILD_EXIT=0`；详见[项目状态](../project-status.md)顶部）；
+本轮已本地提交 `d27ef02` 与 `8e18b38`（本次文档回填另以 docs-only 提交入库）；因本机到 GitHub 网络不可达尚未推送成功（pre-push hook 未运行、PR #88 仍为上一轮状态/未合并、本轮 CI 未触发），推送后将更新既有 PR #88（本轮不新建 PR）；UAT/Production 尚未部署、未迁移、未验收。
 
 ## 2026-12-24 第五轮：详情弹窗、原因策略与无到院历史单撤销（本机分支，未发布）
 
