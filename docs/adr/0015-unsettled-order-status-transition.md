@@ -5,6 +5,15 @@
 - 关联：[ADR-0010](0010-formal-order-facts-and-bd-commission-history.md)、[ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)、[ADR-0012](0012-scoped-rbac-and-system-execution.md)、[ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、[ADR-0014](0014-settlement-order-concurrency-and-fail-closed-guards.md)
 - 边界：本 ADR 在 ADR-0013/0014 的已有快照账本、经营日期合同、财务失败关闭、并发锁与直客提成模型上补齐“未结算订单状态自由更正”。**不新增数据库表/列/migration、环境变量、Composer/npm 依赖或权限键；不修改历史 `completed_at`、`occurred_on` 统计口径、直客按首次登记时间选择费率的规则，也不改写既有结算/BD/提成事实。** 第四轮实现与测试状态单独记录在[项目状态](../project-status.md)顶部，未在 UAT/Production 验证。
 
+> **第五轮修订提示（2026-12-24）**：本 ADR 记录第四轮已生效的决策，历史文本不重写。第五轮由
+> [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订以下部分，阅读时以 ADR-0016 为准：
+> 订单详情入口由“首屏统一面板 + 旧按钮兼容”改为“标题右侧入口 + 弹窗、移除旧按钮/旧预览/全局阻断聚合”；
+> 原因规则改为“普通动作只要求原因类型、说明选填；首次完成无需原因；`other`/补录到院/财务更正必须说明”；
+> `rollback_completed`/`void_completed`/`delete_with_effects` 不再要求有效到院（恢复/重新确认仍要求真实到院与凭证）；
+> `delete_with_effects` 纳入回退前可恢复性校验（修订第 3 条末尾“不在该前置校验范围”的表述）；
+> 新增 migration `2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes.php` 扩展原因码（修订“无新增 migration”的范围）。
+> 其余六方向动作映射、权限方案 A、严格未结算守卫、历史三类分类、到院候选/补录、直客付款缺口边界与并发/幂等/缓存决策继续有效。
+
 ## 背景
 
 第三轮后，订单生命周期已经动作化并具备快照账本、原单恢复、财务失败关闭和并发互斥（ADR-0013/0014）。但“未结算订单的状态可以自由更正”仍存在以下断层：
@@ -21,7 +30,7 @@
 
 ### 1. 六方向统一入口与动作复用
 
-在订单详情页提供统一的“更改订单状态”面板（`data-test="status-transition-panel"`），服务端新增 `OrderStatusTransitionService`（输入 `OrderStatusChangeData`）作为六方向编排入口：它按当前状态与目标状态映射到既有动作，经 `OrderStatusGuard`/`OrderLifecycleActionEvaluator` 校验并由 `OrderLifecycleGateway` 写入；不新增直接改 `orders.status` 的接口或 Livewire 动作。既有按动作按钮/预览在未选择目标时保留兼容，选择统一面板目标后隐藏旧按钮区，最终均走同一服务端守卫。六个方向与复用动作如下：
+在订单详情页提供统一的“更改订单状态”面板（`data-test="status-transition-panel"`），服务端新增 `OrderStatusTransitionService`（输入 `OrderStatusChangeData`）作为六方向编排入口：它按当前状态与目标状态映射到既有动作，经 `OrderStatusGuard`/`OrderLifecycleActionEvaluator` 校验并由 `OrderLifecycleGateway` 写入；不新增直接改 `orders.status` 的接口或 Livewire 动作。~~既有按动作按钮/预览在未选择目标时保留兼容，选择统一面板目标后隐藏旧按钮区~~（**第五轮由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订**：页面改为标题右侧“更改状态/更多操作”入口与独立弹窗，旧按动作按钮/预览/完成面板/原因区不再渲染；旧后端接口与 `changeStatus` 仅保留服务端兼容），最终均走同一服务端守卫。六个方向与复用动作如下：
 
 | 原状态 → 目标状态 | 复用动作/服务 | 所需权限（按 `offline`/`direct` 前缀） | 开关 | 关键校验与效果 |
 |---|---|---|---|---|
@@ -36,6 +45,7 @@
 - 六方向只适用于未删除的有效订单（`pending/completed/cancelled`）；同状态不是转换方向；回收站内的 `restore`（恢复为 `cancelled`）、`restore_original`（恢复原完成状态）、删除已完成/任意状态等继续使用既有入口，并同样受统一未结算守卫与财务锁定约束。
 - 既有按动作拆分的服务方法/旧端点继续保留并接受相同守卫；旧 `changeStatus` 仅作兼容转发，不得绕过 `OrderLifecycleActionEvaluator`、权限、版本、幂等或财务校验。
 - 动作可用性判断顺序保持 `feature_disabled` 优先、随后权限，再展示阻断原因；`forbidden` 时不向调用方泄露结算/BD 财务摘要。
+- 原因填写规则**第五轮由 ADR-0016 修订**：本 ADR 及第四轮实现中“所有动作必须填写原因说明、`other` 等均须填写原因”的规则不再适用；现行为普通动作只要求选择原因类型、说明选填（选 `other`、补录真实到院、重新确认财务字段更正时说明必填），正常首次完成无需原因，`no_arrival`/`customer_cancel`/`customer_request` 为新增可用原因码。
 
 ### 2. 严格未结算守卫（全部方向）
 
@@ -52,7 +62,7 @@
 
 ### 3. 回退前可恢复性校验
 
-`completed → pending`（`rollback_completed`）与 `completed → cancelled`（`void_completed`）在写入完成快照前，必须先通过可恢复性校验；任一项不满足即失败关闭，不写快照、不改订单/提成/提醒/审计。阻断码与含义：
+`completed → pending`（`rollback_completed`）与 `completed → cancelled`（`void_completed`）在写入完成快照前，必须先通过可恢复性校验；任一项不满足即失败关闭，不写快照、不改订单/提成/提醒/审计。**第五轮由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订**：`appointment_missing` 不再作为回退/作废/删除的前置阻断（仅恢复/重新确认要求真实到院与凭证）；`delete_with_effects` 删除已完成纳入同一回退前可恢复性校验。下表保留第四轮决策口径：
 
 | 阻断码 | 条件 | 处理边界 |
 |---|---|---|
@@ -63,7 +73,7 @@
 
 - 回退前校验还应保留既有 `order_in_settlement`、`bd_locked`、`duplicate_active_commission` 等阻断；任一失败都不得产生部分快照或半清理状态。
 - 校验通过后才允许 `buildSnapshot` 并消费；快照保存原首次登记时间与精度、原消费日/金额/明细、原负责人/原直客费率与规则快照、原到院与提成摘要，使恢复时无需使用当前日期或当前费率。
-- `delete_with_effects` 删除已完成订单不是六方向入口，继续使用既有快照/撤销与严格未结算守卫；本轮可恢复性前置阻断加在 `rollback_completed`/`void_completed` 上，删除已完成路径不在该前置校验范围（仅对直客多条 active 等既有校验继续生效）；其快照恢复仍按快照完整性与人工核查失败关闭。是否将同一前置校验扩展到删除已完成，由后续变更/lead 评估。
+- `delete_with_effects` 删除已完成订单不是六方向入口，继续使用既有快照/撤销与严格未结算守卫；第四轮可恢复性前置阻断只加在 `rollback_completed`/`void_completed` 上，删除已完成路径不在该前置校验范围（仅对直客多条 active 等既有校验继续生效）；其快照恢复仍按快照完整性与人工核查失败关闭。**（第五轮已由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订：删除已完成现与回退/作废共用同一回退前校验，待完成/已取消删除补齐金额明细与提成异常检查。）**
 
 ### 4. 历史完成事实三类区分
 
@@ -90,7 +100,7 @@
    - 未给出 `appointmentId` 但给出 `arrivedAt`：先尝试可用既有记录——当前订单关联的 `arrived/completed` 预约（即使已到院也可作为当前关联），否则同客户/同机构下唯一一条 `arrived/completed` 且 `arrived_at` 为空的预约；写入/沿用真实到院时间并关联。若不存在可用既有记录（包括无记录、多条缺时间记录无法唯一确定），则**新建一条预约**：同客户、同机构，`status=arrived`，`arrived_at` 与 `scheduled_at` 均为提交的真实到院时间（`Asia/Shanghai` 墙钟），`owner_id` 取订单负责人（不存在/无效时回退操作人），`notes` 记录原因，并关联订单。
    - 校验不变：到院时间非空、不晚于业务当前时间、消费日非空时上海自然日到院日等于消费日；**禁止**用客户档案最新 `arrived_at`、`created_at`、当前时间或推测时间充当到院事实；已有 `arrived_at` 永不覆盖（提交不同日期视为矛盾事实，以 `orders.errors.legacy_arrival_locked` 拒绝），未来/非法/日期不一致分别以 `legacy_arrival_invalid`/`occurred_on_arrival_mismatch` 拒绝；补录或改变关联要求非空原因（为空以 `legacy_arrival_invalid`/`reason_required` 拒绝）。
 4. **事务、版本与审计**：关联/补录在状态动作同一数据库事务内、版本与幂等校验之后执行，先锁订单行并锁定目标预约（新建在同事务内），再写入关联/到院时间；关联本身不推进 `orders.updated_at`，最终版本仍由原订单 `updated_at` 经 `nextUpdatedAt` 计算。**既有预约补录或改变关联**写订单审计 `appointment_associated`（`orders.audit.appointment_associated`）；**新建预约补录**写 `appointment_backfilled`（`orders.audit.appointment_backfilled`）；均含操作者、原因、IP、前后 `appointment_id`/`arrived_at`、`created`/`backfilled`、消费日。动作失败则新建预约/关联/补录一并回滚。
-5. **快照恢复场景**：优先使用快照中的有效预约；快照缺少/失效预约时允许在恢复动作中以当前有效关联或本次显式选择/补录的预约满足到院前提，并记录审计；快照中的原消费日、原金额、原费率/负责人仍按快照恢复，不因本次关联而改用当前日期/费率。仅修复历史预约关联（空/无效→有效，或快照未提供有效预约）不视为业务字段差异，不触发重新确认；在两个有效预约之间改关联仍属于业务变化。
+5. **快照恢复场景**：优先使用快照中的有效预约；快照缺少/失效预约时允许在恢复动作中以当前有效关联或本次显式选择/补录的预约满足到院前提，并记录审计；快照中的原消费日、原金额、原费率/负责人仍按快照恢复，不因本次关联而改用当前日期/费率。仅修复历史预约关联（空/无效→有效，或快照未提供有效预约）不视为业务字段差异，不触发重新确认；在两个有效预约之间改关联仍属于业务变化。**第五轮由 ADR-0016 补充**：到院关联/补录只发生在完成/恢复/重新确认的显式输入中；`rollback_completed`/`void_completed`/`delete_with_effects` 不自动关联、不自动新建预约，也不以客户档案 `arrived_at` 或当前时间补造到院事实。
 6. **幂等载荷**：`OrderActionData`/`OrderStatusChangeData` 追加 `appointmentId`、`appointmentArrivedAt` 并纳入幂等 `payload_hash`；同键异载荷/异操作人/异订单按既有 `idempotency_conflict` 拒绝，重复重放返回原结果。
 7. 关联/补录的额外角色权限沿用订单/预约维护与动作权限/作用域校验，不新增权限键；无权限用户只能看到阻断和候选信息，不能补录、新建预约或改关联。
 
@@ -108,7 +118,7 @@
 2. **回退/作废前可恢复性校验**：直客订单必须恰好有一条 `active` 直客提成，且负责人、费率、订单金额、提成金额、首次登记时间、规则快照相互一致并与订单一致；缺失、多条、金额/费率不一致时以 `commission_snapshot_invalid`/`duplicate_active_commission` 阻断，避免在提成事实不完整时进行不可逆撤销。
 3. **快照与留痕**：直客提成的 `active` 不可物理删除；回退/作废/删除先写快照，旧提成记录保留并标记 `voided`（记录 `voided_at`、`voided_by`、`void_reason`），快照保留原负责人/费率/规则/首次登记时间；恢复/重新确认按快照生成新 `active` 记录并保留历史 `voided` 行；部分唯一索引继续保证每单最多一条 `active`。这样即使线下已付款，也能从 `active`/`voided` 与审计追溯变动，支持人工对账/追回。
 4. **统一未结算守卫仍生效**：若直客订单存在任何结算明细、结算差额或 BD reviewed/confirmed/调整引用，六方向及删除/恢复全部阻断，超级管理员不能绕过。
-5. **高风险权限 + 原因 + 审计 + UI 提示**：直客订单的状态更正/回退/作废/恢复要求对应高风险权限（`rollback_completed`、`complete`、`restore_completion`、`correct` 等），必须填写原因码与原因（`other` 等均须填写原因）；统一“更改订单状态”面板顶部对直客订单始终展示专用提示（`data-test="status-direct-warning"`，文案 `orders.detail.direct_payment_gap_title`/`direct_payment_gap_hint`，zh_CN/ko_KR）：系统无法判断提成是否已线下发放、更改前先与财务确认、旧记录将置 `voided`/恢复按原快照重建 `active`、已发放款项需人工追回或核对；UI 测试对提示标题与 `data-test` 断言；审计记录操作者、IP、原因、前后状态与关联事实。**残余风险**：旧按动作 `action-preview` 与 `OrderEdit` 尚未显示同一提示，后续统一或引导使用统一面板（见“后果/残余风险”）。
+5. **高风险权限 + 原因 + 审计 + UI 提示**：直客订单的状态更正/回退/作废/恢复要求对应高风险权限（`rollback_completed`、`complete`、`restore_completion`、`correct` 等），必须填写原因码与原因（`other` 等均须填写原因；**第五轮由 ADR-0016 修订为：普通动作必选原因类型、说明选填，`other`/补录到院/财务字段更正时说明必填，首次完成无需原因**）；统一“更改订单状态”面板顶部对直客订单始终展示专用提示（`data-test="status-direct-warning"`，文案 `orders.detail.direct_payment_gap_title`/`direct_payment_gap_hint`，zh_CN/ko_KR）：系统无法判断提成是否已线下发放、更改前先与财务确认、旧记录将置 `voided`/恢复按原快照重建 `active`、已发放款项需人工追回或核对；UI 测试对提示标题与 `data-test` 断言；审计记录操作者、IP、原因、前后状态与关联事实。**残余风险**：旧按动作 `action-preview` 与 `OrderEdit` 尚未显示同一提示，后续统一或引导使用统一面板（见“后果/残余风险”）。
 6. **只读盘点与人工确认**：上线前与每次高风险操作前提供只读清单（见[上线手册](../operations/order-lifecycle-date-rollout.md)第四轮盘点 SQL）；`orders:inspect-recovery`、`app:business-anomalies` 的直客提成/重复 `active` 等只读项继续用于核对；财务需按线下发放台账逐一确认。系统不自动扣回、不自动阻止“可能已付款”的订单，也不以未经验证的付款标记限制合法更正。
 7. **明确后续边界**：完整直客付款状态机、付款/退款/对账流水、外部支付或工资系统集成、自动追回/冲销、以付款状态自动锁定订单等，必须在后续独立 ADR 中设计表结构、迁移、权限、审计、并发与 UAT 方案；本轮不新增 migration/表/字段，不实现完整付款体系，不以“本轮最小保护”宣称已解决直客付款锁定问题。
 
@@ -125,9 +135,9 @@
 
 ### 8. UI 统一“更改订单状态”入口
 
-- 订单详情页新增统一“更改订单状态”面板（`data-test="status-transition-panel"`，Livewire `changeOrderStatus` / `OrderManagementWorkspace::changeStatus`）作为六方向主入口：展示当前状态、其余两个目标状态（三状态两两转换即六方向）、锁定阻断、所选目标的影响预览/输入与确认。未选择目标时，既有按动作按钮/原因/预览区保留兼容；选择目标后旧按钮区隐藏，统一由面板预览并提交。目标是否可用、阻断原因与预览数据全部来自 `OrderStatusTransitionService::panel()`/`describeActions`/`previewAction`，页面不自行推断或伪造可用性。回收站/删除/恢复原状态保留既有入口并同样使用服务端结果。
+- 订单详情页新增统一“更改订单状态”面板（`data-test="status-transition-panel"`，Livewire `changeOrderStatus` / `OrderManagementWorkspace::changeStatus`）作为六方向主入口：展示当前状态、其余两个目标状态（三状态两两转换即六方向）、锁定阻断、所选目标的影响预览/输入与确认。未选择目标时，既有按动作按钮/原因/预览区保留兼容；选择目标后旧按钮区隐藏，统一由面板预览并提交。目标是否可用、阻断原因与预览数据全部来自 `OrderStatusTransitionService::panel()`/`describeActions`/`previewAction`，页面不自行推断或伪造可用性。回收站/删除/恢复原状态保留既有入口并同样使用服务端结果。**（第五轮由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订：改为标题右侧“更改状态/更多操作”入口与统一弹窗；未选目标时不展示原因/预约/凭证/影响，旧按动作按钮/旧预览/完成面板/原因区/全局阻断聚合从页面移除；删除移入“更多操作”并使用独立确认弹窗；已删除订单的恢复订单/恢复原完成状态从“更多操作”进入；目标可见性、硬阻断、可补充输入与锁定原因仍全部来自服务端 `panel()`/`deletePanel()`/`restorePanel()`。）**
 - 面板顶部对直客订单（`source_type='direct'`）始终展示直客付款锁定提示（`data-test="status-direct-warning"`，`orders.detail.direct_payment_gap_title`/`direct_payment_gap_hint`，zh_CN/ko_KR，包含“系统无法判断是否已线下发放、先与财务确认、旧提成置 `voided`/恢复按快照重建 `active`、已发放需人工追回”）；选择目标后先调用服务端预览并展示：前后状态、将执行的动作/路径（首次确认、快照恢复或重新确认）、财务锁定阻断、直客提成变更与线下发放核对提示、到院候选/补录、凭证/消费日、原因与输入项；被 `forbidden` 时只显示无权限，不展示财务摘要；`feature_disabled` 优先。财务/BD 锁定时面板整体提示锁定，不展示可直接提交的目标。
-- 提交前必须填写原因码（`duplicate/misentry/test/wrong_link/other`）和原因（`other` 等均须填写原因）；`pending → completed` 按既有首次确认表单要求补凭证/消费日；`cancelled → completed` 由服务端按历史分类自动选择路径并在预览中说明，操作者不能手动选择“假装首次完成”或覆盖原费率/首次登记时间；`legacy_audit_no_snapshot` 显示人工核查摘要（核查分类、历史消费日/首次登记时间候选、缺失项）与只读命令提示，不提供直接完成按钮。
+- 提交前必须填写原因码（`duplicate/misentry/test/wrong_link/other`）和原因（`other` 等均须填写原因）；`pending → completed` 按既有首次确认表单要求补凭证/消费日；`cancelled → completed` 由服务端按历史分类自动选择路径并在预览中说明，操作者不能手动选择“假装首次完成”或覆盖原费率/首次登记时间；`legacy_audit_no_snapshot` 显示人工核查摘要（核查分类、历史消费日/首次登记时间候选、缺失项）与只读命令提示，不提供直接完成按钮。**（第五轮由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 修订：原因码集合扩展为八码；普通动作只要求原因类型、说明选填；首次完成无需原因；`other`/补录到院/财务字段更正必须说明；说明为空时以当前 Locale 标准原因标签生成规范审计文本并保留 `reason_code`；已有有效预约/消费日期/凭证直接复用，已有凭证默认折叠、无 `order_evidence.upload` 权限时隐藏上传。）**
 - 需要到院前提的目标若当前无有效关联，面板列出按同客户/同机构/消费日匹配的候选到院记录：唯一候选自动带入并提示确认，多候选必须由操作者显式选择；无候选时显示“真实到院时间”补录输入。提交时携带 `appointmentId`/`appointmentArrivedAt`。多候选未选择、补录时间非法/未来/与消费日不一致、显式 `appointmentId` 无效时服务端拒绝并返回明确错误，不由前端默认挑一条；无候选提交真实到院时间时，服务端优先使用当前/唯一既有缺时间记录，否则新建已到院预约并关联（见第 5 条）。
 - 提交携带 `expectedVersion`、`requestId`；重复点击/重放按幂等返回原结果，版本过期提示刷新后重试，不在失败时保留本地乐观状态。成功后重新加载订单详情和可用动作；不提供“仅改数据库状态”的隐藏字段或通用状态下拉。
 - 旧按动作页面/接口保留兼容；新入口和旧入口最终走同一 `OrderStatusTransitionService`/网关、同一权限与守卫。界面与提示仅使用现有 `zh_CN`/`ko_KR` 文案，不新增语言。
@@ -157,13 +167,13 @@
 - **旧数据需要先补事实**：缺少有效到院、首次登记时间、提成快照或明细金额不一致的已完成订单无法直接回退/作废；需先按第 5 条关联/补录到院或人工核对，仍不满足则保持阻断。旧无快照回退只能走只读核查与人工处理，不自动恢复。
 - **直客付款缺口仍在**：系统仍不知道直客提成是否线下发放；本轮只能提供可追溯的快照/`voided`/`active`/审计/警告/权限与只读盘点。若财务已发放且需追回，仍需线下流程；未按要求核对就执行高风险动作可能造成重复发放，必须在 UAT/生产前完成财务盘点与操作培训。
 - **权限页与文案变化**：角色权限页新增两组快捷勾选和 zh_CN/ko_KR 文案；默认不自动授予任何角色，管理员需按需为角色勾选并走既有预览/保存/高风险确认。权限键、scope 模型、角色历史不变。
-- **页面入口变化**：订单详情新增统一“更改订单状态”面板作为六方向主入口，旧按动作按钮在未选择目标时仍保留兼容；旧动作端点/旧 `changeStatus` 受同一守卫；依赖旧按钮文案或旧交互的自动化测试、人工脚本与培训材料需同步更新。
+- **页面入口变化**：订单详情新增统一“更改订单状态”面板作为六方向主入口，旧按动作按钮在未选择目标时仍保留兼容；旧动作端点/旧 `changeStatus` 受同一守卫；依赖旧按钮文案或旧交互的自动化测试、人工脚本与培训材料需同步更新。**（第五轮由 [ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 进一步收敛为弹窗入口并移除旧按钮/旧预览，旧后端接口继续兼容。）**
 - **测试与文档**：既有涉及 `cancel`/`reopen`/`complete_existing`/`restore_completion`/删除恢复的夹具若带结算/BD 引用或缺少到院/首次登记/提成快照，会被新守卫阻断，需按业务规则更新夹具或断言（见 ADR-0014 与项目状态）；新增六方向/守卫/分类/到院/权限组合测试。第四轮测试与完整本地门禁已通过（见“验证”节）；UAT/Production 未验证。
-- **残余风险**：直客付款缺口（需后续 ADR）；统一面板已展示直客提示，但旧按动作 `action-preview` 与 `OrderEdit` 未显示同一提示（后续统一或引导使用统一面板）；历史无快照完成事实依赖人工核查；`delete_with_effects` 删除已完成不在回退前可恢复性前置校验；BD 跨季度更正既有缺口、应用层 advisory lock 仅同一 PostgreSQL 实例、存量恢复写操作不自动执行等 ADR-0014 残余风险继续存在。
+- **残余风险**：直客付款缺口（需后续 ADR）；统一面板已展示直客提示，但旧按动作 `action-preview` 与 `OrderEdit` 未显示同一提示（后续统一或引导使用统一面板）；历史无快照完成事实依赖人工核查；~~`delete_with_effects` 删除已完成不在回退前可恢复性前置校验~~（**第五轮由 ADR-0016 修订：已纳入统一回退前校验**）；BD 跨季度更正既有缺口、应用层 advisory lock 仅同一 PostgreSQL 实例、存量恢复写操作不自动执行等 ADR-0014 残余风险继续存在。
 
 ## 验证
 
-- **实现与测试状态（2026-12-23 本机，完整本地门禁已通过）**：`OrderStatusTransitionService`/`OrderStatusGuard`/`OrderStatusChangeData`、`OrderStatusAppointmentService`（含无可用到院记录时新建 `arrived` 预约补录）、`OrderCompletionHistoryClassifier`、评估器/快照/检查器、网关接线、工作区、统一面板与权限页快捷组合、直客面板提示（`data-test="status-direct-warning"` + `orders.detail.direct_payment_gap_title/hint` zh/ko）均已落地；第四轮专项测试、旧测试调整与完整门禁通过（详见下条与[项目状态](../project-status.md)顶部）。**UAT/Production 未部署、未迁移、未验收；本机结果不代表目标环境已验证**（旧 `action-preview`/`OrderEdit` 无直客提示等残余仍在）。
+- **实现与测试状态（2026-12-23 本机，完整本地门禁已通过；历史记录，第五轮见 ADR-0016 与项目状态顶部）**：`OrderStatusTransitionService`/`OrderStatusGuard`/`OrderStatusChangeData`、`OrderStatusAppointmentService`（含无可用到院记录时新建 `arrived` 预约补录）、`OrderCompletionHistoryClassifier`、评估器/快照/检查器、网关接线、工作区、统一面板与权限页快捷组合、直客面板提示（`data-test="status-direct-warning"` + `orders.detail.direct_payment_gap_title/hint` zh/ko）均已落地；第四轮专项测试、旧测试调整与完整门禁通过（详见下条与[项目状态](../project-status.md)顶部）。**UAT/Production 未部署、未迁移、未验收；本机结果不代表目标环境已验证**（旧 `action-preview`/`OrderEdit` 无直客提示等残余仍在）。
 - **必须覆盖的自动化验证**（实现后由 lead 串行执行）：
   1. 六方向矩阵：`pending/completed/cancelled` 两两转换、统一入口路由到 `complete_existing`/`cancel`/`rollback_completed`/`void_completed`/`reopen`/`restore_completion`；`cancelled → completed` 首次完成/快照恢复/已编辑重新确认三分支与 `legacy_audit_no_snapshot` 阻断；同事务无中间 `pending` 提交、版本单次推进、`reopen`+完成权限校验。
   2. 严格未结算守卫：`settlement_items`（draft/generated/reviewed/approved/paid/reconciled 等）、`settlement_adjustments`、BD reviewed/confirmed 明细、BD 调整为 blocker 时，六方向及删除/恢复全部阻断、无任何写入；超级管理员不能绕过；`feature_disabled`/`forbidden` 不泄露财务摘要。

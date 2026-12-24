@@ -5,6 +5,12 @@
 
 ## 当前事实
 
+> 当前阶段（2026-12-24）：第五轮“订单详情弹窗化、原因策略与无到院历史单撤销”在本机 `feature/order-lifecycle-date-consistency`
+> 分支工作区完成实现；本机完整门禁（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、PHPUnit 960 passed/17,877 assertions、ModuleBoundary 1）、
+> 前端构建（597 modules）与浏览器验收（12 张截图；只读 45/45、写流程 37/38、服务层 16/16、探针 5/5）已完成；本机开发库 `gn_system` 已执行新 migration 并显示 `Ran`；
+> 当前工作区尚未 commit/push（准备提交），推送后更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
+> 决策见 [ADR-0016（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)；完整验证记录见[项目状态](project-status.md)顶部。
+
 | 文档 | 用途 | 权威程度与维护责任 |
 |---|---|---|
 | [根目录 README](../README.md) | 启动、运维、质量门禁和项目概览 | 必须与可运行仓库保持一致；相关实现变更时更新 |
@@ -13,6 +19,8 @@
 | [模块边界](architecture/module-boundaries.md) | 当前模块隔离规则及自动化保障 | 必须与边界测试一致 |
 
 ## 架构决策
+
+当前共 16 份 Accepted ADR（`0001`–`0016`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
 
 - [ADR 目录与模板](adr/README.md)
 - [ADR-0001：Laravel 13 基础](adr/0001-laravel-13-foundation.md)
@@ -30,6 +38,8 @@
 - [ADR-0013：经营日期合同、订单生命周期快照与原单恢复（Accepted）](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)
 - [ADR-0014：月结与订单并发互斥、更正/回滚失败关闭与报表缓存一致性（Accepted）](adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)
 - [ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界（Accepted）](adr/0015-unsettled-order-status-transition.md)
+- [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
+- [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
 
 ## 模块实现
 

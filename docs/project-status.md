@@ -1,5 +1,51 @@
 # GN-System 项目状态
 
+## 2026-12-24 订单详情弹窗化、原因策略与无到院历史单撤销（第五轮，本机分支，未发布）
+
+- 本机分支 `feature/order-lifecycle-date-consistency` 工作区在第四轮（下方 2026-12-23 记录，保留不删）之后继续第五轮。
+  **当前状态：本机实现、完整自动化门禁（docs/Pint/PHPStan/ModuleBoundary/PHPUnit）与浏览器验收均已完成并通过；当前工作区尚未 commit/push（准备提交），推送后将更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），实际 commit hash 与 PR 运行结果以 lead 最终交付说明为准；尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production**；当前目标环境运行状态仍以 2026-12-16 只读核验记录为准。
+  本轮新增 1 个 migration，**无新增环境变量、Composer/npm 依赖、权限键或缓存键**；两个生命周期开关未改（默认 `false`）。
+- 决策见 [ADR-0016](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)（修订 ADR-0015 的 UI 入口/原因规则/回退到院前提/删除校验范围）；文档同步更新
+  [ADR 目录](adr/README.md)、[文档导航](README.md)、[ADR-0015 修订标注](adr/0015-unsettled-order-status-transition.md)、
+  [生命周期与恢复](modules/order-lifecycle-recovery.md)、[订单中心](modules/order-management.md)、[上线手册](operations/order-lifecycle-date-rollout.md)、
+  [完整运维手册](operations/operations-manual.md)、[小白运维指南](operations/beginner-operations-guide.md)与根目录 README。
+- **详情页 UI 重构**：标题右侧仅保留「更正订单」（`can_edit`）/「更改状态」/「更多操作」；标题附近显示订单状态、结算状态（`settlement_state`：直客提成已固化/未结算；代理商月结状态/待结算/未结算；已删除订单数据为 `not_applicable`，页面改显示“已删除”与原状态徽标）
+  与财务锁定徽标及具体锁定原因（`lock_facts`：结算引用、结算差额、BD reviewed/confirmed 明细、BD 调整）。首屏移除大面积操作卡片、旧常驻按钮、旧原因区、旧完成面板、旧预览、重复说明与全局阻断聚合；
+  未选目标不加载/渲染原因、到院候选、消费日期、凭证与影响，也不显示硬性业务阻断；可补充输入（到院/凭证/消费日期）显示为输入区而非全局不可执行；硬阻断只在选定目标后展示；硬阻断时只展示目标、阻断与历史核查摘要并禁用确认（不渲染可编辑输入），可执行时才渲染输入与影响。
+  「更改状态」统一弹窗按目标动态渲染；切换目标清空无关临时输入；已有有效预约/消费日期/凭证直接复用，已有凭证默认折叠、补充上传收起，无 `order_evidence.upload` 隐藏上传；提交 `expectedVersion`/`requestId`，失败不保留乐观状态。
+  删除移入「更多操作」并打开独立确认弹窗（取消/关闭无写入、重置字段）；已删除订单从「更多操作」恢复订单（恢复为已取消）或恢复原完成状态；锁定/无权限/开关关闭时隐藏相应入口；
+  直客付款锁定提示显示在「更改状态」与删除确认弹窗内（`data-test="direct-payment-gap-hint"`，文案键 `orders.detail.direct_payment_gap_title/hint`）；第四轮 `status-direct-warning` 钩子随旧面板移除；旧 `action-preview`/`OrderEdit` 仍未显示同一提示。
+  旧按动作按钮/预览/完成面板/原因区不再渲染，旧后端 gateway/workspace 接口保留兼容；旧详情页 Livewire 动作（旧 `cancel`/`reopen`/`preview`/`softDelete`/`completeExisting`/`changeStatus` 等）已随重构移除。
+- **原因策略 `OrderReasonPolicy`**：8 码 `duplicate/misentry/test/wrong_link/no_arrival/customer_cancel/customer_request/other`；普通非首次动作必选原因类型、说明选填；
+  选 `other`、提交真实到院补录（`appointmentArrivedAt`）、重新确认财务字段变化（`financial_fields_changed`）或重新确认时显式更换消费日期（按财务更正处理，需 `orders.correct`，缺权限时面板即显示 `forbidden` 硬阻断）必须说明；正常首次完成无需原因（`reason_code=NULL`、`reason=""`，不默认 `other`）；
+  说明为空时以当前 Locale 标准原因标签（`order_lifecycle.reasons.{code}`）写审计/操作行/快照并保留 `reason_code`；空说明/缺类型分别抛 `orders.errors.reason_description_required`/`orders.errors.reason_code_required`；
+  非法/不适用码抛 `order_lifecycle.errors.invalid_reason_code`；`cancel` 含 `customer_cancel`、`reopen`/恢复/重新确认含 `customer_request`、回退/作废/删除含 `no_arrival`；`restore`（回收站恢复为已取消）不记录原因、`soft_delete` 可选类型；`OrderEdit` 仍必填类型+说明但默认改为空占位。
+  首次完成成功后的幂等重放仍按首次完成接受原无原因请求；`payload_hash` 纳入规范化 `reason_code`/`reason`，同键同载荷同操作人重放、异载荷/异操作人/异订单 `idempotency_conflict`。
+- **无到院历史订单撤销边界**：`rollback_completed`/`void_completed`/`delete_with_effects`（completed）不再要求有效到院（已从回退前校验移除 `appointment_missing`）；不自动关联/新建预约，不使用客户档案最近 `arrived_at`/当前时间/推测时间补造事实；
+  统一入口不回传到院字段（旧网关 `rollbackCompleted`/`voidCompleted` 的可选到院参数仅保留给显式兼容调用）。三条路径继续校验未结算/BD 锁、`first_registration_time_missing`、`commission_snapshot_invalid`/`duplicate_active_commission`、`order_items_amount_mismatch`、权限/开关/版本/幂等/期间锁/到院行锁。
+  **恢复/重新确认仍要求真实到院与凭证**：`restore_completion`/`restore_original`/`complete_existing`（重新确认）继续校验 `appointment_missing`/`evidence_required`/首次登记时间/提成与金额快照/历史分类；
+  无到院历史单作废/删除后，「恢复原完成状态」弹窗缺到院/凭证时只展示硬阻断并禁用提交、**不提供到院/凭证补录**；页面已删除提示“恢复后需重新打开才能继续使用”，推荐操作路径为先「恢复订单」→重新打开→在「更改状态」弹窗重新确认完成（可补录真实到院+上传凭证；恢复为已取消后直接选「已完成」也走同一重新确认/补录校验），已有真实到院/凭证的快照可直接经恢复弹窗填写原因恢复；已删除锁定单的“恢复订单”也由服务端未结算守卫拒绝。
+- **删除统一财务保护**：`delete_with_effects` 完成态纳入与回退/作废相同的回退前校验（首次登记时间、提成快照、金额明细、重复 active、未结算/BD 锁），通过后先写快照再撤销完成效果/取消提醒/移入回收站；
+  待完成/已取消删除不写完成快照，但保留未结算/BD 锁、提成异常（直客已有 active 或代理商已有提成 → `commission_snapshot_invalid`）与金额明细一致性检查（存在明细时合计须等于订单金额；无明细/零金额不因该检查阻断）；
+  失败整事务回滚、无部分快照/半清理；删除不能绕开财务/快照保护；`ReportDataVersion::bumpAfterCommit()` 保持提交后失效。
+- **原因码 migration**：新增 `database/migrations/2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes.php`：`up()` 重建 `order_lifecycle_snapshots_reason_code_check` 为 8 码且保留 `NULL`；`down()` 在存在 `no_arrival`/`customer_cancel`/`customer_request` 快照记录时抛 `RuntimeException` 拒绝自动回滚，无新码时恢复旧五码 CHECK；`up()` 可重复执行；不改表/列/索引/既有行。
+  **本机开发库 `gn_system` 已执行 `php artisan migrate`，迁移状态为 `Ran`；UAT 与 Production 未执行、未操作、未部署**；须按上线手册第 12–13 节分别备份后由标准发布流程执行并核对 `migrate:status` 与约束定义。
+- **查询与缓存**：详情页渲染改用 `OrderManagementWorkspace::detail($orderId, withActions: false)`，跳过旧 `describeActions` 与旧 `complete_existing` 预览；未选目标只计算目标可见性/可补充输入标志与全局锁事实，不加载原因选项/到院候选/当前预约/凭证列表/影响预览；
+  `deletePanel()`/`restorePanel()` 仅在打开对应弹窗时计算；`candidates()` 仅在 `requires_appointment` 时查询；面板/删除/恢复/候选按请求缓存，唯一候选/已有日期自动复用；不新增缓存键、不改看板 `v14` 与失效时机。
+- **验证记录（本机，2026-12-24）**：
+  - **完整本地门禁**：`docker compose exec -T app composer ci:check` 全部子步骤通过（日志 `.codex-temp-php/round5-ci2.log`）：测试数据库配置检查通过；docs：`Documentation checks passed (61 Markdown files, 16 ADRs)`；Pint `lint:check` PASS **751 files**；PHPStan **606/606 [OK] No errors**；架构检查（`ModuleBoundaryTest`）**1 passed (1 assertion)**；全量 PHPUnit **960 passed / 17,877 assertions**（Duration 565.53s；无失败/跳过）。说明：PowerShell 包装因 docker stderr 的 git dubious ownership 与 PHPUnit result cache 权限警告显示 exit 1，但 composer 链日志无任何 `Script ... returned with error code`，各步骤均 PASS；干净退出码由 lead 复跑确认。
+  - **前端构建**：`docker compose exec -T vite npm run build` 构建成功：**597 modules transformed**，built in **1m 29s**；`public/build/assets/app-BPyOkR_C.css` 307.83 kB（gzip 43.54 kB）、`app-CjKT760K.js` 1,118.59 kB（gzip 370.71 kB）；manifest 22:05:48 更新（日志 `.codex-temp-php/round5-build.log`）。PowerShell 包装因 docker stderr 插件提示显示 exit 1，构建日志明确 `✓ built`；退出码以 lead 干净复跑为准。
+  - **文档门禁**：`docker compose exec -T app composer docs:check` → **exit 0**，`Documentation checks passed (61 Markdown files, 16 ADRs)`（与完整 ci 输出一致；61 含未跟踪 `docs/manuals/business-user-manual.md`、本机验收记录 `.codex-temp-php/round5-browser/acceptance-report.md` 与 `.workbuddy` 记忆文件；仓库跟踪文档含新增 ADR-0016 共 56 篇/16 ADRs）。
+  - **测试变更（最终）**：新增 `OrderReasonPolicyTest` 9、`OrderLifecycleReasonMigrationTest` 6、`OrderDetailRound5Test` 7；重写 `OrderStatusTransitionTest` 39、`OrderStatusTransitionUiTest` 16、`OrderDetailActionsTest` 7；更新 `OrderManagementTest` 23、`DirectCustomerOrderCommissionTest` 14；`LocalizationCompletenessTest` 4（含数据提供器）随中韩新增键通过；其余既有测试回归通过。全量 PHPUnit 从第四轮基线 916 passed/10,702 assertions 增至 **960 passed/17,877 assertions**（+44 tests / +7,175 assertions；逐类计数按最终测试文件与 `round5-ci2.log` 核对）。
+  - **本机浏览器验收**（2026-12-24，仅本机 dev；临时账号/订单）：12 张截图在未跟踪 `docs/manuals/round5-screenshots/`（`01-order-detail-initial.png`、`02-status-modal-empty.png`、`03-status-modal-rollback.png`、`03b-status-modal-pending-rollback.png`、`04-status-modal-other-required.png`、`05-more-actions-menu.png`、`06-delete-modal.png`、`07-locked-order.png`、`07b-locked-bd-order.png`、`08-void-success.png`、`09-deleted-restore.png`、`09b-deleted-restore-modal.png`）；只读检查 45/45、写流程 38 项 37 通过（1 项为验收脚本误断言：代理单首次完成不生成术后提醒，属既有设计）、服务层 16/16、最终探针 5/5；0 console error / 0 失败请求 / 0 HTTP>=400；`#340`/`#343` 只读未改动；无到院 `#350`/`#361` 类可作废/删除，恢复/重新确认仍要求真实到院+凭证；已删除恢复走官方路径；截图不提交、不代表 UAT/Production 已验收。
+    详细记录见未跟踪 `.codex-temp-php/round5-browser/acceptance-report.md`（**不提交**）。
+  - **本机开发库迁移**：`php artisan migrate:status` 显示 `2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes` = `Ran`（batch 38，2026-12-24，本地开发环境 `gn_system`）；UAT/Production 未执行、未操作、未部署。
+  - **提交/推送/PR**：当前尚未 commit/push（准备提交）；推送后更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），实际 commit hash 与 PR 运行结果以 lead 最终交付说明为准；未合入 `develop`/`main`、未创建 RC、未部署/验收 UAT/Production。
+- **未验证项与残余风险**：**UAT/Production 未部署、未迁移、未验收**；目标环境的 migration/`down()` 保护、8 码原因矩阵与标准审计文本、无到院历史单撤销与恢复引导、删除完成态统一校验/待完成与已取消删除保护、锁定订单任意入口拒绝、取消/关闭弹窗无写入、已删除恢复入口、
+  中韩新增文案、查询性能与真实历史数据上的清单表现、备份恢复均未验证。直客付款缺口仍在（`active`/`voided` 不代表已付款/已追回，完整付款状态机/对账另立 ADR）；`action-preview`/`OrderEdit` 仍未显示统一面板的直客付款提示；
+  无到院历史单撤销后无真实到院/凭证无法恢复；`delete_with_effects` 更严格（缺首次登记时间、提成/金额明细不自洽的完成单，以及金额明细不一致/提成异常的待完成/已取消单需先更正或人工核查）；
+  旧审计无快照回退不自动恢复；旧详情页 Livewire 旧动作方法已移除、旧后端与 workspace 兼容调用保留；BD 跨季度更正、advisory lock 仅同一 PostgreSQL 实例等 ADR-0014 残余继续存在；本机结果不代表 UAT/Production 已验证。
+
 ## 2026-12-23 未结算订单状态自由更正（第四轮，本机分支，未发布）
 
 - 本机分支 `feature/order-lifecycle-date-consistency` 在第三轮（下方 2026-12-22 记录，保留不删）之后继续第四轮；
