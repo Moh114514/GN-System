@@ -210,7 +210,7 @@ final readonly class OrderManagementWorkspace
     }
 
     /** @return array<string, mixed> */
-    public function detail(int $orderId): array
+    public function detail(int $orderId, bool $withActions = true): array
     {
         $candidate = Order::withTrashed()->findOrFail($orderId);
         $operation = $candidate->trashed() ? 'recycle_bin.view' : 'view';
@@ -272,8 +272,14 @@ final readonly class OrderManagementWorkspace
             && $order->deleted_at === null
             && ($settlement === null || $canCorrectPaid);
         $evidenceCount = (int) $order->evidenceFiles()->count();
-        $actions = $this->lifecycle->describeActions((int) $order->id);
-        $snapshot = $this->lifecycle->previewAction((int) $order->id, 'complete_existing')['snapshot'];
+        $actions = $withActions ? $this->lifecycle->describeActions((int) $order->id) : [];
+        $snapshot = $withActions ? $this->lifecycle->previewAction((int) $order->id, 'complete_existing')['snapshot'] : [];
+        $canUploadEvidence = $context->canAccess($prefix.'.order_evidence.upload', $ownerId, $agentId);
+        $ownerName = null;
+        if ($ownerId !== null) {
+            $ownerNames = $this->userNames->namesByIds([(int) $ownerId]);
+            $ownerName = $ownerNames[(int) $ownerId] ?? null;
+        }
 
         return [
             'id' => (int) $order->id,
@@ -315,8 +321,11 @@ final readonly class OrderManagementWorkspace
             'can_rollback_completed' => $canRollbackCompleted,
             'can_delete' => $canDelete,
             'can_restore' => $canRestore,
+            'can_upload_evidence' => $canUploadEvidence,
             'financial' => $financial,
+            'settlement_state' => $this->settlementState($order, $financial, $order->trashed()),
             'settlement_date' => $settlementDate,
+            'owner_name' => $ownerName,
             'reminders' => $context->canAccess('reminders.view', $ownerId, $agentId) ? $this->reminders->forOrder((int) $order->id) : [],
             'audit' => array_map(fn ($entry): array => [
                 'description' => $entry->description,
@@ -325,6 +334,94 @@ final readonly class OrderManagementWorkspace
                 'causer_id' => $entry->causerId,
                 'occurred_at' => $entry->occurredAt->format('Y-m-d H:i'),
             ], $this->audit->trail($order, 'order')),
+        ];
+    }
+
+    /**
+     * Business-facing settlement chip shown next to the order status.
+     *
+     * @param  array<string, mixed>  $financial
+     * @return array{key: string, label_key: string, tone: string, detail: string|null, has_correction: bool}
+     */
+    private function settlementState(Order $order, array $financial, bool $trashed): array
+    {
+        if ($trashed) {
+            return [
+                'key' => 'not_applicable',
+                'label_key' => 'orders.detail.settlement_na',
+                'tone' => 'zinc',
+                'detail' => null,
+                'has_correction' => false,
+            ];
+        }
+
+        $status = (string) $order->status;
+        $settlement = is_array($financial['settlement'] ?? null) ? $financial['settlement'] : null;
+        $corrections = is_array($financial['corrections'] ?? null) ? $financial['corrections'] : [];
+        if ((string) $order->source_type === 'direct') {
+            $hasActiveCommission = is_array($financial['commission'] ?? null);
+            if ($status === 'completed' && $hasActiveCommission) {
+                return [
+                    'key' => 'direct_active',
+                    'label_key' => 'orders.detail.settlement_direct_active',
+                    'tone' => 'amber',
+                    'detail' => null,
+                    'has_correction' => $corrections !== [],
+                ];
+            }
+            if ($status === 'completed') {
+                return [
+                    'key' => 'unsettled',
+                    'label_key' => 'orders.detail.settlement_unsettled',
+                    'tone' => 'zinc',
+                    'detail' => null,
+                    'has_correction' => $corrections !== [],
+                ];
+            }
+
+            return [
+                'key' => 'not_settled',
+                'label_key' => 'orders.detail.settlement_not_settled',
+                'tone' => 'zinc',
+                'detail' => null,
+                'has_correction' => $corrections !== [],
+            ];
+        }
+
+        if ($settlement !== null) {
+            $settlementStatus = (string) ($settlement['status'] ?? 'pending_review');
+            $tone = in_array($settlementStatus, ['settled', 'paid', 'reconciled'], true)
+                ? 'green'
+                : ($settlementStatus === 'rejected' ? 'red' : ($settlementStatus === 'pending_review' ? 'amber' : 'blue'));
+            $periodStart = (string) ($settlement['period_start'] ?? '');
+            $periodEnd = (string) ($settlement['period_end'] ?? '');
+            $period = $periodStart !== '' && $periodEnd !== '' ? $periodStart.' ~ '.$periodEnd : null;
+
+            return [
+                'key' => 'settlement_'.$settlementStatus,
+                'label_key' => 'settlements.settlement_statuses.'.$settlementStatus,
+                'tone' => $tone,
+                'detail' => $period,
+                'has_correction' => $corrections !== [],
+            ];
+        }
+
+        if ($status === 'completed') {
+            return [
+                'key' => 'awaiting_settlement',
+                'label_key' => 'orders.detail.settlement_awaiting',
+                'tone' => 'amber',
+                'detail' => null,
+                'has_correction' => $corrections !== [],
+            ];
+        }
+
+        return [
+            'key' => 'unsettled',
+            'label_key' => 'orders.detail.settlement_unsettled',
+            'tone' => 'zinc',
+            'detail' => null,
+            'has_correction' => $corrections !== [],
         ];
     }
 
@@ -485,7 +582,10 @@ final readonly class OrderManagementWorkspace
 
     public function deleteWithEffects(OrderActionData $data): int
     {
-        $this->assertVisible($data->orderId);
+        // A retry of an already-applied delete must reach the gateway replay
+        // check even though the order is now in the recycle bin; a fresh
+        // request against a trashed order is still rejected by the gateway.
+        $this->assertVisible($data->orderId, true);
 
         return $this->lifecycle->deleteWithEffects($data);
     }

@@ -366,6 +366,7 @@ final readonly class OrderLifecycleActionEvaluator
                     if ($sourceType === 'direct' && count($directActive) > 1) {
                         $add('duplicate_active_commission');
                     }
+                    $this->addRollbackRecoverabilityBlockers($order, $state, $add);
                     $summary['snapshot_will_be_created'] = true;
                     $summary['will_rollback'] = true;
                     $summary = $this->applyRemoveCommissionSummary($summary, $currentCommission);
@@ -375,6 +376,14 @@ final readonly class OrderLifecycleActionEvaluator
                     }
                     if ($sourceType !== 'direct' && $orderCommission !== null) {
                         $add('commission_snapshot_invalid');
+                    }
+                    // Amount/item consistency only applies when item rows exist:
+                    // an empty-items or zero-amount pending order must still be
+                    // deletable. Completed orders are covered by the snapshot
+                    // pre-checks above.
+                    $items = $state['items'];
+                    if ($items !== [] && $this->snapshots->itemsAmount($items) !== (int) $order->amount_krw) {
+                        $add('order_items_amount_mismatch');
                     }
                 }
                 $summary['will_cancel'] = $status !== 'cancelled';
@@ -769,19 +778,18 @@ final readonly class OrderLifecycleActionEvaluator
     }
 
     /**
-     * Pre-rollback restorability checks shared by rollback_completed and
-     * void_completed: the action may only create a restorable snapshot when a
-     * valid arrived visit, the first registration time, consistent items and a
-     * consistent commission snapshot are all present. A legacy order without
-     * an appointment or without a commission snapshot must not be rolled back.
+     * Pre-rollback snapshot checks shared by rollback_completed,
+     * void_completed and delete_with_effects (completed): the action may only
+     * capture a restorable snapshot when the first registration time, item
+     * totals and commission snapshot are all consistent. A historical order
+     * without an arrival record is still recoverable: the snapshot keeps its
+     * appointment as null and a later restore must backfill a real arrival
+     * explicitly (restore/reconfirm still require a valid visit).
      *
      * @param  array<string, mixed>  $state
      */
     private function addRollbackRecoverabilityBlockers(Order $order, array $state, callable $add): void
     {
-        if ($this->validAppointment($order, $state) === null) {
-            $add('appointment_missing');
-        }
         if ($order->completed_at === null) {
             $add('first_registration_time_missing');
         }

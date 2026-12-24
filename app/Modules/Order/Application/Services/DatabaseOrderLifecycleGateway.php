@@ -50,9 +50,6 @@ use Throwable;
 
 final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGateway
 {
-    /** @var list<string> */
-    private const REASON_CODES = ['duplicate', 'misentry', 'test', 'wrong_link', 'other'];
-
     public function __construct(
         private AgentReferenceReader $agents,
         private InstitutionReferenceReader $institutions,
@@ -106,7 +103,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeVersion = $this->currentVersion($order);
             $actionName = $beforeStatus === 'completed' ? 'corrected' : 'updated';
             $requestId = $this->resolveRequestId($data->requestId, required: false);
-            [$reasonCode, $reasonText] = $this->resolveReason($data->reason, $data->reasonCode, required: false);
+            // Generic order edits share the original five-code set and legacy
+            // callers that only send free text keep their stored "other" code.
+            [$reasonCode, $reasonText] = $this->resolveReason('soft_delete', $data->reason, $data->reasonCode, legacyDefaultOther: true);
             $normalizedExpected = $this->normalizeVersionInput($data->expectedUpdatedAt);
             $hashFor = fn (string $action): string => $this->buildPayloadHash(
                 $action,
@@ -418,7 +417,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
-            [$code, $text] = $this->resolveReason($reason, $reasonCode, required: false);
+            [$code, $text] = $this->resolveReason('cancel', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
             $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
@@ -486,7 +485,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeStatus = (string) $order->status;
             $beforeVersion = $this->currentVersion($order);
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
-            [$code, $text] = $this->resolveReason($reason, $reasonCode, required: false);
+            [$code, $text] = $this->resolveReason('reopen', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
             $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
@@ -555,7 +554,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeVersion = $this->currentVersion($order);
             $beforeDeletedAt = $order->deleted_at;
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
-            [$code, $text] = $this->resolveReason($reason, $reasonCode, required: false);
+            [$code, $text] = $this->resolveReason('soft_delete', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
             $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
@@ -708,7 +707,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeVersion = $this->currentVersion($order);
             $originalUpdatedAt = $order->updated_at;
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
-            [$code, $text] = $this->resolveReason($reason, $reasonCode, required: true);
+            [$code, $text] = $this->resolveReason('rollback_completed', $reason, $reasonCode, backfill: $appointmentArrivedAt !== null);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
             $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text, [
                 'appointment_id' => $appointmentId,
@@ -819,7 +818,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeVersion = $this->currentVersion($order);
             $originalUpdatedAt = $order->updated_at;
             $requestId = $this->resolveRequestId($data->requestId, required: true);
-            [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
+            [$code, $text] = $this->resolveReason('void_completed', $data->reason, $data->reasonCode, backfill: $data->appointmentArrivedAt !== null);
             $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
             $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
             $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
@@ -934,7 +933,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeDeletedAt = $order->deleted_at;
             $beforeVersion = $this->currentVersion($order);
             $requestId = $this->resolveRequestId($data->requestId, required: true);
-            [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
+            [$code, $text] = $this->resolveReason('delete_with_effects', $data->reason, $data->reasonCode);
             $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
             $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
             $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
@@ -1094,23 +1093,41 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $beforeDeletedAt = $order->deleted_at;
                 $originalUpdatedAt = $order->updated_at;
                 $requestId = $this->resolveRequestId($data->requestId, required: true);
-                [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
                 $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
                 $snapshot = $this->snapshots->latestUnconsumedCompletedSnapshot((int) $order->id);
                 $isReconfirm = $snapshot !== null;
+                $items = $this->snapshots->itemsFromOrder($order);
+                $diff = $snapshot === null ? [] : $this->snapshots->diff($order, $items, $snapshot);
+                $snapOrder = $snapshot === null ? [] : (is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : []);
+                $snapshotOriginalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) ? $snapOrder['occurred_on'] : null;
+                $financialFieldsChanged = $isReconfirm && (bool) ($diff['financial_fields_changed'] ?? false);
+                $financialChanged = $isReconfirm
+                    && ($financialFieldsChanged
+                        || ($data->occurredOn !== null && trim($data->occurredOn) !== '' && trim($data->occurredOn) !== $snapshotOriginalOccurredOn));
+                // Reason resolution depends on the historical classification and
+                // financial diff, so classify before validating the reason. A
+                // successful first completion has no restorable snapshot left on
+                // replay; the recorded operation keeps its null-code request valid.
+                $classification = $snapshot !== null
+                    ? ['kind' => 'snapshot']
+                    : $this->completionHistory->classify((int) $order->id);
+                $firstCompletion = $snapshot === null
+                    && ($classification['kind'] === 'never_completed'
+                        || ($classification['kind'] === 'legacy_audit_no_snapshot'
+                            && $this->isFirstCompletionReplay((int) $order->id, $requestId)));
+                [$code, $text] = $this->resolveReason(
+                    'complete_existing',
+                    $data->reason,
+                    $data->reasonCode,
+                    firstCompletion: $firstCompletion,
+                    backfill: $data->appointmentArrivedAt !== null,
+                    financialCorrection: $financialChanged,
+                );
                 $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
                 $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
                 if ($replay !== null) {
                     return $replay;
                 }
-
-                $items = $this->snapshots->itemsFromOrder($order);
-                $diff = $snapshot === null ? [] : $this->snapshots->diff($order, $items, $snapshot);
-                $snapOrder = $snapshot === null ? [] : (is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : []);
-                $snapshotOriginalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) ? $snapOrder['occurred_on'] : null;
-                $financialChanged = $isReconfirm
-                    && (($diff['financial_fields_changed'] ?? false)
-                        || ($data->occurredOn !== null && trim($data->occurredOn) !== '' && trim($data->occurredOn) !== $snapshotOriginalOccurredOn));
 
                 $prefix = AccessContext::businessPrefix((string) $order->source_type);
                 $requiredKeys = $isReconfirm
@@ -1136,6 +1153,15 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     throw new DomainException(__('order_lifecycle.errors.invalid_state'));
                 }
                 $this->assertVersionMatches($order, $expected);
+                // A reason-less first completion may still link an existing real
+                // arrival candidate. The association audit needs a readable
+                // reason, but the order/operation reason stays empty; a real
+                // arrival backfill (appointmentArrivedAt) still requires an
+                // explicit explanation from the caller.
+                $appointmentReason = $text;
+                if ($appointmentReason === '' && $data->appointmentId !== null && $data->appointmentArrivedAt === null) {
+                    $appointmentReason = (string) __('orders.audit.appointment_associated');
+                }
                 $this->associateAppointmentForAction(
                     $order,
                     $data->appointmentId,
@@ -1143,10 +1169,10 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     $data->occurredOn ?? $order->occurred_on?->format('Y-m-d') ?? $snapshotOriginalOccurredOn,
                     $data->actorId,
                     $data->ipAddress,
-                    $text,
+                    $appointmentReason,
                     $snapshot,
                 );
-                if ($snapshot === null && $this->completionHistory->classify((int) $order->id)['kind'] === 'legacy_audit_no_snapshot') {
+                if ($snapshot === null && $classification['kind'] === 'legacy_audit_no_snapshot') {
                     // Historical rollback without a snapshot cannot be completed
                     // as an ordinary first completion; manual review is required.
                     throw new DomainException(__('order_lifecycle.errors.legacy_completion_manual_review'));
@@ -1493,7 +1519,12 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $isTrashed = $order->trashed();
                 $actionName = $isTrashed ? 'restore_original' : 'restore_completion';
                 $requestId = $this->resolveRequestId($data->requestId, required: true);
-                [$code, $text] = $this->resolveReason($data->reason, $data->reasonCode, required: true);
+                [$code, $text] = $this->resolveReason(
+                    $actionName,
+                    $data->reason,
+                    $data->reasonCode,
+                    backfill: $data->appointmentArrivedAt !== null,
+                );
                 $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
                 $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
                 $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
@@ -1916,23 +1947,57 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     }
 
     /**
-     * @return array{0: string, 1: string}
+     * Resolve an action reason through OrderReasonPolicy, the single source of
+     * truth for allowed codes, requiredness and canonical audit text.
+     *
+     * Legacy endpoints (edit, cancel, reopen, soft delete) used to default a
+     * missing code to "other" when free text was present; keep that
+     * compatibility (and their stored idempotency hashes) without weakening
+     * the rule that selecting "other" requires an explanation.
+     *
+     * @return array{0: string|null, 1: string}
      */
-    private function resolveReason(?string $reason, ?string $reasonCode, bool $required): array
-    {
+    private function resolveReason(
+        string $action,
+        ?string $reason,
+        ?string $reasonCode,
+        bool $firstCompletion = false,
+        bool $backfill = false,
+        bool $financialCorrection = false,
+        bool $legacyDefaultOther = false,
+    ): array {
         $code = $reasonCode === null ? '' : trim($reasonCode);
-        if ($code === '') {
-            $code = 'other';
-        }
-        if (! in_array($code, self::REASON_CODES, true)) {
-            throw new DomainException(__('order_lifecycle.errors.invalid_reason_code'));
-        }
+        $code = $code === '' ? null : $code;
         $text = trim((string) $reason);
-        if ($required && $text === '') {
-            throw new DomainException(__('order_lifecycle.errors.reason_required'));
+        if ($code === null && $legacyDefaultOther && $text !== '') {
+            $code = OrderReasonPolicy::OTHER;
         }
+        $resolved = OrderReasonPolicy::resolve(
+            $code,
+            $text,
+            $action,
+            $firstCompletion,
+            $backfill,
+            $financialCorrection,
+        );
 
-        return [$code, $text];
+        return [$resolved['reason_code'], $resolved['reason']];
+    }
+
+    /**
+     * A successful first completion stores an operation row with the
+     * "complete_existing" action and no restorable snapshot. Its idempotent
+     * replay must still accept the original reason-less request.
+     */
+    private function isFirstCompletionReplay(int $orderId, string $requestId): bool
+    {
+        $existing = OrderLifecycleSnapshot::query()
+            ->where('operation_id', $requestId)
+            ->first();
+
+        return $existing !== null
+            && (int) $existing->order_id === $orderId
+            && (string) $existing->action === 'complete_existing';
     }
 
     /**
@@ -1979,7 +2044,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         ];
     }
 
-    private function actionHash(OrderActionData $data, string $action, string $expectedVersion, string $reasonCode, string $reasonText): string
+    private function actionHash(OrderActionData $data, string $action, string $expectedVersion, ?string $reasonCode, string $reasonText): string
     {
         return $this->buildPayloadHash($action, $data->orderId, $expectedVersion, $data->actorId, $reasonCode, $reasonText, [
             'occurred_on' => $data->occurredOn === null ? null : trim($data->occurredOn),

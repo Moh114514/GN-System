@@ -2,6 +2,9 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
+use App\Modules\Customer\Application\Contracts\CustomerOrderReferenceReader;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Data\OrderActionData;
 use App\Modules\Order\Application\Data\OrderStatusChangeData;
@@ -19,14 +22,18 @@ use Throwable;
  * unsettled guard through those actions/previews, and uses the completion
  * history classifier so that a historical rollback without a snapshot is
  * never mistaken for a first completion.
+ *
+ * Fifth-round panel contract:
+ * - hidden actions (no permission / feature disabled) are never offered;
+ * - appendable inputs (arrival, evidence, business date) keep a target usable
+ *   and expose dedicated forms instead of a global "not executable" banner;
+ * - hard business blockers are returned per selected target only;
+ * - financial locks are exposed globally with structured reasons.
  */
 final readonly class OrderStatusTransitionService
 {
     /** @var list<string> */
     public const STATUSES = ['pending', 'completed', 'cancelled'];
-
-    /** @var list<string> */
-    private const REASON_CODES = ['duplicate', 'misentry', 'test', 'wrong_link', 'other'];
 
     /** @var array<string, string> */
     private const ACTION_BY_TRANSITION = [
@@ -55,15 +62,17 @@ final readonly class OrderStatusTransitionService
         'restore_completion' => 'restore_completion',
     ];
 
-    /** @var list<string> */
-    private const APPOINTMENT_ACTIONS = [
-        'complete_existing', 'restore_completion', 'rollback_completed', 'void_completed',
+    /** Blockers that can be supplied on the same panel. */
+    private const COMPLETION_INPUT_BLOCKERS = [
+        'appointment_missing', 'evidence_required', 'occurred_on_required',
+        'occurred_on_arrival_mismatch', 'occurred_on_in_future',
     ];
 
-    /** @var list<string> */
-    private const INPUT_BLOCKERS = [
-        'evidence_required', 'occurred_on_required', 'occurred_on_arrival_mismatch', 'occurred_on_in_future',
-    ];
+    /** Blockers that hide the action entirely (permission / feature / state). */
+    private const HIDDEN_BLOCKERS = ['forbidden', 'feature_disabled', 'invalid_state'];
+
+    /** Blockers caused by the global financial lock instead of the target. */
+    private const LOCK_BLOCKERS = ['order_in_settlement', 'bd_locked'];
 
     public function __construct(
         private OrderLifecycleGateway $lifecycle,
@@ -72,10 +81,16 @@ final readonly class OrderStatusTransitionService
         private OrderCompletionHistoryClassifier $history,
         private OrderLifecycleSnapshotter $snapshots,
         private OrderAccessScope $access,
+        private AccessContextResolver $accessContext,
+        private CustomerOrderReferenceReader $customers,
     ) {}
 
     /**
-     * Panel data for the unified status-transition section on the order detail page.
+     * Panel data for the unified status-transition modal.
+     *
+     * When no target is selected, only target visibility and the global
+     * financial lock are computed. Reason, appointment, evidence and impact
+     * data are only loaded for a selected target.
      *
      * @return array<string, mixed>
      */
@@ -88,9 +103,13 @@ final readonly class OrderStatusTransitionService
                 'trashed' => true,
                 'current_status' => (string) $order->status,
                 'targets' => [],
+                'visible_targets' => [],
+                'can_change_status' => false,
                 'selected_target' => null,
+                'selected_status' => null,
                 'locked' => false,
                 'locked_blockers' => [],
+                'lock_facts' => [],
                 'current_appointment' => null,
                 'appointment_candidates' => [],
             ];
@@ -98,41 +117,53 @@ final readonly class OrderStatusTransitionService
         $this->access->authorize($order, 'view');
 
         $from = (string) $order->status;
-        $lockedBlockers = $this->guard->blockers($order);
+        $facts = $this->guard->facts($order);
+        $lockedBlockers = OrderStatusGuard::blockersForFacts($facts);
+        $locked = $lockedBlockers !== [];
+        $canUploadEvidence = $this->canUploadEvidence($order);
+
         $targets = [];
         foreach (self::STATUSES as $status) {
             if ($status === $from) {
-                $targets[$status] = [
-                    'status' => $status,
-                    'is_current' => true,
-                    'allowed' => false,
-                    'reason_code' => null,
-                    'action' => null,
-                    'blockers' => [],
-                    'requires_permissions' => [],
-                    'requires_appointment' => false,
-                    'requires_evidence' => false,
-                    'requires_occurred_on' => false,
-                    'history_kind' => null,
-                    'legacy_inspector' => null,
-                    'summary' => [],
-                ];
+                $targets[$status] = $this->emptyCurrentTarget($status);
 
                 continue;
             }
-            $targets[$status] = $this->evaluateTarget($order, $status, $occurredOn, $lockedBlockers);
+            $targets[$status] = $this->evaluateTarget($order, $status, $occurredOn, $locked, $canUploadEvidence);
         }
 
+        $visible = [];
+        foreach ($targets as $status => $target) {
+            if (($target['is_current'] ?? false) !== true && ($target['visible'] ?? false) === true) {
+                $visible[] = $status;
+            }
+        }
+
+        $selectedStatus = is_string($targetStatus) && array_key_exists($targetStatus, $targets) ? $targetStatus : null;
         $selected = null;
         $candidates = [];
-        $currentAppointment = $this->appointments->validAppointmentForOrder($order);
-        $selectedStatus = is_string($targetStatus) && array_key_exists($targetStatus, $targets) ? $targetStatus : null;
+        $currentAppointment = null;
         if ($selectedStatus !== null && ! ($targets[$selectedStatus]['is_current'] ?? false)) {
             $selected = $targets[$selectedStatus];
             $selected['status'] = $selectedStatus;
-            if (($selected['requires_appointment'] ?? false) === true) {
-                $candidateDate = $this->candidateDate($order, $from, $selectedStatus, $occurredOn);
-                $candidates = $this->normalizeCandidates($this->appointments->candidates($order, $candidateDate));
+
+            if (($selected['visible'] ?? false) === true) {
+                if (($selected['requires_appointment'] ?? false) === true) {
+                    $candidateDate = $this->candidateDate($order, $selectedStatus, $occurredOn, $selected);
+                    $candidates = $this->normalizeCandidates($this->appointments->candidates($order, $candidateDate));
+                    $selected['appointment_candidates'] = $candidates;
+                }
+                if (($selected['requires_appointment'] ?? false) === true) {
+                    $currentAppointment = $this->appointments->validAppointmentForOrder($order);
+                }
+                if (in_array($from, ['completed'], true) && in_array($selectedStatus, ['pending', 'cancelled'], true)) {
+                    $selected['recovery_requires_appointment'] = $this->appointments->validAppointmentForOrder($order) === null;
+                    $selected['impact'] = $this->impactRows($order, $selected, $from, $selectedStatus);
+                } else {
+                    $selected['recovery_requires_appointment'] = false;
+                    $selected['impact'] = $this->impactRows($order, $selected, $from, $selectedStatus);
+                }
+                $targets[$selectedStatus] = $selected;
             }
         }
 
@@ -141,13 +172,145 @@ final readonly class OrderStatusTransitionService
             'trashed' => false,
             'current_status' => $from,
             'targets' => $targets,
+            'visible_targets' => $visible,
+            'can_change_status' => ! $locked && $visible !== [],
             'selected_target' => $selected,
             'selected_status' => $selectedStatus,
-            'locked' => $lockedBlockers !== [],
+            'locked' => $locked,
             'locked_blockers' => $lockedBlockers,
+            'lock_facts' => $locked ? $this->lockFacts($facts) : [],
             'current_appointment' => $currentAppointment,
             'appointment_candidates' => $candidates,
         ];
+    }
+
+    /**
+     * Modal data for the independent delete action.
+     *
+     * @return array<string, mixed>
+     */
+    public function deletePanel(int $orderId): array
+    {
+        $order = Order::query()->findOrFail($orderId);
+        $this->access->authorize($order, 'view');
+        $from = (string) $order->status;
+        $facts = $this->guard->facts($order);
+        $lockedBlockers = OrderStatusGuard::blockersForFacts($facts);
+        $base = [
+            'visible' => false,
+            'allowed' => false,
+            'locked' => $lockedBlockers !== [],
+            'locked_blockers' => $lockedBlockers,
+            'lock_facts' => $lockedBlockers === [] ? [] : $this->lockFacts($facts),
+            'hard_blockers' => [],
+            'supplementable_blockers' => [],
+            'reason_required' => true,
+            'reason_codes' => OrderReasonPolicy::codesFor('delete_with_effects'),
+            'reason_description_required' => false,
+            'requires_recovery_appointment' => false,
+            'before_status' => $from,
+            'impact' => [],
+        ];
+        if ($lockedBlockers !== []) {
+            return $base;
+        }
+
+        $featureEnabled = (bool) config('order_lifecycle.combined_actions_enabled', false)
+            && ($from !== 'completed' || (bool) config('order_lifecycle.recovery_enabled', false));
+        if (! $featureEnabled) {
+            return $base;
+        }
+
+        try {
+            $preview = $this->lifecycle->previewAction($orderId, 'delete_with_effects');
+        } catch (DomainException) {
+            return $base;
+        }
+
+        $blockers = $preview['blockers'];
+        $codes = array_map(static fn (array $blocker): string => $blocker['code'], $blockers);
+        if (array_intersect($codes, self::HIDDEN_BLOCKERS) !== []) {
+            return $base;
+        }
+
+        $hard = [];
+        foreach ($blockers as $blocker) {
+            if (in_array($blocker['code'], self::LOCK_BLOCKERS, true)) {
+                continue;
+            }
+            $hard[] = $blocker;
+        }
+        $recoveryAppointment = $from === 'completed' && $this->appointments->validAppointmentForOrder($order) === null;
+
+        $base['visible'] = true;
+        $base['allowed'] = $hard === [];
+        $base['hard_blockers'] = $hard;
+        $base['requires_recovery_appointment'] = $recoveryAppointment;
+        $base['impact'] = $this->deleteImpactRows($order, $from, $recoveryAppointment, $preview);
+
+        return $base;
+    }
+
+    /**
+     * Modal data for restoring a deleted order's original completion snapshot.
+     *
+     * @return array<string, mixed>
+     */
+    public function restorePanel(int $orderId): array
+    {
+        $order = Order::withTrashed()->findOrFail($orderId);
+        $base = [
+            'available' => false,
+            'visible' => false,
+            'allowed' => false,
+            'locked' => false,
+            'locked_blockers' => [],
+            'hard_blockers' => [],
+            'reason_required' => true,
+            'reason_codes' => OrderReasonPolicy::codesFor('restore_original'),
+            'reason_description_required' => false,
+            'requires_appointment' => false,
+            'impact' => [],
+        ];
+        if (! $order->trashed()) {
+            return $base;
+        }
+
+        $facts = $this->guard->facts($order);
+        $lockedBlockers = OrderStatusGuard::blockersForFacts($facts);
+        $base['available'] = true;
+        $base['locked'] = $lockedBlockers !== [];
+        $base['locked_blockers'] = $lockedBlockers;
+        if ($lockedBlockers !== []) {
+            return $base;
+        }
+
+        try {
+            $preview = $this->lifecycle->previewAction($orderId, 'restore_original');
+        } catch (DomainException) {
+            return $base;
+        }
+
+        $blockers = $preview['blockers'];
+        $codes = array_map(static fn (array $blocker): string => $blocker['code'], $blockers);
+        if (array_intersect($codes, self::HIDDEN_BLOCKERS) !== []) {
+            return $base;
+        }
+        $hard = [];
+        foreach ($blockers as $blocker) {
+            if (in_array($blocker['code'], self::LOCK_BLOCKERS, true)) {
+                continue;
+            }
+            $hard[] = $blocker;
+        }
+
+        $base['visible'] = true;
+        $base['allowed'] = $hard === [];
+        $base['hard_blockers'] = $hard;
+        $base['requires_appointment'] = in_array('appointment_missing', $codes, true);
+        $base['impact'] = $this->restoreImpactRows();
+
+        return $base;
     }
 
     /**
@@ -185,12 +348,6 @@ final readonly class OrderStatusTransitionService
         if (! in_array($target, self::STATUSES, true)) {
             throw new DomainException(__('order_lifecycle.errors.invalid_state'));
         }
-        if (trim($data->reason) === '') {
-            throw new DomainException(__('order_lifecycle.errors.status_reason_required'));
-        }
-        if ($data->reasonCode !== null && ! in_array($data->reasonCode, self::REASON_CODES, true)) {
-            throw new DomainException(__('orders.errors.invalid_reason_code'));
-        }
 
         if ($target === $from) {
             // A retry of an already-applied transition: resolve the recorded
@@ -207,16 +364,39 @@ final readonly class OrderStatusTransitionService
             if ($action === null) {
                 throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
             }
+            $firstCompletion = $priorAction === 'complete_existing';
+            $resolved = OrderReasonPolicy::resolve(
+                $data->reasonCode,
+                $data->reason,
+                $action,
+                $firstCompletion,
+                $data->appointmentArrivedAt !== null && in_array($action, ['complete_existing', 'restore_completion'], true),
+                false,
+            );
+            $normalized = $this->normalizedData($data, $resolved, $action);
 
-            return $this->dispatch($data, $action);
+            return $this->dispatch($normalized, $action);
         }
 
-        $plan = $this->plan($order, $target);
+        $plan = $this->plan($order, $target, $data->occurredOn);
         if ($plan['legacy_manual_review']) {
             throw new DomainException(__('order_lifecycle.errors.legacy_completion_manual_review'));
         }
+        $action = (string) $plan['action'];
+        $firstCompletion = (bool) $plan['first_completion'];
+        $backfill = $data->appointmentArrivedAt !== null
+            && in_array($action, ['complete_existing', 'restore_completion'], true);
+        $resolved = OrderReasonPolicy::resolve(
+            $data->reasonCode,
+            $data->reason,
+            $action,
+            $firstCompletion,
+            $backfill,
+            (bool) $plan['financial_correction'],
+        );
+        $normalized = $this->normalizedData($data, $resolved, $action);
 
-        return $this->dispatch($data, (string) $plan['action']);
+        return $this->dispatch($normalized, $action);
     }
 
     private function dispatch(OrderStatusChangeData $data, string $action): int
@@ -248,8 +428,8 @@ final readonly class OrderStatusTransitionService
                 $data->expectedVersion,
                 $data->requestId,
                 $data->reasonCode,
-                $data->appointmentId,
-                $data->appointmentArrivedAt,
+                null,
+                null,
             ),
             'complete_existing', 'restore_completion', 'void_completed' => $this->lifecycle->{$this->methodFor($action)}(
                 $this->actionData($data),
@@ -259,172 +439,364 @@ final readonly class OrderStatusTransitionService
     }
 
     /**
-     * @param  list<array{code: string, message_key: string, parameters: array<string, int|string>}>  $lockedBlockers
+     * Keep only the fields applicable to the selected action before calling the
+     * legacy lifecycle gateway. Rollback/void/cancel/reopen never carry
+     * appointment, evidence or business-date edits through the unified entry.
+     *
+     * @param  array{reason_code: string|null, reason: string}  $resolved
+     */
+    private function normalizedData(OrderStatusChangeData $data, array $resolved, string $action): OrderStatusChangeData
+    {
+        $completionAction = in_array($action, ['complete_existing', 'restore_completion'], true);
+
+        return new OrderStatusChangeData(
+            orderId: $data->orderId,
+            targetStatus: $data->targetStatus,
+            expectedVersion: $data->expectedVersion,
+            requestId: $data->requestId,
+            reasonCode: $resolved['reason_code'],
+            reason: $resolved['reason'],
+            actorId: $data->actorId,
+            ipAddress: $data->ipAddress,
+            occurredOn: $completionAction ? $data->occurredOn : null,
+            evidence: $completionAction ? $data->evidence : [],
+            appointmentId: $completionAction ? $data->appointmentId : null,
+            appointmentArrivedAt: $completionAction ? $data->appointmentArrivedAt : null,
+        );
+    }
+
+    /**
      * @return array<string, mixed>
      */
-    private function evaluateTarget(Order $order, string $target, ?string $occurredOn, array $lockedBlockers): array
+    private function evaluateTarget(Order $order, string $target, ?string $occurredOn, bool $locked, bool $canUploadEvidence): array
     {
         $from = (string) $order->status;
-
-        if ($lockedBlockers !== []) {
+        if ($locked) {
             return [
                 'status' => $target,
                 'is_current' => false,
+                'visible' => false,
                 'allowed' => false,
-                'reason_code' => $lockedBlockers[0]['code'],
-                'action' => null,
-                'blockers' => $lockedBlockers,
-                'requires_permissions' => [],
+                'action' => self::ACTION_BY_TRANSITION[$from.'>'.$target] ?? null,
+                'blockers' => [],
+                'hard_blockers' => [],
+                'supplementable_blockers' => [],
+                'reason_required' => false,
+                'reason_codes' => [],
+                'reason_description_required' => false,
                 'requires_appointment' => false,
                 'requires_evidence' => false,
                 'requires_occurred_on' => false,
+                'evidence_count' => 0,
+                'can_upload_evidence' => false,
+                'is_first_completion' => false,
+                'is_reconfirm' => false,
+                'financial_correction' => false,
                 'history_kind' => null,
                 'legacy_inspector' => null,
+                'impact' => [],
                 'summary' => [],
             ];
         }
 
-        $plan = $this->plan($order, $target);
-        if ($plan['legacy_manual_review']) {
-            return $this->legacyResult($target, $plan);
-        }
+        $plan = $this->plan($order, $target, $occurredOn);
         $action = (string) $plan['action'];
 
         try {
             $preview = $this->lifecycle->previewAction((int) $order->id, $action);
         } catch (DomainException) {
-            return $this->blockedResult($target, $action, 'invalid_state');
+            return $this->hiddenTarget($target, $action, 'invalid_state');
         }
 
         $blockers = $preview['blockers'];
-        $requiresAppointment = false;
-        foreach ($blockers as $blocker) {
-            if ($blocker['code'] === 'appointment_missing' && in_array($action, self::APPOINTMENT_ACTIONS, true)) {
-                $requiresAppointment = true;
-            }
+        $codes = array_map(static fn (array $blocker): string => $blocker['code'], $blockers);
+        if (array_intersect($codes, self::HIDDEN_BLOCKERS) !== []) {
+            return $this->hiddenTarget($target, $action, $codes[0] ?? 'invalid_state', $blockers, $preview['summary']);
         }
 
+        $supplementableForAction = $action === 'complete_existing'
+            ? self::COMPLETION_INPUT_BLOCKERS
+            : ($action === 'restore_completion' ? ['appointment_missing'] : []);
         $hard = [];
-        $codes = [];
+        $supplementable = [];
+        $requiresAppointment = false;
         foreach ($blockers as $blocker) {
             $code = $blocker['code'];
-            $codes[] = $code;
-            if ($code === 'appointment_missing' && $requiresAppointment) {
+            if (in_array($code, self::LOCK_BLOCKERS, true)) {
                 continue;
             }
-            if ($target === 'completed' && in_array($code, self::INPUT_BLOCKERS, true)) {
+            if (in_array($code, $supplementableForAction, true)) {
+                $supplementable[] = $code;
+                if ($code === 'appointment_missing') {
+                    $requiresAppointment = true;
+                }
+
                 continue;
             }
             $hard[] = $blocker;
         }
-        $allowed = $hard === [];
+        // An explicit business-date change on reconfirmation is a financial
+        // correction. The evaluator can only inspect the order's persisted
+        // diff, so enforce the "orders.correct" permission for the requested
+        // date here as well; otherwise the panel would look executable and
+        // only fail at submit time.
+        if (
+            $plan['financial_correction'] === true
+            && ! in_array('forbidden', array_column($hard, 'code'), true)
+            && ! $this->canOrderPermission($order, 'orders.correct')
+        ) {
+            $hard[] = [
+                'code' => 'forbidden',
+                'message_key' => 'order_lifecycle.errors.forbidden',
+                'parameters' => [],
+            ];
+        }
+        // When a hard business blocker makes the target non-executable, do not
+        // offer supplementary inputs as if filling them could unblock the
+        // action: the panel shows the hard blockers only. Supplementable inputs
+        // are reserved for targets that are executable once they are provided
+        // (allowed=true).
+        if ($hard !== []) {
+            $supplementable = [];
+            $requiresAppointment = false;
+        }
+        if ($plan['legacy_manual_review'] && ! in_array('legacy_completion_manual_review', array_column($hard, 'code'), true)) {
+            $hard[] = [
+                'code' => 'legacy_completion_manual_review',
+                'message_key' => 'order_lifecycle.errors.legacy_completion_manual_review',
+                'parameters' => [],
+            ];
+        }
+
+        $from = (string) $order->status;
+        $reasonRequired = OrderReasonPolicy::requiresCode($action, (bool) $plan['first_completion']);
+        $reasonCodes = $reasonRequired || $action === 'complete_existing'
+            ? OrderReasonPolicy::codesFor($action)
+            : [];
+        $summary = $preview['summary'];
+        $supplementableSet = array_values(array_unique($supplementable));
 
         return [
             'status' => $target,
             'is_current' => false,
-            'allowed' => $allowed,
-            'reason_code' => $allowed ? null : $hard[0]['code'],
+            'visible' => true,
+            'allowed' => $hard === [],
             'action' => $action,
             'blockers' => $blockers,
-            'requires_permissions' => is_array($preview['summary']['requires_permissions'] ?? null)
-                ? array_values($preview['summary']['requires_permissions'])
-                : [],
+            'hard_blockers' => $hard,
+            'supplementable_blockers' => $supplementableSet,
+            'reason_required' => $reasonRequired,
+            'reason_codes' => $reasonCodes,
+            'reason_description_required' => (bool) $plan['financial_correction'],
             'requires_appointment' => $requiresAppointment,
-            'requires_evidence' => $target === 'completed' && in_array('evidence_required', $codes, true),
-            'requires_occurred_on' => $target === 'completed' && (
-                in_array('occurred_on_required', $codes, true)
-                || in_array('occurred_on_arrival_mismatch', $codes, true)
+            'requires_evidence' => $action === 'complete_existing' && in_array('evidence_required', $supplementableSet, true),
+            'requires_occurred_on' => $action === 'complete_existing' && (
+                in_array('occurred_on_required', $supplementableSet, true)
+                || in_array('occurred_on_arrival_mismatch', $supplementableSet, true)
+                || in_array('occurred_on_in_future', $supplementableSet, true)
             ),
+            'evidence_count' => (int) ($summary['evidence_count'] ?? 0),
+            'can_upload_evidence' => $target === 'completed' && $canUploadEvidence,
+            'is_first_completion' => (bool) $plan['first_completion'],
+            'is_reconfirm' => (bool) $plan['is_reconfirm'],
+            'financial_correction' => (bool) $plan['financial_correction'],
             'history_kind' => $plan['history_kind'],
-            'legacy_inspector' => null,
-            'summary' => $preview['summary'],
+            'legacy_inspector' => $this->inspectorSummary($plan['inspector']),
+            'impact' => $this->impactRows($order, [
+                'action' => $action,
+                'is_first_completion' => (bool) $plan['first_completion'],
+                'is_reconfirm' => (bool) $plan['is_reconfirm'],
+                'summary' => $summary,
+            ], $from, $target),
+            'summary' => $summary,
         ];
     }
 
     /**
      * Resolve the action and historical classification for one target. No writes.
      *
-     * @return array{action: string|null, legacy_manual_review: bool, history_kind: string|null, inspector: array<string, mixed>|null}
+     * @return array{
+     *     action: string,
+     *     legacy_manual_review: bool,
+     *     history_kind: string|null,
+     *     inspector: array<string, mixed>|null,
+     *     first_completion: bool,
+     *     is_reconfirm: bool,
+     *     financial_correction: bool,
+     *     original_occurred_on: string|null
+     * }
      */
-    private function plan(Order $order, string $target): array
+    private function plan(Order $order, string $target, ?string $occurredOn = null): array
     {
         $from = (string) $order->status;
         $key = $from.'>'.$target;
+        $requestedDate = trim((string) $occurredOn);
+        $default = [
+            'action' => self::ACTION_BY_TRANSITION[$key] ?? 'complete_existing',
+            'legacy_manual_review' => false,
+            'history_kind' => null,
+            'inspector' => null,
+            'first_completion' => false,
+            'is_reconfirm' => false,
+            'financial_correction' => false,
+            'original_occurred_on' => null,
+        ];
         if (isset(self::ACTION_BY_TRANSITION[$key])) {
-            $action = self::ACTION_BY_TRANSITION[$key];
-            if ($target === 'completed') {
-                // A pending order may also carry a historical rollback without
-                // a snapshot; never silently treat it as a first completion.
-                $classification = $this->history->classify((int) $order->id);
-                if ($classification['kind'] === 'legacy_audit_no_snapshot') {
-                    return [
-                        'action' => null,
-                        'legacy_manual_review' => true,
-                        'history_kind' => 'legacy_audit_no_snapshot',
-                        'inspector' => is_array($classification['inspector'] ?? null) ? $classification['inspector'] : null,
-                    ];
-                }
+            if ($target !== 'completed') {
+                return $default;
+            }
+            $classification = $this->history->classify((int) $order->id);
+            if ($classification['kind'] === 'legacy_audit_no_snapshot') {
+                return [
+                    ...$default,
+                    'legacy_manual_review' => true,
+                    'history_kind' => 'legacy_audit_no_snapshot',
+                    'inspector' => is_array($classification['inspector'] ?? null) ? $classification['inspector'] : null,
+                ];
+            }
+            if ($classification['kind'] === 'snapshot' && ($classification['snapshot'] ?? null) instanceof OrderLifecycleSnapshot) {
+                $snapshot = $classification['snapshot'];
+                $diff = $this->snapshots->diff($order, $this->snapshots->itemsFromOrder($order), $snapshot);
+                $snapOrder = is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : [];
+                $originalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) ? trim($snapOrder['occurred_on']) : null;
+                $dateChanged = $requestedDate !== '' && $requestedDate !== (string) ($originalOccurredOn ?? '');
 
                 return [
-                    'action' => $action,
-                    'legacy_manual_review' => false,
-                    'history_kind' => $classification['kind'],
-                    'inspector' => null,
+                    ...$default,
+                    'history_kind' => 'snapshot',
+                    'is_reconfirm' => true,
+                    'financial_correction' => (bool) ($diff['financial_fields_changed'] ?? false) || $dateChanged,
+                    'original_occurred_on' => $originalOccurredOn === '' ? null : $originalOccurredOn,
                 ];
             }
 
             return [
-                'action' => $action,
-                'legacy_manual_review' => false,
-                'history_kind' => null,
-                'inspector' => null,
+                ...$default,
+                'history_kind' => 'never_completed',
+                'first_completion' => true,
             ];
         }
 
         if ($key !== 'cancelled>completed') {
-            return [
-                'action' => null,
-                'legacy_manual_review' => false,
-                'history_kind' => null,
-                'inspector' => null,
-            ];
+            return $default;
         }
 
         $classification = $this->history->classify((int) $order->id);
         if ($classification['kind'] === 'legacy_audit_no_snapshot') {
             return [
-                'action' => null,
+                ...$default,
                 'legacy_manual_review' => true,
                 'history_kind' => 'legacy_audit_no_snapshot',
                 'inspector' => is_array($classification['inspector'] ?? null) ? $classification['inspector'] : null,
             ];
         }
+        if ($classification['kind'] !== 'snapshot' || ! ($classification['snapshot'] ?? null) instanceof OrderLifecycleSnapshot) {
+            return [
+                ...$default,
+                'history_kind' => 'never_completed',
+                'first_completion' => true,
+            ];
+        }
 
-        $action = 'complete_existing';
-        $historyKind = $classification['kind'];
-        if ($classification['kind'] === 'snapshot' && ($classification['snapshot'] ?? null) !== null) {
-            $snapshot = $classification['snapshot'];
-            $items = $this->snapshots->itemsFromOrder($order);
-            $diff = $this->snapshots->diff($order, $items, $snapshot);
-            $changed = is_array($diff['changed_fields'] ?? null) ? $diff['changed_fields'] : [];
-            // Historical appointment association is not a business re-confirm.
-            $changed = array_values(array_filter($changed, static fn (string $field): bool => $field !== 'appointment_id'));
-            $evidenceCount = $order->evidenceFiles()->count();
-            $action = ($changed === [] && $evidenceCount > 0) ? 'restore_completion' : 'complete_existing';
+        $snapshot = $classification['snapshot'];
+        $snapOrder = is_array($snapshot->snapshot['order'] ?? null) ? $snapshot->snapshot['order'] : [];
+        $originalOccurredOn = is_string($snapOrder['occurred_on'] ?? null) ? trim($snapOrder['occurred_on']) : '';
+        $dateChanged = $requestedDate !== '' && $requestedDate !== $originalOccurredOn;
+        $items = $this->snapshots->itemsFromOrder($order);
+        $diff = $this->snapshots->diff($order, $items, $snapshot);
+        $changed = is_array($diff['changed_fields'] ?? null) ? $diff['changed_fields'] : [];
+        // Historical appointment association is not a business re-confirm.
+        $changed = array_filter($changed, static fn (string $field): bool => $field !== 'appointment_id');
+        $evidenceCount = $order->evidenceFiles()->count();
+
+        if ($changed === [] && $evidenceCount > 0 && $originalOccurredOn !== '' && ! $dateChanged) {
+            return [
+                ...$default,
+                'action' => 'restore_completion',
+                'history_kind' => 'snapshot',
+                'original_occurred_on' => $originalOccurredOn,
+            ];
         }
 
         return [
+            ...$default,
+            'action' => 'complete_existing',
+            'history_kind' => 'snapshot',
+            'is_reconfirm' => true,
+            'financial_correction' => (bool) ($diff['financial_fields_changed'] ?? false) || $dateChanged,
+            'original_occurred_on' => $originalOccurredOn === '' ? null : $originalOccurredOn,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function emptyCurrentTarget(string $status): array
+    {
+        return [
+            'status' => $status,
+            'is_current' => true,
+            'visible' => false,
+            'allowed' => false,
+            'action' => null,
+            'blockers' => [],
+            'hard_blockers' => [],
+            'supplementable_blockers' => [],
+            'reason_required' => false,
+            'reason_codes' => [],
+            'reason_description_required' => false,
+            'requires_appointment' => false,
+            'requires_evidence' => false,
+            'requires_occurred_on' => false,
+            'evidence_count' => 0,
+            'can_upload_evidence' => false,
+            'is_first_completion' => false,
+            'is_reconfirm' => false,
+            'financial_correction' => false,
+            'history_kind' => null,
+            'legacy_inspector' => null,
+            'impact' => [],
+            'summary' => [],
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $blockers
+     * @param  array<string, mixed>  $summary
+     * @return array<string, mixed>
+     */
+    private function hiddenTarget(string $target, string $action, string $reasonCode, array $blockers = [], array $summary = []): array
+    {
+        return [
+            'status' => $target,
+            'is_current' => false,
+            'visible' => false,
+            'allowed' => false,
             'action' => $action,
-            'legacy_manual_review' => false,
-            'history_kind' => $historyKind,
-            'inspector' => null,
+            'blockers' => $blockers,
+            'hard_blockers' => [],
+            'supplementable_blockers' => [],
+            'reason_required' => false,
+            'reason_codes' => [],
+            'reason_description_required' => false,
+            'requires_appointment' => false,
+            'requires_evidence' => false,
+            'requires_occurred_on' => false,
+            'evidence_count' => 0,
+            'can_upload_evidence' => false,
+            'is_first_completion' => false,
+            'is_reconfirm' => false,
+            'financial_correction' => false,
+            'history_kind' => null,
+            'legacy_inspector' => null,
+            'reason_code' => $reasonCode,
+            'impact' => [],
+            'summary' => $summary,
         ];
     }
 
     private function actionData(OrderStatusChangeData $data): OrderActionData
     {
-        $occurredOn = trim((string) $data->occurredOn);
-
         return new OrderActionData(
             orderId: $data->orderId,
             expectedVersion: $data->expectedVersion,
@@ -433,7 +805,7 @@ final readonly class OrderStatusTransitionService
             reason: $data->reason,
             actorId: $data->actorId,
             ipAddress: $data->ipAddress,
-            occurredOn: $occurredOn === '' ? null : $occurredOn,
+            occurredOn: $data->occurredOn,
             evidence: $data->evidence,
             appointmentId: $data->appointmentId,
             appointmentArrivedAt: $data->appointmentArrivedAt,
@@ -450,17 +822,21 @@ final readonly class OrderStatusTransitionService
         };
     }
 
-    private function candidateDate(Order $order, string $from, string $target, ?string $occurredOn): ?string
+    /**
+     * @param  array<string, mixed>  $selected
+     */
+    private function candidateDate(Order $order, string $target, ?string $occurredOn, array $selected): ?string
     {
-        if ($from === 'completed' && in_array($target, ['pending', 'cancelled'], true)) {
-            return $order->occurred_on?->format('Y-m-d');
-        }
         $date = trim((string) $occurredOn);
         if ($date !== '') {
             return $date;
         }
+        if ($order->occurred_on !== null) {
+            return $order->occurred_on->format('Y-m-d');
+        }
+        $expected = $selected['summary']['occurred_on_expected'] ?? null;
 
-        return $order->occurred_on?->format('Y-m-d');
+        return is_string($expected) && trim($expected) !== '' ? trim($expected) : null;
     }
 
     /**
@@ -485,57 +861,165 @@ final readonly class OrderStatusTransitionService
         }, $candidates);
     }
 
+    private function canUploadEvidence(Order $order): bool
+    {
+        return $this->canOrderPermission($order, 'order_evidence.upload');
+    }
+
+    private function canOrderPermission(Order $order, string $permission): bool
+    {
+        try {
+            $customer = $this->customers->customerForOrder((int) $order->customer_id);
+            $prefix = AccessContext::businessPrefix((string) $order->source_type);
+
+            return $this->accessContext->current()->canAccess(
+                $prefix.'.'.$permission,
+                $customer['owner_id'] === null ? null : (int) $customer['owner_id'],
+                $order->agent_id === null ? null : (int) $order->agent_id,
+            );
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
     /**
-     * @param  array{action: string|null, legacy_manual_review: bool, history_kind: string|null, inspector: array<string, mixed>|null}  $plan
+     * @param  array<string, mixed>  $facts
      * @return array<string, mixed>
      */
-    private function legacyResult(string $target, array $plan): array
+    private function lockFacts(array $facts): array
     {
-        $blocker = [
-            'code' => 'legacy_completion_manual_review',
-            'message_key' => 'order_lifecycle.errors.legacy_completion_manual_review',
-            'parameters' => [],
-        ];
+        $bdItems = is_array($facts['bd_items'] ?? null) ? $facts['bd_items'] : [];
 
         return [
-            'status' => $target,
-            'is_current' => false,
-            'allowed' => false,
-            'reason_code' => 'legacy_completion_manual_review',
-            'action' => null,
-            'blockers' => [$blocker],
-            'requires_permissions' => [],
-            'requires_appointment' => false,
-            'requires_evidence' => false,
-            'requires_occurred_on' => false,
-            'history_kind' => $plan['history_kind'],
-            'legacy_inspector' => $this->inspectorSummary($plan['inspector']),
-            'summary' => [],
+            'settlement_refs' => is_array($facts['settlement_refs'] ?? null) ? $facts['settlement_refs'] : [],
+            'settlement_adjustments' => is_array($facts['settlement_adjustments'] ?? null) ? $facts['settlement_adjustments'] : [],
+            'bd_items' => array_values(array_filter(
+                $bdItems,
+                static fn (array $item): bool => in_array((string) ($item['status'] ?? ''), ['reviewed', 'confirmed'], true),
+            )),
+            'bd_adjustments' => is_array($facts['bd_adjustments'] ?? null) ? $facts['bd_adjustments'] : [],
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function blockedResult(string $target, string $action, string $code): array
+    /**
+     * Concise business impact shown only after a target is selected.
+     *
+     * @param  array<string, mixed>  $selected
+     * @return list<array{key: string, label: string, value: string}>
+     */
+    private function impactRows(Order $order, array $selected, string $from, string $target): array
     {
-        return [
-            'status' => $target,
-            'is_current' => false,
-            'allowed' => false,
-            'reason_code' => $code,
-            'action' => $action,
-            'blockers' => [[
-                'code' => $code,
-                'message_key' => 'order_lifecycle.errors.'.$code,
-                'parameters' => [],
-            ]],
-            'requires_permissions' => [],
-            'requires_appointment' => false,
-            'requires_evidence' => false,
-            'requires_occurred_on' => false,
-            'history_kind' => null,
-            'legacy_inspector' => null,
-            'summary' => [],
+        $rows = [];
+        $statusLabels = [
+            'pending' => (string) __('orders.statuses.pending'),
+            'completed' => (string) __('orders.statuses.completed'),
+            'cancelled' => (string) __('orders.statuses.cancelled'),
         ];
+        $rows[] = [
+            'key' => 'status',
+            'label' => (string) __('orders.detail.impact_status'),
+            'value' => ($statusLabels[$from] ?? $from).' → '.($statusLabels[$target] ?? $target),
+        ];
+
+        $summary = is_array($selected['summary'] ?? null) ? $selected['summary'] : [];
+        $delta = (int) ($summary['commission_delta_krw'] ?? 0);
+        $expected = (int) ($summary['expected_commission_krw'] ?? 0);
+        if ($delta !== 0) {
+            $rows[] = [
+                'key' => 'commission',
+                'label' => (string) __('orders.detail.impact_commission'),
+                'value' => $delta < 0
+                    ? (string) __('orders.detail.impact_commission_void', ['amount' => number_format(abs($delta))])
+                    : (string) __('orders.detail.impact_commission_restore', ['amount' => number_format($delta)]),
+            ];
+        } elseif ($target === 'completed' && $expected > 0) {
+            $rows[] = [
+                'key' => 'commission',
+                'label' => (string) __('orders.detail.impact_commission'),
+                'value' => (string) __('orders.detail.impact_commission_restore', ['amount' => number_format($expected)]),
+            ];
+        }
+
+        $reminderCount = (int) ($summary['reminder_count'] ?? 0);
+        if ($reminderCount > 0) {
+            $rows[] = [
+                'key' => 'reminders',
+                'label' => (string) __('orders.detail.impact_reminders'),
+                'value' => $target === 'completed'
+                    ? (string) __('orders.detail.impact_reminders_keep', ['count' => $reminderCount])
+                    : (string) __('orders.detail.impact_reminders_cancel', ['count' => $reminderCount]),
+            ];
+        } elseif ($target === 'completed') {
+            $rows[] = [
+                'key' => 'reminders',
+                'label' => (string) __('orders.detail.impact_reminders'),
+                'value' => (string) __('orders.detail.impact_reminders_create'),
+            ];
+        }
+
+        if (($selected['recovery_requires_appointment'] ?? false) === true) {
+            $rows[] = [
+                'key' => 'recovery',
+                'label' => (string) __('orders.detail.impact_recovery'),
+                'value' => (string) __('orders.detail.impact_recovery_appointment'),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  array<string, mixed>  $preview
+     * @return list<array{key: string, label: string, value: string}>
+     */
+    private function deleteImpactRows(Order $order, string $from, bool $recoveryAppointment, array $preview): array
+    {
+        $rows = [];
+        $rows[] = [
+            'key' => 'status',
+            'label' => (string) __('orders.detail.impact_status'),
+            'value' => (string) __('orders.detail.impact_delete_status'),
+        ];
+        $summary = is_array($preview['summary'] ?? null) ? $preview['summary'] : [];
+        $delta = (int) ($summary['commission_delta_krw'] ?? 0);
+        if ($delta !== 0) {
+            $rows[] = [
+                'key' => 'commission',
+                'label' => (string) __('orders.detail.impact_commission'),
+                'value' => (string) __('orders.detail.impact_commission_void', ['amount' => number_format(abs($delta))]),
+            ];
+        }
+        $reminderCount = (int) ($summary['reminder_count'] ?? 0);
+        if ($reminderCount > 0) {
+            $rows[] = [
+                'key' => 'reminders',
+                'label' => (string) __('orders.detail.impact_reminders'),
+                'value' => (string) __('orders.detail.impact_reminders_cancel', ['count' => $reminderCount]),
+            ];
+        }
+        if ($from === 'completed') {
+            $rows[] = [
+                'key' => 'snapshot',
+                'label' => (string) __('orders.detail.impact_recovery'),
+                'value' => $recoveryAppointment
+                    ? (string) __('orders.detail.impact_recovery_appointment')
+                    : (string) __('orders.detail.impact_snapshot_saved'),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return list<array{key: string, label: string, value: string}>
+     */
+    private function restoreImpactRows(): array
+    {
+        return [[
+            'key' => 'status',
+            'label' => (string) __('orders.detail.impact_status'),
+            'value' => (string) __('orders.detail.impact_restore_original'),
+        ]];
     }
 
     /**

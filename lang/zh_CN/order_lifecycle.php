@@ -18,6 +18,9 @@ return [
         'misentry' => '信息误录',
         'test' => '测试订单',
         'wrong_link' => '关联错误',
+        'no_arrival' => '未实际到院',
+        'customer_cancel' => '客户要求取消',
+        'customer_request' => '客户要求恢复',
         'other' => '其他',
     ],
     'errors' => [

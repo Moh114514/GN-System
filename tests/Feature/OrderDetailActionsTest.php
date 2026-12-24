@@ -17,7 +17,6 @@ use App\Modules\Order\Application\Services\OrderManagementWorkspace;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Presentation\Livewire\OrderDetail;
-use App\Modules\Order\Presentation\Livewire\OrderEdit;
 use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Settlement\Application\Contracts\DirectCommissionConfigurationGateway;
 use Carbon\CarbonImmutable;
@@ -30,6 +29,11 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
 
+/**
+ * Fifth-round order detail regressions: the detail page is driven by the
+ * unified status modal and the independent delete/restore entry points; the
+ * old persistent action list, reason panel and impact preview UI are gone.
+ */
 class OrderDetailActionsTest extends TestCase
 {
     use RefreshDatabase;
@@ -61,44 +65,57 @@ class OrderDetailActionsTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_pending_order_first_completion_needs_evidence_and_creates_commission_reminders_and_customer_effects(): void
+    public function test_pending_order_first_completion_uses_modal_requires_evidence_and_creates_effects(): void
     {
         $this->saveDirectRate();
         ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('首次确认客户');
         $order = $this->createPendingOrder($customer, $appointment);
 
         $component = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.actions_title'))
-            ->assertSee(__('orders.detail.pending_first_hint'))
-            ->assertSee(__('orders.detail.complete_panel_title'))
-            ->assertSee(__('orders.actions.complete_existing'))
-            ->assertSee(__('orders.detail.evidence_none'))
-            ->assertSee(__('orders.errors.order_evidence_required'))
-            ->assertSee(__('orders.errors.occurred_on_required'))
-            ->assertSee('data-test="complete-panel"', false)
-            ->assertSee('wire:click="completeExisting"', false)
-            ->assertDontSee(__('orders.detail.pending_snapshot_hint'))
-            ->assertDontSee(__('orders.detail.awaiting_institution_return'))
-            ->assertDontSee(__('orders.detail.save_status'))
-            ->assertDontSee('data-test="action-preview"', false);
+            ->assertSee('data-test="order-header-actions"', false)
+            ->assertSee(__('orders.detail.change_status_action'))
+            ->assertSee(__('orders.detail.more_actions'))
+            ->assertDontSee('data-test="order-actions"', false)
+            ->assertDontSee('id="status-editor"', false)
+            ->assertDontSee('data-test="status-reason-section"', false)
+            ->assertDontSee(__('orders.detail.status_reason_section_title'));
 
-        $component->set('reasonCode', 'other')
-            ->set('reason', '核对后首次确认')
-            ->set('occurredOn', '2026-09-20')
-            ->call('completeExisting')
-            ->assertHasErrors('evidence');
+        // Opening the modal without a target renders only the current status and
+        // selectable targets: no reason, arrival, evidence or impact fields.
+        $component->call('openStatusModal')
+            ->assertSee('data-test="order-status-modal"', false)
+            ->assertSee(__('orders.detail.status_panel_title'))
+            ->assertSee(__('orders.detail.status_target_picker_hint'))
+            ->assertDontSee('data-test="status-reason-section"', false)
+            ->assertDontSee('data-test="status-appointment"', false)
+            ->assertDontSee('data-test="status-evidence"', false)
+            ->assertDontSee('data-test="status-impact"', false);
+
+        $component->call('selectTargetStatus', 'completed')
+            ->assertSee('data-test="status-modal-form"', false)
+            // Normal first completion has no reason type and reuses the valid
+            // arrival record and its expected business date.
+            ->assertDontSee('data-test="status-reason-section"', false)
+            ->assertDontSee('data-test="status-appointment"', false)
+            ->assertSee('data-test="evidence-required-hint"', false)
+            ->assertSee(__('orders.detail.evidence_required_hint'));
 
         $this->assertSame('pending', $order->fresh()->status);
         $this->assertDatabaseCount('direct_order_commissions', 0);
         $this->assertDatabaseCount('reminders', 0);
         $this->assertNull($order->fresh()->completed_at);
 
+        $component->set('occurredOn', '2026-09-20')
+            ->call('changeOrderStatus')
+            ->assertHasErrors('evidence');
+        $this->assertSame('pending', $order->fresh()->status);
+        $this->assertDatabaseCount('order_evidence_files', 0);
+
         $component->set('communicationScreenshots', [UploadedFile::fake()->image('proof.png')])
-            ->call('completeExisting')
+            ->call('changeOrderStatus')
             ->assertHasNoErrors();
 
         $completed = $order->fresh();
-        $this->assertSame($order->id, $completed->id);
         $this->assertSame('completed', $completed->status);
         $this->assertSame('2026-09-20', $completed->occurred_on?->toDateString());
         $this->assertSame('2026-09-20', $completed->completed_on?->toDateString());
@@ -125,65 +142,62 @@ class OrderDetailActionsTest extends TestCase
         $this->assertSame('completed', $appointment->fresh()->status);
         $this->assertDatabaseHas('order_lifecycle_snapshots', ['order_id' => $order->id, 'action' => 'complete_existing']);
         $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'completed_existing']);
+        $firstOperation = DB::table('order_lifecycle_snapshots')
+            ->where('order_id', $order->id)
+            ->where('action', 'complete_existing')
+            ->first();
+        $this->assertNotNull($firstOperation);
+        $this->assertNull($firstOperation->reason_code);
+        $this->assertSame('', (string) $firstOperation->reason);
 
-        $component->assertSee(__('orders.detail.completed_actions_hint'))
-            ->assertSee(__('orders.actions.rollback_completed'))
-            ->assertSee(__('orders.actions.void_completed'))
-            ->assertSee(__('orders.actions.delete_with_effects'))
+        // After completion the header offers the unified status/delete entries
+        // instead of the old persistent action list.
+        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
+            ->assertSee('data-test="change-status-action"', false)
+            ->assertSee('data-test="order-more-actions"', false)
             ->assertSee(__('orders.detail.edit_completed'))
-            ->assertDontSee('data-test="complete-panel"', false);
+            ->assertDontSee('id="status-editor"', false)
+            ->assertDontSee(__('orders.detail.completed_actions_hint'));
     }
 
-    public function test_pending_order_hard_blockers_hide_the_complete_panel_and_reject_direct_calls(): void
+    public function test_hard_blocked_target_shows_blockers_only_and_rejects_submit_without_writes(): void
     {
-        // 缺预约：即便其它条件齐备也不能确认完成
-        ['customer' => $customerA, 'appointment' => $appointmentA] = $this->createArrivedDirectCustomer('缺预约客户');
-        $orderA = $this->createPendingOrder($customerA, $appointmentA, ['appointment_id' => null]);
+        // No direct commission rate is configured: completing this pending
+        // direct order is a hard business exception, not a supplementary field.
+        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('缺费率客户');
+        $order = $this->createPendingOrder($customer, $appointment);
 
-        $pageA = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $orderA->id])
-            ->assertSee(__('orders.detail.pending_first_hint'))
-            ->assertSee(__('order_lifecycle.errors.appointment_missing'))
-            ->assertSee(__('orders.detail.blocked_reasons'))
-            ->assertSee('data-test="action-blockers"', false)
-            ->assertDontSee(__('orders.detail.complete_panel_title'))
-            ->assertDontSee('data-test="complete-panel"', false)
-            ->assertDontSee('wire:click="completeExisting"', false);
+        $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
+            ->assertDontSee(__('settlements.direct_commission.errors.rate_missing'))
+            ->assertDontSee('data-test="status-hard-blockers"', false);
 
-        $pageA->set('reasonCode', 'misentry')
-            ->set('reason', '绕过按钮直接提交')
+        $page->call('openStatusModal')
+            ->assertDontSee(__('settlements.direct_commission.errors.rate_missing'))
+            ->call('selectTargetStatus', 'completed')
+            ->assertSee('data-test="status-hard-blockers"', false)
+            ->assertSee(__('settlements.direct_commission.errors.rate_missing'))
+            ->assertSee('data-test="status-change-submit"', false)
+            ->assertSee('data-allowed="0"', false)
+            ->assertDontSee('data-test="status-reason-section"', false)
+            ->assertDontSee('data-test="status-appointment"', false)
+            ->assertDontSee('data-test="status-evidence"', false)
+            ->assertDontSee('data-test="status-impact"', false);
+
+        $page->set('reasonCode', 'misentry')
+            ->set('reason', '绕过按钮仍然不可提交')
             ->set('occurredOn', '2026-09-20')
             ->set('communicationScreenshots', [UploadedFile::fake()->image('bypass.png')])
-            ->call('completeExisting')
-            ->assertHasNoErrors();
+            ->call('changeOrderStatus')
+            ->assertHasErrors('targetStatus');
 
-        $this->assertSame('pending', $orderA->fresh()->status);
+        $this->assertSame('pending', $order->fresh()->status);
         $this->assertDatabaseCount('direct_order_commissions', 0);
         $this->assertDatabaseCount('order_evidence_files', 0);
         $this->assertDatabaseCount('reminders', 0);
-
-        // 缺费率：未配置直客提成规则
-        ['customer' => $customerB, 'appointment' => $appointmentB] = $this->createArrivedDirectCustomer('缺费率客户');
-        $orderB = $this->createPendingOrder($customerB, $appointmentB);
-
-        $pageB = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $orderB->id])
-            ->assertSee(__('settlements.direct_commission.errors.rate_missing'))
-            ->assertSee('data-test="action-blockers"', false)
-            ->assertDontSee(__('orders.detail.complete_panel_title'))
-            ->assertDontSee('data-test="complete-panel"', false);
-
-        $pageB->set('reasonCode', 'misentry')
-            ->set('reason', '缺费率仍提交')
-            ->set('occurredOn', '2026-09-20')
-            ->set('communicationScreenshots', [UploadedFile::fake()->image('bypass.png')])
-            ->call('completeExisting')
-            ->assertHasNoErrors();
-
-        $this->assertSame('pending', $orderB->fresh()->status);
-        $this->assertDatabaseCount('direct_order_commissions', 0);
-        $this->assertDatabaseCount('reminders', 0);
+        $this->assertDatabaseCount('order_lifecycle_snapshots', 0);
     }
 
-    public function test_completed_order_rollback_preview_and_restore_completion_preserve_identity_and_first_registration_time(): void
+    public function test_completed_order_rollback_and_reconfirmation_preserve_identity_and_first_registration_time(): void
     {
         $this->saveDirectRate();
         ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('回退恢复客户');
@@ -191,35 +205,23 @@ class OrderDetailActionsTest extends TestCase
         $this->completeDirectOrder($order);
 
         $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.actions.rollback_completed'))
-            ->assertSee(__('orders.actions.void_completed'))
+            ->assertSee('data-test="order-header-actions"', false)
             ->assertSee(__('orders.actions.delete_with_effects'))
             ->assertSee(__('orders.detail.edit_completed'))
             ->assertSee('href="'.route('orders.edit', $order->id).'"', false)
-            ->assertSee('wire:click="preview(\'rollback_completed\')"', false)
-            ->assertDontSee('data-test="action-preview"', false);
+            ->assertDontSee('wire:click="preview(\'rollback_completed\')"', false);
 
-        $page->call('preview', 'rollback_completed')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.rollback_completed'))
-            ->assertSee(__('orders.preview.fields.previous_status'))
-            ->assertSee(__('orders.statuses.completed'))
-            ->assertSee(__('orders.preview.fields.amount_krw'))
-            ->assertSee('₩ 100,000')
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee('₩ 3,000')
-            ->assertSee(__('orders.preview.fields.commission_delta'))
-            ->assertSee('-₩ 3,000')
-            ->assertSee(__('orders.preview.fields.reminder_count'))
-            ->assertSee(__('orders.preview.fields.snapshot_will_be_created'))
-            ->assertSee(__('orders.preview.fields.will_rollback'))
-            ->assertSee(__('orders.preview.fields.appointment'))
-            ->assertSee(__('orders.preview.fields.customer_status_key'))
-            ->assertSee(__('customers.statuses.treatment_completed'))
-            ->assertSee(__('orders.detail.preview_confirm'))
-            ->assertSee('wire:click="rollbackCompleted"', false)
-            ->assertSee('data-test="action-preview"', false);
+        $page->call('openStatusModal')
+            ->call('selectTargetStatus', 'pending')
+            ->assertSee('data-test="status-reason-section"', false)
+            ->assertSee(__('orders.fields.select'))
+            ->assertDontSee('data-test="status-appointment"', false)
+            ->assertDontSee('data-test="status-evidence"', false);
 
-        $page->set('reasonCode', 'test')->set('reason', '测试订单撤销完成')->call('rollbackCompleted')->assertHasNoErrors();
+        $page->set('reasonCode', 'misentry')
+            ->set('reason', '误录回退')
+            ->call('changeOrderStatus')
+            ->assertHasNoErrors();
 
         $rolledBack = $order->fresh();
         $this->assertSame('pending', $rolledBack->status);
@@ -246,56 +248,34 @@ class OrderDetailActionsTest extends TestCase
         $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'voided')->count());
         $this->assertSame(0, Reminder::query()->where('order_id', $order->id)->where('status', 'pending')->count());
         $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'completion_rolled_back']);
-        $rolledBackAudit = DB::table('activity_log')
-            ->where('log_name', 'order')
-            ->where('subject_id', $order->id)
-            ->where('event', 'completion_rolled_back')
-            ->latest('id')
-            ->value('properties');
-        $this->assertStringContainsString('"occurred_on":"2026-09-20"', (string) $rolledBackAudit);
 
-        // 回退后的待完成页：提示已撤销完成，展示快照原记录，可恢复原完成状态或重新确认
+        // The pending order after a rollback reconfirms via the unified modal:
+        // the snapshot is consumed, reasons are required, and the original first
+        // registration time must survive.
         $pendingPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.pending_snapshot_hint'))
-            ->assertSee(__('orders.detail.snapshot_meta', ['status' => __('orders.statuses.completed'), 'captured_at' => '2026-09-25 10:00']))
-            ->assertSee(__('orders.detail.snapshot_original_record', ['occurred_on' => '2026-09-20', 'amount_krw' => '100,000']))
-            ->assertSee(__('orders.actions.restore_completion'))
-            ->assertSee(__('orders.actions.reconfirm'))
-            ->assertSee('wire:click="preview(\'restore_completion\')"', false)
-            ->assertSee('wire:click="completeExisting"', false)
-            ->assertDontSee(__('orders.detail.pending_first_hint'))
-            ->assertDontSee('data-test="snapshot-diff"', false);
+            ->assertSee('data-test="change-status-action"', false)
+            ->assertDontSee(__('orders.detail.pending_first_hint'));
 
-        $pendingPage->call('preview', 'restore_completion')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.restore_completion'))
-            ->assertSee(__('orders.preview.fields.previous_status'))
-            ->assertSee(__('orders.statuses.pending'))
-            ->assertSee(__('orders.preview.fields.original_status'))
-            ->assertSee(__('orders.statuses.completed'))
-            ->assertSee(__('orders.preview.fields.occurred_on_expected'))
-            ->assertSee('2026-09-20')
-            ->assertSee(__('orders.preview.fields.amount_krw'))
-            ->assertSee('₩ 100,000')
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee(__('orders.preview.fields.commission_expected'))
-            ->assertSee('₩ 3,000')
-            ->assertSee(__('orders.preview.fields.commission_delta'))
-            ->assertSee('₩ 0')
-            ->assertSee(__('orders.preview.fields.reminder_count'))
-            ->assertSee(__('orders.preview.fields.snapshot_operation_id'))
-            ->assertSee(__('orders.detail.snapshot_diff_same'))
-            ->assertSee('wire:click="restoreCompletion"', false);
+        $pendingPage->call('openStatusModal')
+            ->call('selectTargetStatus', 'completed')
+            ->assertSee('data-test="status-reason-section"', false)
+            ->assertSee(__('orders.fields.select'))
+            ->assertDontSee('data-test="status-appointment"', false)
+            ->assertDontSee('data-test="evidence-required-hint"', false)
+            ->assertSee(__('orders.actions.reconfirm'));
 
-        $pendingPage->set('reasonCode', 'misentry')->set('reason', '误回退，恢复原完成状态')->call('restoreCompletion')->assertHasNoErrors();
+        $pendingPage->set('reasonCode', 'misentry')
+            ->set('reason', '核对差异后重新确认')
+            ->set('occurredOn', '2026-09-20')
+            ->call('changeOrderStatus')
+            ->assertHasNoErrors();
 
-        $restored = $order->fresh();
-        $this->assertSame($order->id, $restored->id);
-        $this->assertSame('completed', $restored->status);
-        $this->assertSame('2026-09-20', $restored->occurred_on?->toDateString());
-        $this->assertSame('2026-09-20', $restored->completed_on?->toDateString());
-        $this->assertSame('2026-09-25 10:00:00', $restored->completed_at?->format('Y-m-d H:i:s'));
-        $this->assertSame('datetime', $restored->completion_precision);
-        $this->assertNull($restored->deleted_at);
+        $reconfirmed = $order->fresh();
+        $this->assertSame('completed', $reconfirmed->status);
+        $this->assertSame('2026-09-20', $reconfirmed->occurred_on?->toDateString());
+        $this->assertSame('2026-09-20', $reconfirmed->completed_on?->toDateString());
+        $this->assertSame('2026-09-25 10:00:00', $reconfirmed->completed_at?->format('Y-m-d H:i:s'));
+        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
         $this->assertDatabaseHas('direct_order_commissions', [
             'order_id' => $order->id,
             'owner_id' => $this->owner->id,
@@ -304,93 +284,6 @@ class OrderDetailActionsTest extends TestCase
             'order_amount_krw' => 100000,
             'commission_amount_krw' => 3000,
         ]);
-        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
-        $this->assertSame(2, Reminder::query()
-            ->where('order_id', $order->id)
-            ->where('reminder_type', 'post_treatment')
-            ->where('status', 'pending')
-            ->count());
-        $restoreSnapshot = DB::table('order_lifecycle_snapshots')
-            ->where('order_id', $order->id)
-            ->where('action', 'restore_completion')
-            ->first();
-        $this->assertNotNull($restoreSnapshot);
-        $this->assertSame((int) $snapshot->id, (int) $restoreSnapshot->restored_from_snapshot_id);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'restored_completion']);
-    }
-
-    public function test_edited_rollback_order_requires_reconfirmation_and_preserves_first_registration_time(): void
-    {
-        $this->saveDirectRate();
-        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('回退编辑重新确认客户');
-        $order = $this->createPendingOrder($customer, $appointment);
-        $this->completeDirectOrder($order);
-
-        // 旧 changeStatus 兼容入口仍可执行回退（预览/确认仍走同一服务端规则）
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reasonCode', 'misentry')
-            ->set('reason', '先回退用于更正')
-            ->set('statusSelection', 'pending')
-            ->call('changeStatus')
-            ->assertHasNoErrors();
-        $this->assertSame('pending', $order->fresh()->status);
-
-        Livewire::actingAs($this->admin)->test(OrderEdit::class, ['order' => $order->id])
-            ->set('items.0.amount_krw', '120000')
-            ->set('items.0.unit_price_krw', '120000')
-            ->set('occurredOn', '2026-09-22')
-            ->set('reasonCode', 'misentry')
-            ->set('reason', '回退后更正金额与消费日期')
-            ->call('save')
-            ->assertHasNoErrors()
-            ->assertRedirect(route('orders.show', $order->id));
-        $edited = $order->fresh();
-        $this->assertSame(120000, (int) $edited->amount_krw);
-        $this->assertSame('2026-09-22', $edited->occurred_on?->toDateString());
-
-        $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.pending_snapshot_hint'))
-            ->assertSee(__('orders.detail.snapshot_diff_changed'))
-            ->assertSee(__('orders.preview.fields.occurred_on'))
-            ->assertSee('2026-09-22')
-            ->assertSee(__('orders.preview.fields.amount_krw'))
-            ->assertSee('₩ 120,000')
-            ->assertSee(__('orders.preview.fields.items_changed'))
-            ->assertSee(__('orders.preview.fields.financial_fields_changed'))
-            ->assertSee(__('order_lifecycle.errors.reconfirmation_required'))
-            ->assertSee(__('orders.detail.reconfirm_panel_title'))
-            ->assertSee(__('orders.detail.reconfirm_panel_description'))
-            ->assertSee(__('orders.actions.reconfirm'))
-            ->assertSee('data-test="complete-panel"', false)
-            ->assertSee('wire:click="completeExisting"', false)
-            ->assertDontSee('wire:click="preview(\'restore_completion\')"', false);
-
-        // 已修改的回退单不会被“恢复原完成状态”覆盖：预览与直接调用都会被拒绝
-        $page->call('preview', 'restore_completion')
-            ->assertSee(__('order_lifecycle.errors.reconfirmation_required'))
-            ->assertDontSee('wire:click="restoreCompletion"', false);
-        $page->set('reasonCode', 'other')->set('reason', '绕过重新确认')->call('restoreCompletion')->assertHasNoErrors();
-        $this->assertSame('pending', $order->fresh()->status);
-        $this->assertSame(120000, (int) $order->fresh()->amount_krw);
-        $this->assertSame(0, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
-
-        // 核对差异后重新确认：保留原首次登记时间，按当前金额与消费日期重新固化
-        $page->set('reasonCode', 'misentry')->set('reason', '核对差异后重新确认')->call('completeExisting')->assertHasNoErrors();
-
-        $reconfirmed = $order->fresh();
-        $this->assertSame('completed', $reconfirmed->status);
-        $this->assertSame(120000, (int) $reconfirmed->amount_krw);
-        $this->assertSame('2026-09-22', $reconfirmed->occurred_on?->toDateString());
-        $this->assertSame('2026-09-25 10:00:00', $reconfirmed->completed_at?->format('Y-m-d H:i:s'));
-        $this->assertDatabaseHas('direct_order_commissions', [
-            'order_id' => $order->id,
-            'owner_id' => $this->owner->id,
-            'status' => 'active',
-            'rate_bps' => 300,
-            'order_amount_krw' => 120000,
-            'commission_amount_krw' => 3600,
-        ]);
-        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
         $this->assertSame(2, Reminder::query()
             ->where('order_id', $order->id)
             ->where('reminder_type', 'post_treatment')
@@ -399,7 +292,7 @@ class OrderDetailActionsTest extends TestCase
         $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'reconfirmed']);
     }
 
-    public function test_completed_order_hides_actions_when_flags_off_and_shows_settlement_lock_blockers(): void
+    public function test_flags_off_hide_actions_and_financial_lock_shows_reasons_without_writes(): void
     {
         $this->saveDirectRate();
         ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('锁定与开关客户');
@@ -411,10 +304,10 @@ class OrderDetailActionsTest extends TestCase
         Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
             ->assertSee(__('orders.detail.edit_completed'))
             ->assertSee('href="'.route('orders.edit', $order->id).'"', false)
-            ->assertDontSee('wire:click="preview(\'rollback_completed\')"', false)
-            ->assertDontSee('wire:click="preview(\'void_completed\')"', false)
-            ->assertDontSee('wire:click="preview(\'delete_with_effects\')"', false)
-            ->assertDontSee('data-test="action-blockers"', false)
+            ->assertDontSee('data-test="change-status-action"', false)
+            ->assertDontSee('data-test="order-more-actions"', false)
+            ->assertDontSee('data-test="order-actions"', false)
+            ->assertDontSee('data-test="lock-reasons"', false)
             ->assertDontSee(__('order_lifecycle.errors.lifecycle_recovery_disabled'))
             ->assertDontSee(__('order_lifecycle.errors.lifecycle_combined_actions_disabled'))
             ->assertDontSee(__('orders.detail.completed_actions_hint'));
@@ -439,275 +332,35 @@ class OrderDetailActionsTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.completed_actions_hint'))
-            ->assertSee(__('orders.detail.blocked_reasons'))
+        $lockedPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
+            ->assertSee('data-test="lock-reasons"', false)
+            ->assertSee('data-test="lock-badge"', false)
+            ->assertSee('data-locked="1"', false)
+            ->assertSee(__('orders.detail.lock_reasons_title'))
             ->assertSee(__('settlements.errors.order_in_settlement'))
-            ->assertSee('data-test="action-blockers"', false)
-            ->assertDontSee('wire:click="preview(\'rollback_completed\')"', false)
-            ->assertDontSee('wire:click="preview(\'void_completed\')"', false)
-            ->assertDontSee('wire:click="preview(\'delete_with_effects\')"', false)
-            ->assertSee(__('orders.detail.edit_completed'));
+            ->assertSee(__('orders.detail.lock_fact_settlement_adjustments', [
+                'count' => 1,
+                'periods' => '2026-09-01',
+            ]))
+            ->assertDontSee('data-test="change-status-action"', false)
+            ->assertDontSee('data-test="order-more-actions"', false)
+            ->assertDontSee('href="'.route('orders.edit', $order->id).'"', false)
+            ->assertDontSee(__('orders.detail.status_reason_section_title'));
 
-        // 直接调用服务端同样被财务锁定拒绝，订单与提成、提醒保持不变
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->call('preview', 'rollback_completed')
-            ->assertSee(__('settlements.errors.order_in_settlement'))
-            ->assertDontSee('wire:click="rollbackCompleted"', false);
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reasonCode', 'test')
+        // The locked page is rendered without actions, and a crafted Livewire
+        // call cannot change state or write a snapshot/commission effect.
+        $lockedPage->set('targetStatus', 'pending')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '锁定状态下强行回退')
-            ->call('rollbackCompleted')
-            ->assertHasNoErrors();
+            ->call('changeOrderStatus')
+            ->assertHasErrors('targetStatus');
+
         $locked = $order->fresh();
         $this->assertSame('completed', $locked->status);
         $this->assertSame('2026-09-20', $locked->occurred_on?->toDateString());
         $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
         $this->assertSame(2, Reminder::query()->where('order_id', $order->id)->where('status', 'pending')->count());
         $this->assertDatabaseMissing('order_lifecycle_snapshots', ['order_id' => $order->id, 'action' => 'rollback_completed']);
-    }
-
-    public function test_completed_order_void_and_delete_with_effects_use_preview_and_require_reason(): void
-    {
-        $this->saveDirectRate();
-
-        ['customer' => $voidCustomer, 'appointment' => $voidAppointment] = $this->createArrivedDirectCustomer('作废订单客户');
-        $voidOrder = $this->createPendingOrder($voidCustomer, $voidAppointment);
-        $this->completeDirectOrder($voidOrder);
-
-        $voidPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $voidOrder->id])
-            ->call('preview', 'void_completed')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.void_completed'))
-            ->assertSee(__('orders.preview.fields.previous_status'))
-            ->assertSee(__('orders.statuses.completed'))
-            ->assertSee(__('orders.preview.fields.will_rollback'))
-            ->assertSee(__('orders.preview.fields.will_cancel'))
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee('-₩ 3,000')
-            ->assertSee(__('orders.preview.fields.reminder_count'))
-            ->assertSee(__('orders.preview.fields.appointment'))
-            ->assertSee(__('orders.preview.fields.customer_status_key'))
-            ->assertSee('wire:click="voidCompleted"', false)
-            ->assertSee('data-test="action-preview"', false);
-
-        // 选择“其他”但未填写说明：校验拦截，订单不变
-        $voidPage->set('reasonCode', 'other')->set('reason', '')->call('voidCompleted')->assertHasErrors('reason');
-        $this->assertSame('completed', $voidOrder->fresh()->status);
-        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $voidOrder->id)->where('status', 'active')->count());
-
-        $voidPage->set('reasonCode', 'test')->set('reason', '测试订单作废')->call('voidCompleted')->assertHasNoErrors();
-
-        $voided = $voidOrder->fresh();
-        $this->assertSame('cancelled', $voided->status);
-        $this->assertSame('测试订单作废', $voided->cancellation_reason);
-        $this->assertNull($voided->occurred_on);
-        $this->assertNull($voided->completed_at);
-        $this->assertNull($voided->deleted_at);
-        $this->assertSame(0, DB::table('direct_order_commissions')->where('order_id', $voidOrder->id)->where('status', 'active')->count());
-        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $voidOrder->id)->where('status', 'voided')->count());
-        $this->assertSame(0, Reminder::query()->where('order_id', $voidOrder->id)->where('status', 'pending')->count());
-        $this->assertDatabaseHas('order_lifecycle_snapshots', ['order_id' => $voidOrder->id, 'action' => 'void_completed']);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $voidOrder->id, 'event' => 'voided']);
-
-        ['customer' => $deleteCustomer, 'appointment' => $deleteAppointment] = $this->createArrivedDirectCustomer('删除订单客户');
-        $deleteOrder = $this->createPendingOrder($deleteCustomer, $deleteAppointment);
-        $this->completeDirectOrder($deleteOrder);
-
-        $deletePage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $deleteOrder->id])
-            ->call('preview', 'delete_with_effects')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.delete_with_effects'))
-            ->assertSee(__('orders.preview.fields.will_rollback'))
-            ->assertSee(__('orders.preview.fields.will_cancel'))
-            ->assertSee(__('orders.preview.fields.will_delete'))
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee('-₩ 3,000')
-            ->assertSee('wire:click="deleteWithEffects"', false);
-
-        $deletePage->set('reasonCode', 'duplicate')->set('reason', '重复录入清理')->call('deleteWithEffects')->assertHasNoErrors();
-
-        $deleted = Order::withTrashed()->findOrFail($deleteOrder->id);
-        $this->assertNotNull($deleted->deleted_at);
-        $this->assertSame('cancelled', $deleted->status);
-        $this->assertSame('重复录入清理', $deleted->deletion_reason);
-        $this->assertNull($deleted->occurred_on);
-        $this->assertNull($deleted->completed_at);
-        $this->assertSame(0, DB::table('direct_order_commissions')->where('order_id', $deleteOrder->id)->where('status', 'active')->count());
-        $this->assertSame(0, Reminder::query()->where('order_id', $deleteOrder->id)->where('status', 'pending')->count());
-        $this->assertDatabaseHas('order_lifecycle_snapshots', ['order_id' => $deleteOrder->id, 'action' => 'delete_with_effects']);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $deleteOrder->id, 'event' => 'deleted']);
-    }
-
-    public function test_cancelled_order_reopen_delete_with_effects_and_deleted_default_restore(): void
-    {
-        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('取消重开回收站客户');
-        $order = $this->createPendingOrder($customer, $appointment);
-
-        $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.pending_first_hint'))
-            ->assertSee('wire:click="cancel"', false);
-
-        // 原因码与原因校验
-        $page->set('reasonCode', 'bogus')->set('reason', '无效原因类型')->call('cancel')
-            ->assertHasErrors('reasonCode');
-        $this->assertSame('pending', $order->fresh()->status);
-        $page->set('reasonCode', 'other')->set('reason', '')->call('cancel')
-            ->assertHasErrors('reason');
-        $this->assertSame('pending', $order->fresh()->status);
-
-        $page->set('reasonCode', 'duplicate')->set('reason', '重复录入')->call('cancel')->assertHasNoErrors();
-        $cancelled = $order->fresh();
-        $this->assertSame('cancelled', $cancelled->status);
-        $this->assertSame('重复录入', $cancelled->cancellation_reason);
-        $this->assertNull($cancelled->deleted_at);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'cancelled']);
-        $cancelAudit = DB::table('activity_log')
-            ->where('log_name', 'order')
-            ->where('subject_id', $order->id)
-            ->where('event', 'cancelled')
-            ->latest('id')
-            ->value('properties');
-        $this->assertStringContainsString('"reason_code":"duplicate"', (string) $cancelAudit);
-
-        // 已取消：重新打开 + 删除订单（组合开关开启时优先使用一键删除预览）
-        $cancelledPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.cancel_info'))
-            ->assertSee('重复录入')
-            ->assertSee(__('orders.actions.reopen'))
-            ->assertSee(__('orders.actions.delete_with_effects'))
-            ->assertSee('wire:click="reopen"', false)
-            ->assertSee('wire:click="preview(\'delete_with_effects\')"', false)
-            ->assertDontSee('wire:click="softDelete"', false);
-
-        $cancelledPage->call('preview', 'delete_with_effects')
-            ->assertSee(__('orders.preview.fields.previous_status'))
-            ->assertSee(__('orders.statuses.cancelled'))
-            ->assertSee(__('orders.preview.fields.will_delete'))
-            ->assertDontSee(__('orders.preview.fields.will_cancel'))
-            ->assertDontSee(__('orders.preview.fields.will_rollback'))
-            ->assertSee('wire:click="deleteWithEffects"', false);
-
-        $cancelledPage->set('reasonCode', 'duplicate')->set('reason', '重复订单清理')->call('deleteWithEffects')->assertHasNoErrors();
-        $trashed = Order::withTrashed()->findOrFail($order->id);
-        $this->assertNotNull($trashed->deleted_at);
-        $this->assertSame('cancelled', $trashed->status);
-        $this->assertSame('重复订单清理', $trashed->deletion_reason);
-        $this->assertSame('重复录入', $trashed->cancellation_reason);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'deleted']);
-
-        // 已删除：默认恢复为已取消，不自动重算提成或提醒
-        $deletedPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.deleted_actions_hint'))
-            ->assertSee(__('orders.detail.deleted_info'))
-            ->assertSee('重复订单清理')
-            ->assertSee(__('orders.actions.restore'))
-            ->assertSee('wire:click="restore"', false)
-            ->assertDontSee('wire:click="preview(\'restore_original\')"', false)
-            ->assertDontSee('data-test="action-reason"', false);
-
-        $deletedPage->call('restore')->assertHasNoErrors();
-        $restored = Order::withTrashed()->findOrFail($order->id);
-        $this->assertNull($restored->deleted_at);
-        $this->assertSame('cancelled', $restored->status);
-        $this->assertNull($restored->deletion_reason);
-        $this->assertDatabaseCount('direct_order_commissions', 0);
-        $this->assertDatabaseCount('reminders', 0);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'restored']);
-
-        // 恢复后重新打开：原因必填
-        $reopenPage = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.cancelled_hint'))
-            ->assertSee(__('orders.actions.reopen'));
-        $reopenPage->set('reasonCode', 'other')->set('reason', '')->call('reopen')->assertHasErrors('reason');
-        $this->assertSame('cancelled', $order->fresh()->status);
-        $reopenPage->set('reasonCode', 'other')->set('reason', '确认客户仍需继续办理')->call('reopen')->assertHasNoErrors();
-        $reopened = $order->fresh();
-        $this->assertSame('pending', $reopened->status);
-        $this->assertNull($reopened->cancelled_at);
-        $this->assertNull($reopened->cancellation_reason);
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'reopened']);
-    }
-
-    public function test_deleted_order_with_snapshot_restores_original_completion_after_preview(): void
-    {
-        $this->saveDirectRate();
-        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('回收站恢复原状态客户');
-        $order = $this->createPendingOrder($customer, $appointment);
-        $this->completeDirectOrder($order);
-
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reasonCode', 'misentry')->set('reason', '回退待核对')->call('rollbackCompleted')->assertHasNoErrors();
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reasonCode', 'misentry')->set('reason', '客户取消')->call('cancel')->assertHasNoErrors();
-        Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reasonCode', 'duplicate')->set('reason', '误录清理')->call('deleteWithEffects')->assertHasNoErrors();
-
-        $trashed = Order::withTrashed()->findOrFail($order->id);
-        $this->assertNotNull($trashed->deleted_at);
-        $this->assertSame('cancelled', $trashed->status);
-
-        $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee(__('orders.detail.deleted_actions_hint'))
-            ->assertSee(__('orders.detail.deleted_snapshot_hint'))
-            ->assertSee(__('orders.detail.snapshot_original_record', ['occurred_on' => '2026-09-20', 'amount_krw' => '100,000']))
-            ->assertSee(__('orders.actions.restore'))
-            ->assertSee(__('orders.actions.restore_original'))
-            ->assertSee('wire:click="restore"', false)
-            ->assertSee('wire:click="preview(\'restore_original\')"', false)
-            ->assertDontSee('wire:click="preview(\'restore_completion\')"', false)
-            ->assertSee('data-test="action-reason"', false);
-
-        $page->call('preview', 'restore_original')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.restore_original'))
-            ->assertSee(__('orders.preview.fields.deleted'))
-            ->assertSee(__('orders.preview.fields.previous_status'))
-            ->assertSee(__('orders.statuses.cancelled'))
-            ->assertSee(__('orders.preview.fields.original_status'))
-            ->assertSee(__('orders.statuses.completed'))
-            ->assertSee(__('orders.preview.fields.occurred_on_expected'))
-            ->assertSee('2026-09-20')
-            ->assertSee(__('orders.preview.fields.amount_krw'))
-            ->assertSee('₩ 100,000')
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee(__('orders.preview.fields.commission_expected'))
-            ->assertSee('₩ 3,000')
-            ->assertSee(__('orders.detail.snapshot_diff_same'))
-            ->assertSee('wire:click="restoreCompletion"', false);
-
-        // “其他”未填写说明：拦截，订单保持删除状态
-        $page->set('reasonCode', 'other')->set('reason', '')->call('restoreCompletion')->assertHasErrors('reason');
-        $this->assertNotNull(Order::withTrashed()->findOrFail($order->id)->deleted_at);
-
-        $page->set('reasonCode', 'misentry')->set('reason', '核对快照后恢复原完成状态')->call('restoreCompletion')->assertHasNoErrors();
-
-        $restored = Order::withTrashed()->findOrFail($order->id);
-        $this->assertNull($restored->deleted_at);
-        $this->assertNull($restored->deletion_reason);
-        $this->assertNull($restored->cancellation_reason);
-        $this->assertSame('completed', $restored->status);
-        $this->assertSame('2026-09-20', $restored->occurred_on?->toDateString());
-        $this->assertSame('2026-09-20', $restored->completed_on?->toDateString());
-        $this->assertSame('2026-09-25 10:00:00', $restored->completed_at?->format('Y-m-d H:i:s'));
-        $this->assertSame('datetime', $restored->completion_precision);
-        $this->assertSame(1, DB::table('direct_order_commissions')->where('order_id', $order->id)->where('status', 'active')->count());
-        $this->assertDatabaseHas('direct_order_commissions', [
-            'order_id' => $order->id,
-            'status' => 'active',
-            'rate_bps' => 300,
-            'order_amount_krw' => 100000,
-            'commission_amount_krw' => 3000,
-        ]);
-        $this->assertSame(2, Reminder::query()
-            ->where('order_id', $order->id)
-            ->where('reminder_type', 'post_treatment')
-            ->where('status', 'pending')
-            ->count());
-        $this->assertDatabaseHas('activity_log', ['log_name' => 'order', 'subject_id' => $order->id, 'event' => 'restored_original']);
-        $restoreSnapshot = DB::table('order_lifecycle_snapshots')
-            ->where('order_id', $order->id)
-            ->where('action', 'restore_original')
-            ->first();
-        $this->assertNotNull($restoreSnapshot);
-        $this->assertNotNull($restoreSnapshot->restored_from_snapshot_id);
     }
 
     public function test_order_reminders_show_real_statuses_and_unknown_fallback(): void
@@ -753,21 +406,18 @@ class OrderDetailActionsTest extends TestCase
             ->assertSee('crm-pill tone-amber" data-test="reminder-status" data-reminder-status="pending"', false);
     }
 
-    public function test_order_action_pages_render_chinese_and_korean_labels_without_raw_keys(): void
+    public function test_order_detail_renders_chinese_and_korean_labels_without_raw_keys(): void
     {
         $this->saveDirectRate();
         ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('本地化客户');
         $order = $this->createPendingOrder($customer, $appointment);
 
-        // 中文待完成页：关键文案来自翻译文件，不输出 raw key
         Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee('订单操作')
-            ->assertSee('该单尚未正式完成，请核对消费日、凭证与到院后确认完成。')
-            ->assertSee('确认完成订单')
-            ->assertSee('确认完成')
-            ->assertSee('沟通截图或结算小票合计至少需要上传 1 个。')
-            ->assertSee('原因类型')
-            ->assertSee('其他')
+            ->assertSee(__('orders.detail.order_info'))
+            ->assertSee(__('orders.detail.change_status_action'))
+            ->assertSee(__('orders.detail.more_actions'))
+            ->assertSee(__('orders.detail.edit_completed'))
+            ->assertDontSee('data-test="order-actions"', false)
             ->assertDontSee('orders.detail.')
             ->assertDontSee('orders.actions.')
             ->assertDontSee('orders.preview.')
@@ -785,14 +435,12 @@ class OrderDetailActionsTest extends TestCase
         app()->setLocale('ko_KR');
 
         $koPage = Livewire::actingAs($koAdmin)->test(OrderDetail::class, ['order' => $order->id])
-            ->assertSee('주문 작업')
-            ->assertSee(__('orders.actions.rollback_completed'))
-            ->assertSee(__('orders.actions.void_completed'))
-            ->assertSee(__('orders.actions.delete_with_effects'))
+            ->assertSee(__('orders.detail.change_status_action'))
+            ->assertSee(__('orders.detail.more_actions'))
             ->assertSee(__('orders.detail.edit_completed'))
-            ->assertDontSee('订单操作')
-            ->assertDontSee('撤销完成')
-            ->assertDontSee('作废订单')
+            ->assertDontSee('订单详情')
+            ->assertDontSee('更改状态')
+            ->assertDontSee('更多操作')
             ->assertDontSee('orders.detail.')
             ->assertDontSee('orders.actions.')
             ->assertDontSee('orders.preview.')
@@ -801,36 +449,38 @@ class OrderDetailActionsTest extends TestCase
             ->assertDontSee('order_lifecycle.')
             ->assertDontSee('reminders.statuses.');
 
-        $koPage->call('preview', 'rollback_completed')
-            ->assertSee(__('orders.detail.preview_title').' · '.__('orders.actions.rollback_completed'))
-            ->assertSee(__('orders.preview.fields.commission_original'))
-            ->assertSee(__('orders.preview.fields.commission_delta'))
-            ->assertSee(__('orders.preview.fields.reminder_count'))
-            ->assertSee(__('orders.preview.fields.will_rollback'))
-            ->assertSee(__('orders.detail.preview_confirm'))
-            ->assertDontSee('原有效提成')
-            ->assertDontSee('提成差额')
-            ->assertDontSee('关联提醒数量')
-            ->assertDontSee('确认执行');
+        $koPage->call('openStatusModal')
+            ->assertSee(__('orders.detail.status_panel_title'))
+            ->assertSee(__('orders.detail.status_target_picker_hint'))
+            ->call('selectTargetStatus', 'pending')
+            ->assertSee(__('orders.fields.reason_code'))
+            ->assertSee(__('orders.fields.select'))
+            ->assertSee(__('order_lifecycle.reasons.misentry'))
+            ->assertDontSee('原因类型')
+            ->assertDontSee('请选择');
 
         app()->setLocale((string) config('app.locale'));
     }
 
-    public function test_stale_confirmation_after_preview_is_rejected_without_partial_writes(): void
+    public function test_stale_version_submit_is_rejected_without_partial_writes(): void
     {
         $this->saveDirectRate();
-        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('过期预览客户');
+        ['customer' => $customer, 'appointment' => $appointment] = $this->createArrivedDirectCustomer('过期页面客户');
         $order = $this->createPendingOrder($customer, $appointment);
         $this->completeDirectOrder($order);
 
         $page = Livewire::actingAs($this->admin)->test(OrderDetail::class, ['order' => $order->id])
-            ->call('preview', 'rollback_completed')
-            ->assertSee('wire:click="rollbackCompleted"', false);
+            ->call('openStatusModal')
+            ->call('selectTargetStatus', 'pending')
+            ->set('reasonCode', 'misentry')
+            ->set('reason', '旧版本提交');
 
-        // 预览之后订单被其他操作更新：确认时必须重新校验版本
+        // Another operation changes the order before this modal is confirmed.
         Order::query()->whereKey($order->id)->update(['updated_at' => CarbonImmutable::parse('2026-09-25 10:00:05')]);
 
-        $page->set('reasonCode', 'test')->set('reason', '旧版本预览提交')->call('rollbackCompleted')->assertHasNoErrors();
+        $page->call('changeOrderStatus')
+            ->assertHasNoErrors()
+            ->assertSee(__('order_lifecycle.errors.stale_version'));
 
         $fresh = $order->fresh();
         $this->assertSame('completed', $fresh->status);

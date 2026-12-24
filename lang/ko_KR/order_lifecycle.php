@@ -18,6 +18,9 @@ return [
         'misentry' => '정보 오입력',
         'test' => '테스트 주문',
         'wrong_link' => '연결 오류',
+        'no_arrival' => '실제 내원 없음',
+        'customer_cancel' => '고객 요청 취소',
+        'customer_request' => '고객 요청 복구',
         'other' => '기타',
     ],
     'errors' => [

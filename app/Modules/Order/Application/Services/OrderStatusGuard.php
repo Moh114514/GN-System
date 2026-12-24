@@ -52,7 +52,15 @@ final readonly class OrderStatusGuard
      */
     public function blockers(Order $order): array
     {
-        return self::blockersForFacts($this->financials->lifecycleLockFacts((int) $order->id));
+        return self::blockersForFacts($this->facts($order));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function facts(Order $order): array
+    {
+        return $this->financials->lifecycleLockFacts((int) $order->id);
     }
 
     public function assertUnsettled(Order $order): void

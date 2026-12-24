@@ -43,7 +43,7 @@ class OrderEdit extends Component
 
     public string $reason = '';
 
-    public string $reasonCode = 'other';
+    public string $reasonCode = '';
 
     public string $requestId = '';
 
@@ -90,7 +90,7 @@ class OrderEdit extends Component
         }
         $this->expectedUpdatedAt = (string) ($this->orderDetails['updated_at'] ?? '');
         $this->requestId = (string) Str::uuid();
-        $this->reasonCode = 'other';
+        $this->reasonCode = '';
         $this->refreshCommissionPreview($workspace);
     }
 

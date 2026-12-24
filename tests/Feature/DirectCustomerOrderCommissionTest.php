@@ -190,7 +190,7 @@ class DirectCustomerOrderCommissionTest extends TestCase
         $orderId = $this->register($customerId, 100000, '2026-09-20', $appointmentId);
 
         app(OrderLifecycleGateway::class)
-            ->rollbackCompleted($orderId, $this->admin->id, '金额复核', null);
+            ->rollbackCompleted($orderId, $this->admin->id, '金额复核', null, null, null, 'misentry');
 
         $this->assertDatabaseHas('direct_order_commissions', [
             'order_id' => $orderId,

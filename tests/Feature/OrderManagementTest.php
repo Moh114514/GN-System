@@ -356,20 +356,23 @@ class OrderManagementTest extends TestCase
             ->assertSee('订单详情')
             ->assertSee('返回订单管理')
             ->assertSee('href="'.route('orders.index').'"', false)
-            ->assertSee('id="status-editor"', false)
+            ->assertSee('data-test="order-header-actions"', false)
+            ->assertSee('更改状态')
+            ->assertDontSee('data-test="order-actions"', false)
             ->assertDontSee('等待机构回传表单')
             ->assertDontSee('保存状态');
 
         $this->actingAs($user)->get(route('orders.edit', $order))
             ->assertOk()
             ->assertSee('编辑订单状态')
-            ->assertSee('href="'.route('orders.show', $order).'#status-editor"', false);
+            ->assertSee('href="'.route('orders.show', $order).'"', false);
 
         Livewire::actingAs($user)
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('items.0.project_name', '更新后的项目')
             ->set('items.0.amount_krw', '120000')
             ->set('items.0.unit_price_krw', '120000')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '修正订单项目和金额')
             ->call('save')
             ->assertHasNoErrors();
@@ -402,6 +405,7 @@ class OrderManagementTest extends TestCase
             ->call('selectTreatmentProject', 0)
             ->set('items.0.project_name', '手工篡改名称')
             ->set('translatorLanguageId', (string) $language->id)
+            ->set('reasonCode', 'misentry')
             ->set('reason', '改用标准项目和语种')
             ->call('save')
             ->assertHasNoErrors();
@@ -411,6 +415,7 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($user)
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('notes', '仅修改备注')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '补充订单备注')
             ->call('save')
             ->assertHasNoErrors();
@@ -473,6 +478,7 @@ class OrderManagementTest extends TestCase
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('items.0.amount_krw', '12000')
             ->set('items.0.unit_price_krw', '12000')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '更正十月订单金额')
             ->assertSee('15.00%')
             ->assertSee('1,800')
@@ -487,6 +493,7 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($admin)
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('notes', '仅补充备注')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '只更正订单备注')
             ->call('save')
             ->assertHasNoErrors();
@@ -497,6 +504,7 @@ class OrderManagementTest extends TestCase
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('occurredOn', '2026-11-01')
             ->assertSee('20.00%')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '按新消费日期重新匹配费率')
             ->call('save')
             ->assertHasNoErrors();
@@ -512,6 +520,7 @@ class OrderManagementTest extends TestCase
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('items.0.amount_krw', '13000')
             ->set('items.0.unit_price_krw', '13000')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '连续更正订单金额')
             ->call('save')
             ->assertHasNoErrors();
@@ -542,6 +551,7 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($admin)
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('occurredOn', '2026-09-15')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '缺少九月有效规则')
             ->call('save');
 
@@ -575,11 +585,13 @@ class OrderManagementTest extends TestCase
 
         $this->travel(1)->seconds();
         $first->set('notes', '第一次保存')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '先提交的更正')
             ->call('save')
             ->assertHasNoErrors()
             ->assertRedirect(route('orders.show', $order->id));
         $stale->set('translatorName', '不应保存')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '使用过期页面提交')
             ->call('save');
 
@@ -633,6 +645,7 @@ class OrderManagementTest extends TestCase
                 ->test(OrderEdit::class, ['order' => $order->id])
                 ->set('items.0.amount_krw', (string) $amount)
                 ->set('items.0.unit_price_krw', (string) $amount)
+                ->set('reasonCode', 'misentry')
                 ->set('reason', '已付款订单连续更正 '.($index + 1))
                 ->call('save')
                 ->assertHasNoErrors();
@@ -696,6 +709,7 @@ class OrderManagementTest extends TestCase
         Livewire::actingAs($admin)
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('occurredOn', '2026-11-01')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '更正消费日期至11月')
             ->assertSeeText('20.00%')
             ->assertSeeText('2026-11')
@@ -717,6 +731,7 @@ class OrderManagementTest extends TestCase
             ->test(OrderEdit::class, ['order' => $order->id])
             ->set('items.0.amount_krw', '12000')
             ->set('items.0.unit_price_krw', '12000')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '沿用最新确认费率更正金额')
             ->call('save')
             ->assertHasNoErrors();
@@ -830,19 +845,33 @@ class OrderManagementTest extends TestCase
 
         Livewire::actingAs($user)
             ->test(OrderDetail::class, ['order' => $order->id])
+            ->set('targetStatus', 'cancelled')
+            ->set('reasonCode', 'customer_cancel')
             ->set('reason', '普通用户不应执行取消')
-            ->set('statusSelection', 'cancelled')
-            ->call('changeStatus')
-            ->assertStatus(403);
+            ->call('changeOrderStatus')
+            ->assertHasErrors('targetStatus');
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'status' => 'pending']);
 
         Livewire::actingAs($admin)
             ->test(OrderDetail::class, ['order' => $order->id])
+            ->set('targetStatus', 'cancelled')
+            ->set('reasonCode', 'customer_cancel')
             ->set('reason', '客户主动取消')
-            ->set('statusSelection', 'cancelled')
-            ->call('changeStatus')
-            ->assertHasNoErrors()
+            ->call('changeOrderStatus')
+            ->assertHasNoErrors();
+        $this->assertDatabaseHas('orders', [
+            'id' => $order->id,
+            'status' => 'cancelled',
+            'cancellation_reason' => '客户主动取消',
+        ]);
+
+        Livewire::actingAs($admin)
+            ->test(OrderDetail::class, ['order' => $order->id])
+            ->call('openDeleteModal')
+            ->set('deleteReasonCode', 'misentry')
             ->set('reason', '取消订单归档')
-            ->call('softDelete')
+            ->set('deleteReason', '取消订单归档')
+            ->call('deleteOrder')
             ->assertHasNoErrors();
 
         $this->assertSoftDeleted('orders', ['id' => $order->id]);
@@ -855,10 +884,12 @@ class OrderManagementTest extends TestCase
 
         Livewire::actingAs($admin)
             ->test(OrderDetail::class, ['order' => $order->id])
-            ->call('restore')
+            ->call('restoreOrder')
             ->assertHasNoErrors()
+            ->set('targetStatus', 'pending')
+            ->set('reasonCode', 'customer_request')
             ->set('reason', '确认客户仍需继续办理')
-            ->call('reopen')
+            ->call('changeOrderStatus')
             ->assertHasNoErrors();
 
         $this->assertDatabaseHas('orders', [
@@ -926,9 +957,10 @@ class OrderManagementTest extends TestCase
 
         Livewire::actingAs($admin)
             ->test(OrderDetail::class, ['order' => $order->id])
-            ->set('statusSelection', 'pending')
+            ->set('targetStatus', 'pending')
+            ->set('reasonCode', 'misentry')
             ->set('reason', '客户要求重新确认成交信息')
-            ->call('changeStatus')
+            ->call('changeOrderStatus')
             ->assertHasNoErrors();
 
         $this->assertDatabaseHas('orders', [
@@ -983,8 +1015,10 @@ class OrderManagementTest extends TestCase
 
         Livewire::actingAs($admin)
             ->test(OrderDetail::class, ['order' => $order->id])
-            ->set('reason', '测试回收站')
-            ->call('softDelete')
+            ->call('openDeleteModal')
+            ->set('deleteReasonCode', 'misentry')
+            ->set('deleteReason', '测试回收站')
+            ->call('deleteOrder')
             ->assertHasNoErrors();
 
         $this->actingAs($user)->get(route('orders.show', $order->id))->assertNotFound();
@@ -1038,7 +1072,7 @@ class OrderManagementTest extends TestCase
 
         Livewire::actingAs($employee)
             ->test(OrderDetail::class, ['order' => $order->id])
-            ->call('restore')
+            ->call('restoreOrder')
             ->assertHasNoErrors();
 
         $this->assertNotSoftDeleted('orders', ['id' => $order->id]);
