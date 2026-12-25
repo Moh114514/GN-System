@@ -60,6 +60,16 @@
                 </section>
             @endif
 
+            @if (($directCommissionPreview['direct_commission_affected'] ?? false) === true)
+                <div class="md:col-span-2 xl:col-span-3">
+                    @include('livewire.orders._direct-payment-gap', [
+                        'titleKey' => 'orders.edit.direct_commission_gap_title',
+                        'hintKey' => 'orders.edit.direct_commission_gap_hint',
+                        'context' => 'edit',
+                    ])
+                </div>
+            @endif
+
             <div class="grid gap-4 md:col-span-2 md:grid-cols-[14rem_minmax(0,1fr)] xl:col-span-3">
                         <flux:select wire:model="reasonCode" :label="__('orders.fields.reason_code')" required>
                             <flux:select.option value="">{{ __('orders.fields.reason_code_placeholder') }}</flux:select.option>

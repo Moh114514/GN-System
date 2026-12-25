@@ -822,11 +822,11 @@ class OrderManagementTest extends TestCase
     public function test_admin_can_cancel_soft_delete_restore_and_reopen_pending_order(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
-        // The unified delete modal is driven by the combined-actions switch;
-        // CI's isolated environment does not inherit the developer .env flags.
+        // Stage 0 (both switches off): a cancelled order must stay deletable
+        // through the unified delete modal using the legacy soft_delete action.
         config([
-            'order_lifecycle.recovery_enabled' => true,
-            'order_lifecycle.combined_actions_enabled' => true,
+            'order_lifecycle.recovery_enabled' => false,
+            'order_lifecycle.combined_actions_enabled' => false,
         ]);
         $user = User::factory()->create();
         $admin = User::factory()->create(['is_super_admin' => true, 'two_factor_confirmed_at' => now()]);
@@ -1004,8 +1004,8 @@ class OrderManagementTest extends TestCase
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
         config([
-            'order_lifecycle.recovery_enabled' => true,
-            'order_lifecycle.combined_actions_enabled' => true,
+            'order_lifecycle.recovery_enabled' => false,
+            'order_lifecycle.combined_actions_enabled' => false,
         ]);
         $admin = User::factory()->create(['is_super_admin' => true, 'two_factor_confirmed_at' => now()]);
         $user = User::factory()->create();

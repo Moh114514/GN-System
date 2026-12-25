@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Infrastructure\Localization\SupportedLocale;
 use DomainException;
 use Illuminate\Support\Facades\Lang;
 
@@ -125,6 +126,49 @@ final class OrderReasonPolicy
         $key = 'order_lifecycle.reasons.'.$reasonCode;
 
         return Lang::has($key) ? (string) __($key) : $reasonCode;
+    }
+
+    /**
+     * Whether the given text is the auto-generated standard label of the code
+     * in any supported locale (not a user-provided explanation).
+     */
+    public static function isCanonicalText(?string $reasonCode, ?string $reason): bool
+    {
+        if ($reasonCode === null || $reason === null) {
+            return false;
+        }
+        $text = trim($reason);
+        if ($text === '') {
+            return false;
+        }
+        $key = 'order_lifecycle.reasons.'.$reasonCode;
+        foreach (SupportedLocale::values() as $locale) {
+            if (! Lang::has($key, $locale)) {
+                continue;
+            }
+            $label = trim((string) Lang::get($key, [], $locale));
+            if ($label !== '' && $text === $label) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Stable request-identity text for idempotency hashes. Standard labels are
+     * generated from the current locale, so they must not change the hash when
+     * the same request is retried in another language; explicit user text stays
+     * part of the request identity.
+     */
+    public static function hashText(?string $reasonCode, string $reason): string
+    {
+        $text = trim($reason);
+        if ($text === '' || $reasonCode === null) {
+            return $text;
+        }
+
+        return self::isCanonicalText($reasonCode, $text) ? '' : $text;
     }
 
     /**

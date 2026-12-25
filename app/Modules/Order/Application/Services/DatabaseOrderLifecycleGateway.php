@@ -107,16 +107,26 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             // callers that only send free text keep their stored "other" code.
             [$reasonCode, $reasonText] = $this->resolveReason('soft_delete', $data->reason, $data->reasonCode, legacyDefaultOther: true);
             $normalizedExpected = $this->normalizeVersionInput($data->expectedUpdatedAt);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash(
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash(
                 $action,
                 (int) $order->id,
                 $normalizedExpected,
                 $actorId,
                 $reasonCode,
-                $reasonText,
+                $legacyReason ?? $reasonText,
                 $this->updatePendingExtra($data),
+                $legacyReason !== null,
             );
-            $replay = $this->replayFor($order, $actorId, $requestId, $hashFor, $context);
+            $replay = $this->replayFor(
+                $order,
+                $actorId,
+                $requestId,
+                ['updated', 'corrected'],
+                $hashFor,
+                $context,
+                $reasonCode,
+                OrderReasonPolicy::hashText($reasonCode, $reasonText),
+            );
             if ($replay !== null) {
                 return $replay;
             }
@@ -392,7 +402,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $reasonCode,
                 reason: trim((string) $data->reason),
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['updated', 'corrected']);
 
             return (int) $order->id;
         });
@@ -419,8 +429,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             [$code, $text] = $this->resolveReason('cancel', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
-            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
+            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['cancelled'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -464,7 +474,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['cancelled']);
 
             return (int) $order->id;
         });
@@ -487,8 +497,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             [$code, $text] = $this->resolveReason('reopen', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
-            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
+            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['reopened'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -532,7 +542,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['reopened']);
 
             return (int) $order->id;
         });
@@ -556,8 +566,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             [$code, $text] = $this->resolveReason('soft_delete', $reason, $reasonCode, legacyDefaultOther: true);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text);
-            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
+            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['deleted'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -567,6 +577,12 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             if ($order->status !== 'cancelled' || $order->trashed() || $order->record_status !== 'active') {
                 throw new DomainException(__('orders.errors.only_cancelled_delete'));
             }
+            // Legacy soft delete shares the cancelled-order financial
+            // protection with delete_with_effects (commission anomalies and
+            // item-total consistency); the shared evaluator stays the single
+            // source so preview and write cannot drift.
+            $preview = $this->evaluator->evaluate($order, 'soft_delete');
+            $this->throwIfBlocked($preview);
             $newUpdatedAt = $this->nextUpdatedAt($order->updated_at);
             $order->update([
                 'deleted_at' => $this->clock->now(),
@@ -600,7 +616,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['deleted']);
 
             return (int) $order->id;
         });
@@ -623,8 +639,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $beforeDeletedAt = $order->deleted_at;
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, null, '');
-            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, null, $legacyReason ?? '', [], $legacyReason !== null);
+            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['restored'], $hashFor, $context);
             if ($replay !== null) {
                 return $replay;
             }
@@ -667,7 +683,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: null,
                 reason: '',
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['restored']);
 
             return (int) $order->id;
         });
@@ -709,11 +725,11 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $resolvedRequestId = $this->resolveRequestId($requestId, required: false);
             [$code, $text] = $this->resolveReason('rollback_completed', $reason, $reasonCode, backfill: $appointmentArrivedAt !== null);
             $expected = $this->resolveExpectedVersion($expectedVersion, required: false);
-            $hashFor = fn (string $action): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $text, [
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [
                 'appointment_id' => $appointmentId,
                 'appointment_arrived_at' => $appointmentArrivedAt?->setTimezone('Asia/Shanghai')->toIso8601String(),
-            ]);
-            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, $hashFor, $context);
+            ], $legacyReason !== null);
+            $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['rollback_completed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -765,7 +781,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $ipAddress,
-            ));
+            ), $order, $context, ['rollback_completed']);
 
             $this->undoCompletionEffects($order, $actorId, $text);
             $order->update([
@@ -820,8 +836,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $requestId = $this->resolveRequestId($data->requestId, required: true);
             [$code, $text] = $this->resolveReason('void_completed', $data->reason, $data->reasonCode, backfill: $data->appointmentArrivedAt !== null);
             $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
-            $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
-            $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
+            $replay = $this->replayFor($order, $data->actorId, $requestId, ['void_completed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -880,7 +896,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $data->ipAddress,
-            ));
+            ), $order, $context, ['void_completed']);
 
             $this->undoCompletionEffects($order, $data->actorId, $text);
             $order->update([
@@ -935,8 +951,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $requestId = $this->resolveRequestId($data->requestId, required: true);
             [$code, $text] = $this->resolveReason('delete_with_effects', $data->reason, $data->reasonCode);
             $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
-            $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
-            $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
+            $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
+            $replay = $this->replayFor($order, $data->actorId, $requestId, ['delete_with_effects'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
                 return $replay;
             }
@@ -1000,7 +1016,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 reasonCode: $code,
                 reason: $text,
                 ipAddress: $data->ipAddress,
-            ));
+            ), $order, $context, ['delete_with_effects']);
 
             if ($rolledBack) {
                 $this->undoCompletionEffects($order, $data->actorId, $text);
@@ -1123,8 +1139,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     backfill: $data->appointmentArrivedAt !== null,
                     financialCorrection: $financialChanged,
                 );
-                $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
-                $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
+                $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
+                $replay = $this->replayFor($order, $data->actorId, $requestId, ['complete_existing', 'reconfirmed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
                 if ($replay !== null) {
                     return $replay;
                 }
@@ -1475,7 +1491,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     reasonCode: $code,
                     reason: $text,
                     ipAddress: $data->ipAddress,
-                ));
+                ), $order, $context, ['complete_existing', 'reconfirmed']);
 
                 return (int) $order->id;
             });
@@ -1526,8 +1542,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     backfill: $data->appointmentArrivedAt !== null,
                 );
                 $expected = $this->resolveExpectedVersion($data->expectedVersion, required: true);
-                $hashFor = fn (string $action): string => $this->actionHash($data, $action, $expected, $code, $text);
-                $replay = $this->replayFor($order, $data->actorId, $requestId, $hashFor, $context);
+                $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
+                $replay = $this->replayFor($order, $data->actorId, $requestId, ['restore_completion', 'restore_original'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
                 if ($replay !== null) {
                     return $replay;
                 }
@@ -1790,7 +1806,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                     reasonCode: $code,
                     reason: $text,
                     ipAddress: $data->ipAddress,
-                ));
+                ), $order, $context, ['restore_completion', 'restore_original']);
 
                 return (int) $order->id;
             });
@@ -2003,7 +2019,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     /**
      * @param  array<string, mixed>  $extra
      */
-    private function buildPayloadHash(string $action, int $orderId, ?string $expectedVersion, int $actorId, ?string $reasonCode, string $reason, array $extra = []): string
+    private function buildPayloadHash(string $action, int $orderId, ?string $expectedVersion, int $actorId, ?string $reasonCode, string $reason, array $extra = [], bool $legacyReason = false): string
     {
         return hash('sha256', json_encode([
             'action' => $action,
@@ -2011,7 +2027,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             'expected_version' => $expectedVersion,
             'actor_id' => $actorId,
             'reason_code' => $reasonCode,
-            'reason' => $reason,
+            // Auto-generated localized labels are not part of request identity:
+            // the same request must replay after switching locale.
+            'reason' => $legacyReason ? $reason : OrderReasonPolicy::hashText($reasonCode, $reason),
             'extra' => $this->snapshots->canonicalize($extra),
         ], JSON_THROW_ON_ERROR));
     }
@@ -2044,9 +2062,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
         ];
     }
 
-    private function actionHash(OrderActionData $data, string $action, string $expectedVersion, ?string $reasonCode, string $reasonText): string
+    private function actionHash(OrderActionData $data, string $action, string $expectedVersion, ?string $reasonCode, string $reasonText, ?string $legacyReason = null): string
     {
-        return $this->buildPayloadHash($action, $data->orderId, $expectedVersion, $data->actorId, $reasonCode, $reasonText, [
+        return $this->buildPayloadHash($action, $data->orderId, $expectedVersion, $data->actorId, $reasonCode, $legacyReason ?? $reasonText, [
             'occurred_on' => $data->occurredOn === null ? null : trim($data->occurredOn),
             'evidence' => array_map(static fn (OrderEvidenceUploadData $evidence): array => [
                 'type' => (string) $evidence->type,
@@ -2055,23 +2073,51 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             ], $data->evidence),
             'appointment_id' => $data->appointmentId,
             'appointment_arrived_at' => $data->appointmentArrivedAt?->setTimezone('Asia/Shanghai')->toIso8601String(),
-        ]);
+        ], $legacyReason !== null);
     }
 
     /**
-     * @param  callable(string): string  $hashForAction
+     * @param  list<string>  $allowedStoredActions
+     * @param  callable(string, ?string=): string  $hashForAction
      */
-    private function replayFor(Order $order, int $actorId, string $requestId, callable $hashForAction, AccessContext $context): ?int
-    {
+    private function replayFor(
+        Order $order,
+        int $actorId,
+        string $requestId,
+        array $allowedStoredActions,
+        callable $hashForAction,
+        AccessContext $context,
+        ?string $currentReasonCode = null,
+        string $normalizedHashReason = '',
+    ): ?int {
         $existing = OrderLifecycleSnapshot::query()->where('operation_id', $requestId)->first();
         if ($existing === null) {
             return null;
         }
-        $expectedHash = $hashForAction((string) $existing->action);
+        $storedAction = (string) $existing->action;
+        if (! in_array($storedAction, $allowedStoredActions, true)) {
+            throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
+        }
+        $expectedHash = $hashForAction($storedAction);
+        $hashMatches = hash_equals((string) $existing->payload_hash, $expectedHash);
+        if (! $hashMatches
+            && $normalizedHashReason === ''
+            && $currentReasonCode !== null
+            && $existing->reason_code !== null
+            && (string) $existing->reason_code === $currentReasonCode
+            && $existing->reason !== null
+            && OrderReasonPolicy::isCanonicalText($currentReasonCode, (string) $existing->reason)
+        ) {
+            // Historical rows hashed the first-locale canonical label for an
+            // empty explanation. Accept that legacy candidate only when the
+            // current request also has no explicit explanation.
+            $legacyHash = $hashForAction($storedAction, (string) $existing->reason);
+            $hashMatches = hash_equals((string) $existing->payload_hash, $legacyHash);
+        }
         if ((int) $existing->order_id !== (int) $order->id
             || $existing->actor_id === null
             || (int) $existing->actor_id !== $actorId
-            || ! hash_equals((string) $existing->payload_hash, $expectedHash)) {
+            || ! $hashMatches) {
             throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
         }
         $this->authorizeReplay($order, $existing, $context);
@@ -2136,8 +2182,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
     /**
      * @param  array<string, mixed>  $attributes
+     * @param  list<string>  $allowedStoredActions
      */
-    private function persistOperation(array $attributes): int
+    private function persistOperation(array $attributes, Order $order, AccessContext $context, array $allowedStoredActions): int
     {
         try {
             return (int) DB::transaction(static fn (): int => (int) OrderLifecycleSnapshot::query()->create($attributes)->id);
@@ -2153,9 +2200,13 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 throw $exception;
             }
             if ((int) $existing->order_id !== (int) $attributes['order_id']
+                || ! in_array((string) $existing->action, $allowedStoredActions, true)
+                || $existing->actor_id === null
+                || (int) $existing->actor_id !== (int) $attributes['actor_id']
                 || ! hash_equals((string) $existing->payload_hash, (string) $attributes['payload_hash'])) {
                 throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
             }
+            $this->authorizeReplay($order, $existing, $context);
 
             return (int) $existing->id;
         }

@@ -52,6 +52,9 @@ class OrderEdit extends Component
     /** @var array<string, int|string|bool>|null */
     public ?array $commissionPreview = null;
 
+    /** @var array{financial_fields_changed: bool, direct_commission_affected: bool, owner_changed: bool}|null */
+    public ?array $directCommissionPreview = null;
+
     public string $commissionPreviewError = '';
 
     public function mount(int $order, OrderManagementWorkspace $workspace): void
@@ -92,16 +95,19 @@ class OrderEdit extends Component
         $this->requestId = (string) Str::uuid();
         $this->reasonCode = '';
         $this->refreshCommissionPreview($workspace);
+        $this->refreshDirectCommissionPreview($workspace);
     }
 
     public function updatedOccurredOn(OrderManagementWorkspace $workspace): void
     {
         $this->refreshCommissionPreview($workspace);
+        $this->refreshDirectCommissionPreview($workspace);
     }
 
     public function updatedItems(OrderManagementWorkspace $workspace): void
     {
         $this->refreshCommissionPreview($workspace);
+        $this->refreshDirectCommissionPreview($workspace);
     }
 
     public function addItem(): void
@@ -278,5 +284,31 @@ class OrderEdit extends Component
             'commission_delta_krw' => $estimatedCommission - $oldCommission,
             'date_changed' => $dateChanged,
         ];
+    }
+
+    /**
+     * Server-side preview for a completed direct order: which financial fields
+     * the save would change and whether that voids/rebuilds the direct commission.
+     */
+    private function refreshDirectCommissionPreview(OrderManagementWorkspace $workspace): void
+    {
+        $this->directCommissionPreview = null;
+        if (($this->orderDetails['status'] ?? null) !== 'completed' || ($this->orderDetails['source_type'] ?? null) !== 'direct') {
+            return;
+        }
+        $occurredOn = null;
+        if ($this->occurredOn !== '') {
+            try {
+                $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $this->occurredOn);
+            } catch (\Throwable) {
+                $parsed = null;
+            }
+            $occurredOn = $parsed instanceof CarbonImmutable ? $parsed : null;
+        }
+        try {
+            $this->directCommissionPreview = $workspace->previewOrderUpdate($this->orderId, $this->items, $occurredOn);
+        } catch (DomainException) {
+            $this->directCommissionPreview = null;
+        }
     }
 }

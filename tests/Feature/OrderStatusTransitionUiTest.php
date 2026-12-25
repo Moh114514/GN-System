@@ -15,6 +15,7 @@ use App\Modules\Order\Application\Services\OrderManagementWorkspace;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Presentation\Livewire\OrderDetail;
+use App\Modules\Order\Presentation\Livewire\OrderEdit;
 use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Settlement\Application\Contracts\DirectCommissionConfigurationGateway;
 use Carbon\CarbonImmutable;
@@ -1129,6 +1130,152 @@ final class OrderStatusTransitionUiTest extends TestCase
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // Round-six UI regressions
+    // ------------------------------------------------------------------
+
+    public function test_default_switches_delete_cancelled_order_through_unified_modal_as_soft_delete(): void
+    {
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+        [$customer, $appointment] = $this->arrivedCustomer('默认开关删除弹窗客户', '2026-12-05');
+        $order = $this->pendingOrder($customer, $appointment);
+        $this->change($order, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $before = $this->stateOf($order);
+
+        $component = $this->detailPage($order);
+        $component->assertSee('data-test="order-more-actions"', false)
+            ->assertSee('data-test="delete-order-trigger"', false)
+            ->assertSee(__('orders.actions.soft_delete'));
+        $component->call('openDeleteModal')
+            ->assertDispatched('modal-show')
+            ->assertSet('deleteModalOpen', true)
+            ->assertSee('data-test="delete-order-modal"', false)
+            ->assertSee(__('orders.actions.soft_delete'))
+            ->assertSee(__('orders.detail.delete_modal_soft_description'))
+            ->assertSee('data-test="delete-impact"', false)
+            ->assertSee('data-test="delete-reason-section"', false)
+            ->assertSee('data-test="delete-reason-optional-hint"', false)
+            ->assertDontSee('data-test="direct-payment-gap-hint"', false);
+
+        // Optional reason: empty code and description still delete via soft_delete.
+        $component->call('deleteOrder')
+            ->assertHasNoErrors()
+            ->assertSet('deleteModalOpen', false)
+            ->assertSee('data-test="deleted-info"', false);
+        $this->assertSoftDeleted('orders', ['id' => $order->id]);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $order->id,
+            'action' => 'deleted',
+        ]);
+        $this->assertSame(0, DB::table('order_lifecycle_snapshots')
+            ->where('order_id', $order->id)
+            ->where('action', 'delete_with_effects')
+            ->count());
+        $this->assertDatabaseHas('activity_log', [
+            'log_name' => 'order',
+            'subject_id' => $order->id,
+            'event' => 'deleted',
+        ]);
+        $this->assertNotSame($before, $this->stateOf($order));
+
+        // Restore order returns to active cancelled and the entry stays available.
+        $component->call('restoreOrder')->assertHasNoErrors();
+        $restored = Order::withTrashed()->findOrFail($order->id);
+        $this->assertFalse($restored->trashed());
+        $this->assertSame('cancelled', $restored->status);
+        $component
+            ->assertSee('data-test="delete-order-trigger"', false)
+            ->assertSee('data-test="change-status-action"', false);
+    }
+
+    public function test_direct_payment_gap_hint_follows_commission_effect_and_covers_restore_modal(): void
+    {
+        $completed = $this->completedOrder('直客提示状态客户');
+
+        // Direct completed rollback / void targets show the notice once.
+        $detail = $this->detailPage($completed);
+        $detail->assertDontSee('data-test="direct-payment-gap-hint"', false);
+        $detail->call('openStatusModal')->call('selectTargetStatus', 'pending');
+        $html = $detail->html();
+        $this->assertStringContainsString('data-test="direct-payment-gap-hint"', $html);
+        $this->assertStringContainsString('data-payment-gap-context="status"', $html);
+        $this->assertStringContainsString(__('orders.detail.direct_payment_gap_title'), $html);
+        $this->assertSame(1, substr_count($html, 'data-test="direct-payment-gap-hint"'));
+        app()->setLocale('ko_KR');
+        $detail->call('selectTargetStatus', 'pending');
+        $this->assertStringContainsString(__('orders.detail.direct_payment_gap_title'), $detail->html());
+        app()->setLocale('zh_CN');
+        $detail->call('selectTargetStatus', 'cancelled');
+        $this->assertSame(1, substr_count($detail->html(), 'data-test="direct-payment-gap-hint"'));
+
+        // Delete modal for a completed direct order shows the notice.
+        $detail->call('openDeleteModal');
+        $deleteHtml = $detail->html();
+        $this->assertStringContainsString('data-payment-gap-context="delete"', $deleteHtml);
+        $this->assertStringContainsString(__('orders.detail.delete_modal_description'), $deleteHtml);
+        $detail->set('deleteReasonCode', 'misentry')->call('deleteOrder')->assertHasNoErrors();
+
+        // Deleted completed direct order restore modal shows the restore-specific notice.
+        $detail->call('openRestoreModal');
+        $restoreHtml = $detail->html();
+        $this->assertStringContainsString('data-payment-gap-context="restore"', $restoreHtml);
+        $this->assertStringContainsString(__('orders.detail.direct_payment_gap_restore_title'), $restoreHtml);
+        $this->assertStringContainsString(__('orders.detail.direct_payment_gap_restore_hint'), $restoreHtml);
+
+        // Direct pending cancel and pending delete do not touch commission: no notice.
+        [$customer, $appointment] = $this->arrivedCustomer('直客提示待完成客户', '2026-12-05');
+        $pending = $this->pendingOrder($customer, $appointment);
+        $pendingDetail = $this->detailPage($pending);
+        $pendingDetail->call('openStatusModal')->call('selectTargetStatus', 'cancelled');
+        $this->assertStringNotContainsString('data-test="direct-payment-gap-hint"', $pendingDetail->html());
+        $pendingDetail->call('openDeleteModal');
+        $this->assertStringNotContainsString('data-test="direct-payment-gap-hint"', $pendingDetail->html());
+
+        // Agent order never carries the direct-only notice.
+        $agentId = $this->agentId();
+        $arrivedStatus = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+        $agentCustomer = Customer::query()->create([
+            'code' => 'STATUS-UI-AGENT-C-'.$this->sequence,
+            'name' => '代理提示客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agentId,
+            'owner_id' => $this->admin->id,
+            'current_status_id' => $arrivedStatus->id,
+            'arrived_at' => CarbonImmutable::parse('2026-12-05 10:00:00'),
+        ]);
+        $agentOrder = $this->pendingOrder($agentCustomer, null, [
+            'agent_id' => $agentId,
+            'source_type' => 'agent',
+            'project_name' => '代理提示项目',
+        ]);
+        $agentDetail = $this->detailPage($agentOrder);
+        $agentDetail->call('openStatusModal')->call('selectTargetStatus', 'cancelled');
+        $this->assertStringNotContainsString('data-test="direct-payment-gap-hint"', $agentDetail->html());
+        $agentDetail->call('openDeleteModal');
+        $this->assertStringNotContainsString('data-test="direct-payment-gap-hint"', $agentDetail->html());
+    }
+
+    public function test_order_edit_shows_direct_commission_gap_only_when_financial_fields_change(): void
+    {
+        $completed = $this->completedOrder('直客编辑提示客户');
+
+        $component = Livewire::actingAs($this->admin)->test(OrderEdit::class, ['order' => $completed->id]);
+        $component->assertDontSee('data-test="direct-payment-gap-hint"', false);
+
+        // Changing the amount would void and rebuild the direct commission.
+        $component->set('items.0.amount_krw', '120000')
+            ->assertSee('data-test="direct-payment-gap-hint"', false)
+            ->assertSee('data-payment-gap-context="edit"', false)
+            ->assertSee(__('orders.edit.direct_commission_gap_title'))
+            ->assertSee(__('orders.edit.direct_commission_gap_hint'));
+
+        // Restoring the amount or changing non-financial fields hides the notice.
+        $component->set('items.0.amount_krw', (string) $completed->amount_krw)
+            ->assertDontSee('data-test="direct-payment-gap-hint"', false);
+        $component->set('notes', '仅备注修改')
+            ->assertDontSee('data-test="direct-payment-gap-hint"', false);
+    }
 
     private function detailPage(Order $order, ?User $user = null): Testable
     {

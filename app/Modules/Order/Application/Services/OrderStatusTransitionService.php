@@ -199,15 +199,17 @@ final readonly class OrderStatusTransitionService
         $base = [
             'visible' => false,
             'allowed' => false,
+            'action' => null,
             'locked' => $lockedBlockers !== [],
             'locked_blockers' => $lockedBlockers,
             'lock_facts' => $lockedBlockers === [] ? [] : $this->lockFacts($facts),
             'hard_blockers' => [],
             'supplementable_blockers' => [],
-            'reason_required' => true,
-            'reason_codes' => OrderReasonPolicy::codesFor('delete_with_effects'),
+            'reason_required' => false,
+            'reason_codes' => [],
             'reason_description_required' => false,
             'requires_recovery_appointment' => false,
+            'direct_commission_affected' => false,
             'before_status' => $from,
             'impact' => [],
         ];
@@ -215,14 +217,13 @@ final readonly class OrderStatusTransitionService
             return $base;
         }
 
-        $featureEnabled = (bool) config('order_lifecycle.combined_actions_enabled', false)
-            && ($from !== 'completed' || (bool) config('order_lifecycle.recovery_enabled', false));
-        if (! $featureEnabled) {
+        $action = OrderLifecycleActionEvaluator::resolveDeleteAction($order);
+        if ($action === null) {
             return $base;
         }
 
         try {
-            $preview = $this->lifecycle->previewAction($orderId, 'delete_with_effects');
+            $preview = $this->lifecycle->previewAction($orderId, $action);
         } catch (DomainException) {
             return $base;
         }
@@ -240,15 +241,67 @@ final readonly class OrderStatusTransitionService
             }
             $hard[] = $blocker;
         }
-        $recoveryAppointment = $from === 'completed' && $this->appointments->validAppointmentForOrder($order) === null;
+        $recoveryAppointment = $action === 'delete_with_effects'
+            && $from === 'completed'
+            && $this->appointments->validAppointmentForOrder($order) === null;
+        $summary = $preview['summary'];
 
         $base['visible'] = true;
         $base['allowed'] = $hard === [];
+        $base['action'] = $action;
         $base['hard_blockers'] = $hard;
+        $base['reason_required'] = OrderReasonPolicy::requiresCode($action);
+        $base['reason_codes'] = OrderReasonPolicy::codesFor($action);
         $base['requires_recovery_appointment'] = $recoveryAppointment;
+        $base['direct_commission_affected'] = ($summary['direct_commission_affected'] ?? false) === true;
         $base['impact'] = $this->deleteImpactRows($order, $from, $recoveryAppointment, $preview);
 
         return $base;
+    }
+
+    /**
+     * Execute the unified delete entry with the action resolved server-side
+     * from the order state, feature switches and recorded operation (replay).
+     */
+    public function delete(OrderActionData $data): int
+    {
+        $action = $this->resolveDeleteAction($data->orderId, $data->requestId);
+        if ($action === 'soft_delete') {
+            return $this->lifecycle->softDelete(
+                $data->orderId,
+                $data->actorId,
+                $data->reason,
+                $data->ipAddress,
+                trim($data->expectedVersion) === '' ? null : $data->expectedVersion,
+                $data->requestId,
+                $data->reasonCode,
+            );
+        }
+        if ($action === 'delete_with_effects') {
+            return $this->lifecycle->deleteWithEffects($data);
+        }
+
+        throw new DomainException(__('order_lifecycle.errors.invalid_state'));
+    }
+
+    private function resolveDeleteAction(int $orderId, string $requestId): ?string
+    {
+        $requestId = trim($requestId);
+        if ($requestId !== '') {
+            $stored = OrderLifecycleSnapshot::query()
+                ->where('operation_id', $requestId)
+                ->where('order_id', $orderId)
+                ->value('action');
+            if ($stored === 'deleted') {
+                return 'soft_delete';
+            }
+            if ($stored === 'delete_with_effects') {
+                return 'delete_with_effects';
+            }
+        }
+        $order = Order::withTrashed()->find($orderId);
+
+        return $order === null ? null : OrderLifecycleActionEvaluator::resolveDeleteAction($order);
     }
 
     /**
@@ -270,6 +323,7 @@ final readonly class OrderStatusTransitionService
             'reason_codes' => OrderReasonPolicy::codesFor('restore_original'),
             'reason_description_required' => false,
             'requires_appointment' => false,
+            'direct_commission_affected' => false,
             'impact' => [],
         ];
         if (! $order->trashed()) {
@@ -308,6 +362,8 @@ final readonly class OrderStatusTransitionService
         $base['allowed'] = $hard === [];
         $base['hard_blockers'] = $hard;
         $base['requires_appointment'] = in_array('appointment_missing', $codes, true);
+        $summary = $preview['summary'];
+        $base['direct_commission_affected'] = ($summary['direct_commission_affected'] ?? false) === true;
         $base['impact'] = $this->restoreImpactRows();
 
         return $base;
@@ -494,6 +550,7 @@ final readonly class OrderStatusTransitionService
                 'financial_correction' => false,
                 'history_kind' => null,
                 'legacy_inspector' => null,
+                'direct_commission_affected' => false,
                 'impact' => [],
                 'summary' => [],
             ];
@@ -602,6 +659,7 @@ final readonly class OrderStatusTransitionService
             'financial_correction' => (bool) $plan['financial_correction'],
             'history_kind' => $plan['history_kind'],
             'legacy_inspector' => $this->inspectorSummary($plan['inspector']),
+            'direct_commission_affected' => ($summary['direct_commission_affected'] ?? false) === true,
             'impact' => $this->impactRows($order, [
                 'action' => $action,
                 'is_first_completion' => (bool) $plan['first_completion'],
@@ -755,6 +813,7 @@ final readonly class OrderStatusTransitionService
             'financial_correction' => false,
             'history_kind' => null,
             'legacy_inspector' => null,
+            'direct_commission_affected' => false,
             'impact' => [],
             'summary' => [],
         ];
@@ -789,6 +848,7 @@ final readonly class OrderStatusTransitionService
             'financial_correction' => false,
             'history_kind' => null,
             'legacy_inspector' => null,
+            'direct_commission_affected' => ($summary['direct_commission_affected'] ?? false) === true,
             'reason_code' => $reasonCode,
             'impact' => [],
             'summary' => $summary,
@@ -981,8 +1041,10 @@ final readonly class OrderStatusTransitionService
             'value' => (string) __('orders.detail.impact_delete_status'),
         ];
         $summary = is_array($preview['summary'] ?? null) ? $preview['summary'] : [];
+        $willRollback = ($summary['will_rollback'] ?? false) === true;
+        $willCancel = ($summary['will_cancel'] ?? false) === true;
         $delta = (int) ($summary['commission_delta_krw'] ?? 0);
-        if ($delta !== 0) {
+        if ($willRollback && $delta !== 0) {
             $rows[] = [
                 'key' => 'commission',
                 'label' => (string) __('orders.detail.impact_commission'),
@@ -990,14 +1052,14 @@ final readonly class OrderStatusTransitionService
             ];
         }
         $reminderCount = (int) ($summary['reminder_count'] ?? 0);
-        if ($reminderCount > 0) {
+        if ($willCancel && $reminderCount > 0) {
             $rows[] = [
                 'key' => 'reminders',
                 'label' => (string) __('orders.detail.impact_reminders'),
                 'value' => (string) __('orders.detail.impact_reminders_cancel', ['count' => $reminderCount]),
             ];
         }
-        if ($from === 'completed') {
+        if ($willRollback) {
             $rows[] = [
                 'key' => 'snapshot',
                 'label' => (string) __('orders.detail.impact_recovery'),

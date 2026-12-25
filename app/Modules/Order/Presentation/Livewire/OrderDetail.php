@@ -644,13 +644,15 @@ class OrderDetail extends Component
             : [];
         $code = trim($this->deleteReasonCode);
         $reason = trim($this->deleteReason);
+        $reasonRequired = ($panel['reason_required'] ?? false) === true;
         $descriptionRequired = $code === 'other' || ($panel['reason_description_required'] ?? false) === true;
+        $deleteAction = (string) ($panel['action'] ?? 'delete_with_effects');
 
         $valid = true;
-        if ($code === '') {
+        if ($reasonRequired && $code === '') {
             $this->addError('deleteReasonCode', __('orders.errors.reason_code_required'));
             $valid = false;
-        } elseif (! in_array($code, $reasonCodes, true)) {
+        } elseif ($code !== '' && ! in_array($code, $reasonCodes, true)) {
             $this->addError('deleteReasonCode', __('orders.errors.invalid_reason_code'));
             $valid = false;
         }
@@ -670,14 +672,14 @@ class OrderDetail extends Component
             orderId: $this->orderId,
             expectedVersion: $this->expectedVersion,
             requestId: $this->requestId,
-            reasonCode: $code,
+            reasonCode: $code === '' ? null : $code,
             reason: $reason,
             actorId: $this->actorId(),
             ipAddress: request()->ip(),
         );
 
         try {
-            $workspace->deleteWithEffects($data);
+            $workspace->deleteOrder($data);
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (DomainException $exception) {
@@ -691,7 +693,9 @@ class OrderDetail extends Component
         $this->resetDeleteForm();
         $this->requestId = (string) Str::uuid();
         $loaded = $this->refreshAfterMutation($workspace);
-        Flux::toast(variant: 'success', text: __('orders.messages.deleted_with_effects'));
+        Flux::toast(variant: 'success', text: $deleteAction === 'soft_delete'
+            ? __('orders.messages.soft_deleted')
+            : __('orders.messages.deleted_with_effects'));
         Flux::modal('delete-order-modal')->close();
         if (! $loaded) {
             $this->redirectRoute('orders.index', navigate: true);
@@ -972,6 +976,14 @@ class OrderDetail extends Component
 
         // --- Delete modal view data --------------------------------------
         $deleteAllowed = ($deletePanel['allowed'] ?? false) === true;
+        $deleteAction = is_string($deletePanel['action'] ?? null) ? $deletePanel['action'] : null;
+        $deleteActionLabel = $deleteAction === 'soft_delete'
+            ? __('orders.actions.soft_delete')
+            : __('orders.actions.delete_with_effects');
+        $deleteDescription = $deleteAction === 'soft_delete'
+            ? __('orders.detail.delete_modal_soft_description')
+            : __('orders.detail.delete_modal_description');
+        $deleteDirectCommissionAffected = ($deletePanel['direct_commission_affected'] ?? false) === true;
         $deleteHardBlockers = $this->blockerMessages(is_array($deletePanel['hard_blockers'] ?? null) ? $deletePanel['hard_blockers'] : []);
         $deleteImpact = is_array($deletePanel['impact'] ?? null) ? array_values($deletePanel['impact']) : [];
         $deleteReasonCodes = is_array($deletePanel['reason_codes'] ?? null)
@@ -982,12 +994,14 @@ class OrderDetail extends Component
 
         // --- Restore original modal view data -----------------------------
         $restoreAllowed = ($restorePanel['allowed'] ?? false) === true;
+        $restoreDirectCommissionAffected = ($restorePanel['direct_commission_affected'] ?? false) === true;
         $restoreHardBlockers = $this->blockerMessages(is_array($restorePanel['hard_blockers'] ?? null) ? $restorePanel['hard_blockers'] : []);
         $restoreImpact = is_array($restorePanel['impact'] ?? null) ? array_values($restorePanel['impact']) : [];
         $restoreReasonCodes = is_array($restorePanel['reason_codes'] ?? null)
             ? array_values(array_filter($restorePanel['reason_codes'], 'is_string'))
             : [];
         $restoreDescriptionRequired = trim($this->restoreReasonCode) === 'other' || ($restorePanel['reason_description_required'] ?? false) === true;
+        $statusDirectCommissionAffected = $statusSelected !== null && ($statusSelected['direct_commission_affected'] ?? false) === true;
 
         // --- Header / info view data --------------------------------------
         $financial = is_array($order['financial'] ?? null) ? $order['financial'] : [];
@@ -1019,7 +1033,6 @@ class OrderDetail extends Component
                 ? (string) __('orders.detail.owner_ref', ['id' => (int) $ownerId])
                 : (string) __('orders.detail.owner_unassigned'));
         $items = is_array($order['items'] ?? null) ? array_values($order['items']) : [];
-        $directPaymentGap = ($order['source_type'] ?? '') === 'direct';
         $evidenceCount = $this->evidenceCount();
 
         return view('livewire.orders.order-detail', [
@@ -1037,7 +1050,6 @@ class OrderDetail extends Component
             'ownerLabel' => $ownerLabel,
             'precisionLabel' => $precisionLabel,
             'items' => $items,
-            'directPaymentGap' => $directPaymentGap,
             'evidenceCount' => $evidenceCount,
             'canEdit' => $canEdit,
             'canChangeStatus' => $canChangeStatus,
@@ -1049,6 +1061,9 @@ class OrderDetail extends Component
             'moreMenuVisible' => $moreMenuVisible,
             'deleteVisible' => $deleteVisible,
             'deleteAllowed' => $deleteAllowed,
+            'deleteActionLabel' => $deleteActionLabel,
+            'deleteDescription' => $deleteDescription,
+            'deleteDirectCommissionAffected' => $deleteDirectCommissionAffected,
             'deleteHardBlockers' => $deleteHardBlockers,
             'deleteImpact' => $deleteImpact,
             'deleteReasonCodes' => $deleteReasonCodes,
@@ -1056,6 +1071,7 @@ class OrderDetail extends Component
             'deleteDescriptionRequired' => $deleteDescriptionRequired,
             'restoreOriginalVisible' => $restoreOriginalVisible,
             'restoreAllowed' => $restoreAllowed,
+            'restoreDirectCommissionAffected' => $restoreDirectCommissionAffected,
             'restoreHardBlockers' => $restoreHardBlockers,
             'restoreImpact' => $restoreImpact,
             'restoreReasonCodes' => $restoreReasonCodes,
@@ -1068,6 +1084,7 @@ class OrderDetail extends Component
             'statusSelectedTone' => $statusSelectedTone,
             'statusActionLabel' => $statusActionLabel,
             'statusAllowed' => $statusAllowed,
+            'statusDirectCommissionAffected' => $statusDirectCommissionAffected,
             'statusReasonRequired' => $statusReasonRequired,
             'statusReasonCodes' => $statusReasonCodes,
             'statusReasonVisible' => $statusReasonVisible,

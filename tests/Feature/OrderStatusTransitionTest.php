@@ -19,6 +19,7 @@ use App\Modules\Order\Application\Data\OrderEvidenceUploadData;
 use App\Modules\Order\Application\Data\OrderStatusChangeData;
 use App\Modules\Order\Application\Services\CompletedOrderRegistrar;
 use App\Modules\Order\Application\Services\OrderManagementWorkspace;
+use App\Modules\Order\Application\Services\OrderReasonPolicy;
 use App\Modules\Order\Application\Services\OrderStatusTransitionService;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
@@ -3824,6 +3825,529 @@ final class OrderStatusTransitionTest extends TestCase
         $this->assertFalse($restoredPending->trashed());
         $this->assertSame('cancelled', $restoredPending->status);
         $this->assertFalse($this->restorePanel($pendingOrder->id)['available']);
+    }
+
+    // ------------------------------------------------------------------
+    // 8. Round-six compatibility and consistency regressions
+    // ------------------------------------------------------------------
+
+    public function test_default_flags_use_legacy_soft_delete_for_cancelled_orders_through_unified_modal(): void
+    {
+        [$customer, $appointment] = $this->directArrivedCustomer('默认开关删除客户', '2026-12-05');
+        $order = $this->pendingDirectOrder($customer, $appointment);
+        $this->change($order, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        [$pendingCustomer, $pendingAppointment] = $this->directArrivedCustomer('默认开关待完成客户', '2026-12-05');
+        $pending = $this->pendingDirectOrder($pendingCustomer, $pendingAppointment);
+
+        // Stage 0 (false/false): only cancelled orders can be deleted, via soft_delete.
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+        $panel = $this->deletePanel($order->id);
+        $this->assertTrue($panel['visible']);
+        $this->assertTrue($panel['allowed']);
+        $this->assertSame('soft_delete', $panel['action']);
+        $this->assertFalse($panel['reason_required']);
+        $this->assertSame(OrderReasonPolicy::codesFor('soft_delete'), $panel['reason_codes']);
+        $this->assertSame([], $panel['hard_blockers']);
+        $this->assertNotContains('commission', array_column($panel['impact'], 'key'));
+        $this->assertNotContains('reminders', array_column($panel['impact'], 'key'));
+        $this->assertNotContains('snapshot', array_column($panel['impact'], 'key'));
+        $this->assertFalse($this->deletePanel($pending->id)['visible']);
+
+        // Stage 1 (true/false): cancelled order keeps the legacy delete entry too.
+        config(['order_lifecycle.recovery_enabled' => true, 'order_lifecycle.combined_actions_enabled' => false]);
+        $this->assertSame('soft_delete', $this->deletePanel($order->id)['action']);
+        $this->assertFalse($this->deletePanel($pending->id)['visible']);
+
+        // Stage 0 execution through the unified delete entry.
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+        $requestId = (string) Str::uuid();
+        $data = new OrderActionData(
+            orderId: (int) $order->id,
+            expectedVersion: $this->version((int) $order->id),
+            requestId: $requestId,
+            reasonCode: null,
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+        $this->workspace()->deleteOrder($data);
+        $deleted = Order::withTrashed()->findOrFail($order->id);
+        $this->assertTrue($deleted->trashed());
+        $this->assertSame('cancelled', $deleted->status);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $order->id,
+            'operation_id' => $requestId,
+            'action' => 'deleted',
+        ]);
+        $this->assertSame(0, DB::table('order_lifecycle_snapshots')
+            ->where('order_id', $order->id)
+            ->where('action', 'delete_with_effects')
+            ->count());
+        $this->assertDatabaseHas('activity_log', [
+            'log_name' => 'order',
+            'subject_id' => $order->id,
+            'event' => 'deleted',
+        ]);
+        $snapshotCount = DB::table('order_lifecycle_snapshots')->where('order_id', $order->id)->count();
+
+        // A retry of the completed delete request replays without new writes.
+        $this->assertSame($order->id, $this->workspace()->deleteOrder($data));
+        $this->assertSame(1, DB::table('activity_log')
+            ->where('log_name', 'order')
+            ->where('subject_id', $order->id)
+            ->where('event', 'deleted')
+            ->count());
+        $this->assertSame($snapshotCount, DB::table('order_lifecycle_snapshots')->where('order_id', $order->id)->count());
+
+        // Restoring returns to active cancelled; stage 2 resolves to delete_with_effects.
+        $this->workspace()->restore($order->id, (int) $this->admin->id, null, $this->version($order->id), (string) Str::uuid());
+        config(['order_lifecycle.recovery_enabled' => true, 'order_lifecycle.combined_actions_enabled' => true]);
+        $stageTwoPanel = $this->deletePanel($order->id);
+        $this->assertTrue($stageTwoPanel['visible']);
+        $this->assertSame('delete_with_effects', $stageTwoPanel['action']);
+        $this->assertTrue($stageTwoPanel['reason_required']);
+        $this->assertSame(OrderReasonPolicy::codesFor('delete_with_effects'), $stageTwoPanel['reason_codes']);
+    }
+
+    public function test_cross_action_request_id_reuse_is_rejected_as_idempotency_conflict(): void
+    {
+        $this->saveDirectRate();
+        $completed = $this->completedDirectOrder('跨动作幂等完成的客户');
+        $requestId = (string) Str::uuid();
+        $expected = $this->version((int) $completed->id);
+        $data = new OrderActionData(
+            orderId: (int) $completed->id,
+            expectedVersion: $expected,
+            requestId: $requestId,
+            reasonCode: 'misentry',
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+        $this->workspace()->voidCompleted($data);
+        $before = $this->stateOf((int) $completed->id);
+        try {
+            $this->workspace()->deleteWithEffects($data);
+            $this->fail('作废成功后复用同一 requestId 执行删除必须返回幂等冲突。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.idempotency_conflict'), $exception->getMessage());
+        }
+        $this->assertSame($before, $this->stateOf((int) $completed->id));
+
+        // cancel -> reopen with identical reason payload and request id.
+        [$customer, $appointment] = $this->directArrivedCustomer('跨动作取消重开客户', '2026-12-05');
+        $pending = $this->pendingDirectOrder($customer, $appointment);
+        $expectedPending = $this->version((int) $pending->id);
+        $requestId2 = (string) Str::uuid();
+        $this->change($pending, 'cancelled', [
+            'requestId' => $requestId2,
+            'expectedVersion' => $expectedPending,
+            'reasonCode' => 'misentry',
+            'reason' => '',
+        ]);
+        $beforePending = $this->stateOf((int) $pending->id);
+        try {
+            $this->change($pending, 'pending', [
+                'requestId' => $requestId2,
+                'expectedVersion' => $expectedPending,
+                'reasonCode' => 'misentry',
+                'reason' => '',
+            ]);
+            $this->fail('取消成功后复用同一 requestId 重新打开必须返回幂等冲突。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.idempotency_conflict'), $exception->getMessage());
+        }
+        $this->assertSame($beforePending, $this->stateOf((int) $pending->id));
+
+        // Legacy soft_delete -> restore with identical (empty) reason payload.
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+        [$legacyCustomer, $legacyAppointment] = $this->directArrivedCustomer('跨动作软删除恢复客户', '2026-12-05');
+        $legacy = $this->pendingDirectOrder($legacyCustomer, $legacyAppointment);
+        $this->change($legacy, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $legacyVersion = $this->version((int) $legacy->id);
+        $legacyRequestId = (string) Str::uuid();
+        $this->workspace()->softDelete((int) $legacy->id, (int) $this->admin->id, '', null, $legacyVersion, $legacyRequestId, null);
+        $beforeLegacy = $this->stateOf((int) $legacy->id);
+        try {
+            $this->workspace()->restore((int) $legacy->id, (int) $this->admin->id, null, $legacyVersion, $legacyRequestId);
+            $this->fail('软删除成功后复用同一 requestId 恢复必须返回幂等冲突。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.idempotency_conflict'), $exception->getMessage());
+        }
+        $this->assertSame($beforeLegacy, $this->stateOf((int) $legacy->id));
+
+        // A soft_delete operation id reused by a combined delete is also a conflict.
+        [$crossCustomer, $crossAppointment] = $this->directArrivedCustomer('跨动作软删组合删客户', '2026-12-05');
+        $cross = $this->pendingDirectOrder($crossCustomer, $crossAppointment);
+        $this->change($cross, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $crossVersion = $this->version((int) $cross->id);
+        $crossRequestId = (string) Str::uuid();
+        $this->workspace()->softDelete((int) $cross->id, (int) $this->admin->id, '', null, $crossVersion, $crossRequestId, null);
+        $beforeCross = $this->stateOf((int) $cross->id);
+        try {
+            $this->workspace()->deleteWithEffects(new OrderActionData(
+                orderId: (int) $cross->id,
+                expectedVersion: $crossVersion,
+                requestId: $crossRequestId,
+                reasonCode: 'misentry',
+                reason: '',
+                actorId: (int) $this->admin->id,
+                ipAddress: null,
+            ));
+            $this->fail('软删除成功后复用同一 requestId 执行组合删除必须返回幂等冲突。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.idempotency_conflict'), $exception->getMessage());
+        }
+        $this->assertSame($beforeCross, $this->stateOf((int) $cross->id));
+    }
+
+    public function test_delete_feature_switch_matrix_covers_stage_one_and_nonstandard_combination(): void
+    {
+        $this->saveDirectRate();
+
+        // Stage 1 (recovery=true, combined=false): cancelled soft_delete executes;
+        // pending/completed delete entries stay hidden.
+        config(['order_lifecycle.recovery_enabled' => true, 'order_lifecycle.combined_actions_enabled' => false]);
+        $completed = $this->completedDirectOrder('阶段一已完成客户');
+        [$cancelCustomer, $cancelAppointment] = $this->directArrivedCustomer('阶段一删除客户', '2026-12-05');
+        $cancelled = $this->pendingDirectOrder($cancelCustomer, $cancelAppointment);
+        $this->change($cancelled, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        [$pendingCustomer, $pendingAppointment] = $this->directArrivedCustomer('阶段一待完成客户', '2026-12-05');
+        $pending = $this->pendingDirectOrder($pendingCustomer, $pendingAppointment);
+
+        $cancelledPanel = $this->deletePanel((int) $cancelled->id);
+        $this->assertTrue($cancelledPanel['visible']);
+        $this->assertSame('soft_delete', $cancelledPanel['action']);
+        $this->assertFalse($this->deletePanel((int) $completed->id)['visible']);
+        $this->assertFalse($this->deletePanel((int) $pending->id)['visible']);
+        $this->workspace()->deleteOrder(new OrderActionData(
+            orderId: (int) $cancelled->id,
+            expectedVersion: $this->version((int) $cancelled->id),
+            requestId: (string) Str::uuid(),
+            reasonCode: null,
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        ));
+        $this->assertSoftDeleted('orders', ['id' => $cancelled->id]);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $cancelled->id,
+            'action' => 'deleted',
+        ]);
+
+        // Non-standard (recovery=false, combined=true): pending/cancelled use
+        // delete_with_effects, completed stays hidden and write-rejected.
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => true]);
+        [$stageTwoCustomer, $stageTwoAppointment] = $this->directArrivedCustomer('非标准删除客户', '2026-12-05');
+        $stageTwo = $this->pendingDirectOrder($stageTwoCustomer, $stageTwoAppointment);
+        $this->change($stageTwo, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $this->assertSame('delete_with_effects', $this->deletePanel((int) $stageTwo->id)['action']);
+        $this->assertSame('delete_with_effects', $this->deletePanel((int) $pending->id)['action']);
+        $this->assertTrue($this->deletePanel((int) $pending->id)['allowed']);
+        $this->assertFalse($this->deletePanel((int) $completed->id)['visible']);
+        $beforeCompleted = $this->stateOf((int) $completed->id);
+        try {
+            $this->deleteWithEffects($completed, ['reasonCode' => 'misentry', 'reason' => '']);
+            $this->fail('非标准组合下已完成订单删除必须被拒绝。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.lifecycle_recovery_disabled'), $exception->getMessage());
+        }
+        $this->assertSame($beforeCompleted, $this->stateOf((int) $completed->id));
+        $this->workspace()->deleteOrder(new OrderActionData(
+            orderId: (int) $stageTwo->id,
+            expectedVersion: $this->version((int) $stageTwo->id),
+            requestId: (string) Str::uuid(),
+            reasonCode: 'misentry',
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        ));
+        $this->assertSoftDeleted('orders', ['id' => $stageTwo->id]);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $stageTwo->id,
+            'action' => 'delete_with_effects',
+        ]);
+    }
+
+    public function test_legacy_soft_delete_shares_cancelled_delete_financial_protection(): void
+    {
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+
+        // Cancelled order whose items disagree with the order amount.
+        [$itemCustomer, $itemAppointment] = $this->directArrivedCustomer('旧删除明细异常客户', '2026-12-05');
+        $mismatch = $this->pendingDirectOrder($itemCustomer, $itemAppointment);
+        DB::table('order_items')->insert([
+            'order_id' => $mismatch->id,
+            'project_snapshot' => '旧删除明细',
+            'quantity' => '1.000',
+            'unit_price_krw' => 100000,
+            'amount_krw' => 100000,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->change($mismatch, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        DB::table('order_items')->where('order_id', $mismatch->id)->update(['amount_krw' => 90000]);
+        $panel = $this->deletePanel((int) $mismatch->id);
+        $this->assertTrue($panel['visible']);
+        $this->assertFalse($panel['allowed']);
+        $this->assertContains('order_items_amount_mismatch', array_column($panel['hard_blockers'], 'code'));
+        $before = $this->stateOf((int) $mismatch->id);
+        try {
+            $this->workspace()->softDelete((int) $mismatch->id, (int) $this->admin->id, '', null, $this->version((int) $mismatch->id), (string) Str::uuid(), 'misentry');
+            $this->fail('已取消订单明细金额不一致时旧删除必须被拒绝。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('orders.errors.order_items_amount_mismatch'), $exception->getMessage());
+        }
+        $this->assertSame($before, $this->stateOf((int) $mismatch->id));
+
+        // Cancelled direct order carrying an anomalous active direct commission.
+        [$commissionCustomer, $commissionAppointment] = $this->directArrivedCustomer('旧删除提成异常客户', '2026-12-05');
+        $anomaly = $this->pendingDirectOrder($commissionCustomer, $commissionAppointment);
+        $this->change($anomaly, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $this->insertDirectCommission($anomaly);
+        $panel = $this->deletePanel((int) $anomaly->id);
+        $this->assertTrue($panel['visible']);
+        $this->assertFalse($panel['allowed']);
+        $this->assertContains('commission_snapshot_invalid', array_column($panel['hard_blockers'], 'code'));
+        $before = $this->stateOf((int) $anomaly->id);
+        try {
+            $this->workspace()->softDelete((int) $anomaly->id, (int) $this->admin->id, '', null, $this->version((int) $anomaly->id), (string) Str::uuid(), 'misentry');
+            $this->fail('已取消直客订单存在有效提成时旧删除必须被拒绝。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.errors.commission_snapshot_invalid'), $exception->getMessage());
+        }
+        $this->assertSame($before, $this->stateOf((int) $anomaly->id));
+
+        // Cancelled agent order carrying an orphan order_commission row.
+        $agent = $this->agent();
+        [$agentCustomer, $agentAppointment] = $this->agentArrivedCustomer('旧删除代理提成异常客户', '2026-12-05', $agent);
+        $agentOrder = $this->pendingAgentOrder($agentCustomer, $agentAppointment, $agent);
+        $this->change($agentOrder, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        DB::table('order_commissions')->insert([
+            'order_id' => $agentOrder->id,
+            'agent_id' => $agent->id,
+            'rate_bps' => 1000,
+            'amount_krw' => 10000,
+            'rule_snapshot' => json_encode(['rule_source' => 'runtime'], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $agentPanel = $this->deletePanel((int) $agentOrder->id);
+        $this->assertTrue($agentPanel['visible']);
+        $this->assertFalse($agentPanel['allowed']);
+        $this->assertContains('commission_snapshot_invalid', array_column($agentPanel['hard_blockers'], 'code'));
+        $beforeAgent = $this->stateOf((int) $agentOrder->id);
+        try {
+            $this->workspace()->softDelete((int) $agentOrder->id, (int) $this->admin->id, '', null, $this->version((int) $agentOrder->id), (string) Str::uuid(), 'misentry');
+            $this->fail('已取消代理订单存在提成行时旧删除必须被拒绝。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.errors.commission_snapshot_invalid'), $exception->getMessage());
+        }
+        $this->assertSame($beforeAgent, $this->stateOf((int) $agentOrder->id));
+
+        // A clean cancelled order with no items still deletes through legacy soft_delete.
+        [$okCustomer, $okAppointment] = $this->directArrivedCustomer('旧删除正常客户', '2026-12-05');
+        $ok = $this->pendingDirectOrder($okCustomer, $okAppointment);
+        $this->change($ok, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $this->workspace()->softDelete((int) $ok->id, (int) $this->admin->id, '', null, $this->version((int) $ok->id), (string) Str::uuid(), 'misentry');
+        $this->assertSoftDeleted('orders', ['id' => $ok->id]);
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $ok->id,
+            'action' => 'deleted',
+            'reason_code' => 'misentry',
+        ]);
+
+        // Zero-amount and voided-commission cancelled orders are allowed.
+        [$zeroCustomer, $zeroAppointment] = $this->directArrivedCustomer('旧删除零金额客户', '2026-12-05');
+        $zero = $this->pendingDirectOrder($zeroCustomer, $zeroAppointment, ['amount_krw' => 0]);
+        $this->change($zero, 'cancelled', ['reasonCode' => 'customer_cancel', 'reason' => '']);
+        $this->workspace()->softDelete((int) $zero->id, (int) $this->admin->id, '', null, $this->version((int) $zero->id), (string) Str::uuid(), 'misentry');
+        $this->assertSoftDeleted('orders', ['id' => $zero->id]);
+
+        config(['order_lifecycle.recovery_enabled' => true, 'order_lifecycle.combined_actions_enabled' => true]);
+        $this->saveDirectRate();
+        $voidedOrder = $this->completedDirectOrder('旧删除作废提成客户');
+        $this->change($voidedOrder, 'cancelled', ['reasonCode' => 'misentry', 'reason' => '']);
+        config(['order_lifecycle.recovery_enabled' => false, 'order_lifecycle.combined_actions_enabled' => false]);
+        $voidedPanel = $this->deletePanel((int) $voidedOrder->id);
+        $this->assertTrue($voidedPanel['visible']);
+        $this->assertTrue($voidedPanel['allowed']);
+        $this->assertFalse($voidedPanel['direct_commission_affected']);
+        $this->workspace()->softDelete((int) $voidedOrder->id, (int) $this->admin->id, '', null, $this->version((int) $voidedOrder->id), (string) Str::uuid(), 'misentry');
+        $this->assertSoftDeleted('orders', ['id' => $voidedOrder->id]);
+    }
+
+    public function test_idempotent_replay_survives_locale_switch_and_accepts_legacy_canonical_hash(): void
+    {
+        $this->saveDirectRate();
+        app()->setLocale('zh_CN');
+        [$customer, $appointment] = $this->directArrivedCustomer('跨语言幂等客户', '2026-12-05');
+        $order = $this->pendingDirectOrder($customer, $appointment);
+        $requestId = (string) Str::uuid();
+        $expected = $this->version((int) $order->id);
+        $payload = fn (): OrderStatusChangeData => new OrderStatusChangeData(
+            orderId: (int) $order->id,
+            targetStatus: 'cancelled',
+            expectedVersion: $expected,
+            requestId: $requestId,
+            reasonCode: 'misentry',
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+
+        $this->workspace()->changeStatus($payload());
+        $this->assertDatabaseHas('order_lifecycle_snapshots', [
+            'order_id' => $order->id,
+            'operation_id' => $requestId,
+            'reason_code' => 'misentry',
+            'reason' => '信息误录',
+        ]);
+        $snapshotCount = DB::table('order_lifecycle_snapshots')->where('order_id', $order->id)->count();
+        app()->setLocale('ko_KR');
+        $this->assertSame($order->id, $this->workspace()->changeStatus($payload()));
+        $this->assertSame($snapshotCount, DB::table('order_lifecycle_snapshots')->where('order_id', $order->id)->count());
+        app()->setLocale('zh_CN');
+        $this->assertSame($order->id, $this->workspace()->changeStatus($payload()));
+
+        // Reverse direction: created in Korean, replayed in Chinese.
+        [$reverseCustomer, $reverseAppointment] = $this->directArrivedCustomer('韩文创建中文重放客户', '2026-12-05');
+        $reverse = $this->pendingDirectOrder($reverseCustomer, $reverseAppointment);
+        $reverseRequestId = (string) Str::uuid();
+        $reverseExpected = $this->version((int) $reverse->id);
+        $reversePayload = new OrderStatusChangeData(
+            orderId: (int) $reverse->id,
+            targetStatus: 'cancelled',
+            expectedVersion: $reverseExpected,
+            requestId: $reverseRequestId,
+            reasonCode: 'misentry',
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+        app()->setLocale('ko_KR');
+        $this->workspace()->changeStatus($reversePayload);
+        app()->setLocale('zh_CN');
+        $this->assertSame($reverse->id, $this->workspace()->changeStatus($reversePayload));
+        $this->assertSame(1, DB::table('order_lifecycle_snapshots')->where('order_id', $reverse->id)->count());
+
+        // Explicit user text stays part of the request identity across locales.
+        [$textCustomer, $textAppointment] = $this->directArrivedCustomer('跨语言自定义说明客户', '2026-12-05');
+        $textOrder = $this->pendingDirectOrder($textCustomer, $textAppointment);
+        $textRequestId = (string) Str::uuid();
+        $textExpected = $this->version((int) $textOrder->id);
+        app()->setLocale('zh_CN');
+        $textData = fn (string $reason): OrderStatusChangeData => new OrderStatusChangeData(
+            orderId: (int) $textOrder->id,
+            targetStatus: 'cancelled',
+            expectedVersion: $textExpected,
+            requestId: $textRequestId,
+            reasonCode: 'misentry',
+            reason: $reason,
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+        $this->workspace()->changeStatus($textData('客户电话说明'));
+        app()->setLocale('ko_KR');
+        $this->assertSame($textOrder->id, $this->workspace()->changeStatus($textData('客户电话说明')));
+        try {
+            $this->workspace()->changeStatus($textData('换了一段说明'));
+            $this->fail('自定义说明变更后重放必须冲突。');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('order_lifecycle.errors.idempotency_conflict'), $exception->getMessage());
+        }
+
+        // Legacy rows hashed with the first-locale canonical label still replay.
+        [$legacyCustomer, $legacyAppointment] = $this->directArrivedCustomer('旧摘要兼容客户', '2026-12-05');
+        $legacy = $this->pendingDirectOrder($legacyCustomer, $legacyAppointment);
+        $legacyRequestId = (string) Str::uuid();
+        $legacyVersion = $this->version((int) $legacy->id);
+        $legacyHash = hash('sha256', json_encode([
+            'action' => 'cancelled',
+            'order_id' => (int) $legacy->id,
+            'expected_version' => $legacyVersion,
+            'actor_id' => (int) $this->admin->id,
+            'reason_code' => 'misentry',
+            'reason' => '信息误录',
+            'extra' => [],
+        ], JSON_THROW_ON_ERROR));
+        DB::table('order_lifecycle_snapshots')->insert([
+            'order_id' => $legacy->id,
+            'operation_id' => $legacyRequestId,
+            'action' => 'cancelled',
+            'payload_hash' => $legacyHash,
+            'before_status' => 'pending',
+            'before_record_status' => 'active',
+            'before_deleted_at' => null,
+            'before_version' => $legacyVersion,
+            'after_version' => $legacyVersion,
+            'snapshot' => null,
+            'provenance' => 'runtime',
+            'restored_from_snapshot_id' => null,
+            'actor_id' => $this->admin->id,
+            'reason_code' => 'misentry',
+            'reason' => '信息误录',
+            'ip_address' => null,
+            'created_at' => now(),
+        ]);
+        DB::table('orders')->where('id', $legacy->id)->update([
+            'status' => 'cancelled',
+            'cancelled_at' => now(),
+            'cancelled_by' => $this->admin->id,
+            'cancellation_reason' => '信息误录',
+        ]);
+        app()->setLocale('ko_KR');
+        $legacyPayload = new OrderStatusChangeData(
+            orderId: (int) $legacy->id,
+            targetStatus: 'cancelled',
+            expectedVersion: $legacyVersion,
+            requestId: $legacyRequestId,
+            reasonCode: 'misentry',
+            reason: '',
+            actorId: (int) $this->admin->id,
+            ipAddress: null,
+        );
+        $this->assertSame($legacy->id, $this->workspace()->changeStatus($legacyPayload));
+        $this->assertSame(1, DB::table('order_lifecycle_snapshots')->where('order_id', $legacy->id)->count());
+    }
+
+    public function test_direct_commission_affected_flags_mark_only_commission_changing_targets(): void
+    {
+        $this->saveDirectRate();
+        $completed = $this->completedDirectOrder('直客提示标记完成客户');
+        $rollbackPanel = $this->panel((int) $completed->id, 'pending');
+        $this->assertTrue($rollbackPanel['selected_target']['direct_commission_affected']);
+        $voidPanel = $this->panel((int) $completed->id, 'cancelled');
+        $this->assertTrue($voidPanel['selected_target']['direct_commission_affected']);
+        $deletePanel = $this->deletePanel((int) $completed->id);
+        $this->assertTrue($deletePanel['direct_commission_affected']);
+
+        $this->deleteWithEffects($completed, ['reasonCode' => 'misentry', 'reason' => '']);
+        $restorePanel = $this->restorePanel((int) $completed->id);
+        $this->assertTrue($restorePanel['visible']);
+        $this->assertTrue($restorePanel['direct_commission_affected']);
+
+        // Direct pending/cancelled targets that do not touch commission stay unmarked.
+        [$pendingCustomer, $pendingAppointment] = $this->directArrivedCustomer('直客提示标记待完成客户', '2026-12-05');
+        $pending = $this->pendingDirectOrder($pendingCustomer, $pendingAppointment);
+        $cancelPanel = $this->panel((int) $pending->id, 'cancelled');
+        $this->assertFalse($cancelPanel['selected_target']['direct_commission_affected']);
+        $this->assertFalse($this->deletePanel((int) $pending->id)['direct_commission_affected']);
+
+        // Agent completed orders never carry the direct-only notice flag.
+        $agent = $this->agent();
+        [$agentCustomer, $agentAppointment] = $this->agentArrivedCustomer('代理提示标记客户', '2026-12-05', $agent);
+        $agentOrder = $this->pendingAgentOrder($agentCustomer, $agentAppointment, $agent);
+        $this->change($agentOrder, 'completed', [
+            'occurredOn' => '2026-12-05',
+            'evidence' => [$this->evidence()],
+            'reasonCode' => null,
+            'reason' => '',
+        ]);
+        $agentRollback = $this->panel((int) $agentOrder->id, 'pending');
+        $this->assertFalse($agentRollback['selected_target']['direct_commission_affected']);
+        $agentDelete = $this->deletePanel((int) $agentOrder->id);
+        $this->assertFalse($agentDelete['direct_commission_affected']);
     }
 
     // ------------------------------------------------------------------

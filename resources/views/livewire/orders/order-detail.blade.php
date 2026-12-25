@@ -30,7 +30,7 @@
                     <flux:button type="button" variant="ghost" icon:trailing="chevron-down" data-test="order-more-actions">{{ __('orders.detail.more_actions') }}</flux:button>
                     <flux:menu data-test="order-more-menu">
                         @if ($deleteVisible)
-                            <flux:menu.item wire:click="openDeleteModal" icon="trash" variant="danger" data-test="delete-order-trigger">{{ __('orders.actions.delete_with_effects') }}</flux:menu.item>
+                            <flux:menu.item wire:click="openDeleteModal" icon="trash" variant="danger" data-test="delete-order-trigger">{{ $deleteActionLabel }}</flux:menu.item>
                         @endif
                         @if ($canRestore)
                             <flux:menu.item wire:click="restoreOrder" icon="arrow-uturn-left" data-test="restore-order-action">{{ __('orders.actions.restore') }}</flux:menu.item>
@@ -471,11 +471,12 @@
                                 </div>
                             @endif
 
-                            @if ($directPaymentGap)
-                                <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300" data-test="direct-payment-gap-hint">
-                                    <p class="font-medium">{{ __('orders.detail.direct_payment_gap_title') }}</p>
-                                    <p class="mt-1">{{ __('orders.detail.direct_payment_gap_hint') }}</p>
-                                </div>
+                            @if ($statusDirectCommissionAffected)
+                                @include('livewire.orders._direct-payment-gap', [
+                                    'titleKey' => 'orders.detail.direct_payment_gap_title',
+                                    'hintKey' => 'orders.detail.direct_payment_gap_hint',
+                                    'context' => 'status',
+                                ])
                             @endif
                             @endif
 
@@ -501,8 +502,8 @@
             @if ($deleteModalOpen)
                 <div class="space-y-5" data-test="delete-order-modal">
                     <div>
-                        <flux:heading size="lg">{{ __('orders.actions.delete_with_effects') }}</flux:heading>
-                        <flux:subheading class="mt-2">{{ __('orders.detail.delete_modal_description') }}</flux:subheading>
+                        <flux:heading size="lg">{{ $deleteActionLabel }}</flux:heading>
+                        <flux:subheading class="mt-2">{{ $deleteDescription }}</flux:subheading>
                     </div>
 
                     @if ($deleteHardBlockers !== [])
@@ -534,11 +535,12 @@
                         </div>
                     @endif
 
-                    @if ($directPaymentGap)
-                        <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300" data-test="direct-payment-gap-hint">
-                            <p class="font-medium">{{ __('orders.detail.direct_payment_gap_title') }}</p>
-                            <p class="mt-1">{{ __('orders.detail.direct_payment_gap_hint') }}</p>
-                        </div>
+                    @if ($deleteDirectCommissionAffected)
+                        @include('livewire.orders._direct-payment-gap', [
+                            'titleKey' => 'orders.detail.direct_payment_gap_title',
+                            'hintKey' => 'orders.detail.direct_payment_gap_hint',
+                            'context' => 'delete',
+                        ])
                     @endif
 
                     @if ($deleteAllowed)
@@ -609,6 +611,14 @@
                                 @endforeach
                             </dl>
                         </div>
+                    @endif
+
+                    @if ($restoreDirectCommissionAffected)
+                        @include('livewire.orders._direct-payment-gap', [
+                            'titleKey' => 'orders.detail.direct_payment_gap_restore_title',
+                            'hintKey' => 'orders.detail.direct_payment_gap_restore_hint',
+                            'context' => 'restore',
+                        ])
                     @endif
 
                     @if ($restoreAllowed)

@@ -515,7 +515,9 @@ final readonly class OrderManagementWorkspace
 
     public function softDelete(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
-        $this->assertVisible($orderId);
+        // Keep retries of an already-applied soft delete reachable for the
+        // gateway replay check even though the order is now in the recycle bin.
+        $this->assertVisible($orderId, true);
 
         return $this->lifecycle->softDelete($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode);
     }
@@ -588,6 +590,58 @@ final readonly class OrderManagementWorkspace
         $this->assertVisible($data->orderId, true);
 
         return $this->lifecycle->deleteWithEffects($data);
+    }
+
+    /**
+     * Unified delete entry: the server resolves soft_delete vs delete_with_effects
+     * from the current order state, feature switches and recorded operation.
+     */
+    public function deleteOrder(OrderActionData $data): int
+    {
+        $this->assertVisible($data->orderId, true);
+
+        return $this->statusTransitions->delete($data);
+    }
+
+    /**
+     * Server-side impact preview for the order edit form. Mirrors the gateway's
+     * financial-field rule so the direct payment-gap notice only appears when
+     * saving really voids/rebuilds a direct commission.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return array{financial_fields_changed: bool, direct_commission_affected: bool, owner_changed: bool}
+     */
+    public function previewOrderUpdate(int $orderId, array $items, ?CarbonImmutable $occurredOn): array
+    {
+        $query = Order::query();
+        $this->applyScope($query);
+        $order = $query->findOrFail($orderId);
+
+        $totalAmount = 0;
+        foreach ($items as $item) {
+            $amount = $item['amount_krw'] ?? null;
+            if (! is_numeric($amount) || (int) $amount < 0) {
+                return ['financial_fields_changed' => false, 'direct_commission_affected' => false, 'owner_changed' => false];
+            }
+            $totalAmount += (int) $amount;
+        }
+        $occurredOnChanged = $order->occurred_on?->toDateString() !== $occurredOn?->toDateString();
+        $financialFieldsChanged = $totalAmount !== (int) $order->amount_krw || $occurredOnChanged;
+        $affected = $order->status === 'completed' && $order->source_type === 'direct' && $financialFieldsChanged;
+        $ownerChanged = false;
+        if ($affected) {
+            $facts = $this->financials->lifecycleLockFacts((int) $order->id);
+            $active = $facts['direct_commission']['active'];
+            $activeOwner = isset($active[0]['owner_id']) ? (int) $active[0]['owner_id'] : null;
+            $currentOwner = $order->owner_id === null ? null : (int) $order->owner_id;
+            $ownerChanged = $activeOwner !== null && $currentOwner !== null && $activeOwner !== $currentOwner;
+        }
+
+        return [
+            'financial_fields_changed' => $financialFieldsChanged,
+            'direct_commission_affected' => $affected,
+            'owner_changed' => $ownerChanged,
+        ];
     }
 
     private function assertCanViewDeleted(bool $includeDeleted): void

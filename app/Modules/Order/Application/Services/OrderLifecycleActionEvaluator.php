@@ -81,6 +81,32 @@ final readonly class OrderLifecycleActionEvaluator
     ) {}
 
     /**
+     * Resolve the delete action for the current order state and feature stage.
+     *
+     * Stage 0/1 (combined_actions_enabled=false) keeps the legacy soft_delete
+     * for cancelled orders only; stage 2 (combined=true) uses delete_with_effects
+     * for pending/cancelled and requires recovery_enabled for completed orders.
+     * The non-standard combined=true/recovery=false combination never allows
+     * deleting a completed order because that deletion needs restorable facts.
+     */
+    public static function resolveDeleteAction(Order $order): ?string
+    {
+        if ($order->trashed() || $order->record_status !== 'active') {
+            return null;
+        }
+        $status = (string) $order->status;
+        $combinedEnabled = (bool) config('order_lifecycle.combined_actions_enabled', false);
+        if (! $combinedEnabled) {
+            return $status === 'cancelled' ? 'soft_delete' : null;
+        }
+        if ($status === 'completed' && ! (bool) config('order_lifecycle.recovery_enabled', false)) {
+            return null;
+        }
+
+        return in_array($status, ['pending', 'completed', 'cancelled'], true) ? 'delete_with_effects' : null;
+    }
+
+    /**
      * @return array{
      *     action: string,
      *     order_id: int,
@@ -219,8 +245,9 @@ final readonly class OrderLifecycleActionEvaluator
             }
         };
 
-        $finish = function () use (&$blockers, &$summary, $action, $state, &$required, &$missing): array {
+        $finish = function () use (&$blockers, &$summary, $action, $state, &$required, &$missing, $order): array {
             $summary['requires_permissions'] = $required;
+            $summary['direct_commission_affected'] = $this->directCommissionAffected($order, $summary);
             if ($missing !== [] && ! in_array('forbidden', array_column($blockers, 'code'), true)) {
                 // Permission failures are already appended below; this guard is defensive.
                 $blockers[] = ['code' => 'forbidden', 'message_key' => self::MESSAGE_KEYS['forbidden'], 'parameters' => []];
@@ -371,20 +398,7 @@ final readonly class OrderLifecycleActionEvaluator
                     $summary['will_rollback'] = true;
                     $summary = $this->applyRemoveCommissionSummary($summary, $currentCommission);
                 } else {
-                    if ($sourceType === 'direct' && count($directActive) > 0) {
-                        $add('commission_snapshot_invalid');
-                    }
-                    if ($sourceType !== 'direct' && $orderCommission !== null) {
-                        $add('commission_snapshot_invalid');
-                    }
-                    // Amount/item consistency only applies when item rows exist:
-                    // an empty-items or zero-amount pending order must still be
-                    // deletable. Completed orders are covered by the snapshot
-                    // pre-checks above.
-                    $items = $state['items'];
-                    if ($items !== [] && $this->snapshots->itemsAmount($items) !== (int) $order->amount_krw) {
-                        $add('order_items_amount_mismatch');
-                    }
+                    $this->addNonCompletedDeletionBlockers($order, $state, $add);
                 }
                 $summary['will_cancel'] = $status !== 'cancelled';
                 $summary['will_delete'] = true;
@@ -441,11 +455,59 @@ final readonly class OrderLifecycleActionEvaluator
                 break;
 
             case 'soft_delete':
+                $this->addNonCompletedDeletionBlockers($order, $state, $add);
                 $summary['will_delete'] = true;
                 break;
         }
 
         return $finish();
+    }
+
+    /**
+     * Shared financial protection for deleting a pending/cancelled order on
+     * both the legacy soft_delete and the combined delete_with_effects paths:
+     * an active direct commission, an orphan agent commission row or an item
+     * total that disagrees with the order amount blocks the deletion. An empty
+     * item list or zero-amount order is intentionally not blocked here.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  callable(string, ?string=, array<string, int|string>=): void  $add
+     */
+    private function addNonCompletedDeletionBlockers(Order $order, array $state, callable $add): void
+    {
+        $facts = $state['facts'];
+        $sourceType = (string) $order->source_type;
+        $directActive = is_array($facts['direct_commission']['active'] ?? null) ? $facts['direct_commission']['active'] : [];
+        $orderCommission = is_array($facts['order_commission'] ?? null) ? $facts['order_commission'] : null;
+        if ($sourceType === 'direct' && count($directActive) > 0) {
+            $add('commission_snapshot_invalid');
+        }
+        if ($sourceType !== 'direct' && $orderCommission !== null) {
+            $add('commission_snapshot_invalid');
+        }
+        $items = $state['items'];
+        if ($items !== [] && $this->snapshots->itemsAmount($items) !== (int) $order->amount_krw) {
+            $add('order_items_amount_mismatch');
+        }
+    }
+
+    /**
+     * Whether the action's preview summary adds or voids a direct commission.
+     * Direct orders without any commission effect (cancel, reopen, non-completed
+     * delete, plain restore) must not show the direct payment-gap notice.
+     *
+     * @param  array<string, mixed>  $summary
+     */
+    private function directCommissionAffected(Order $order, array $summary): bool
+    {
+        if ((string) $order->source_type !== 'direct') {
+            return false;
+        }
+        $commission = is_array($summary['commission'] ?? null) ? $summary['commission'] : [];
+        $original = is_array($commission['original'] ?? null) ? $commission['original'] : null;
+        $expected = is_array($commission['expected'] ?? null) ? $commission['expected'] : null;
+
+        return ($original !== null && ($original['id'] ?? null) !== null) || $expected !== null;
     }
 
     /**

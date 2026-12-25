@@ -20,4 +20,14 @@ final class OrderLifecycleConfigTest extends TestCase
         // evaluator and lifecycle gateway read order_lifecycle.*.
         $this->assertNull(config('order-lifecycle'));
     }
+
+    public function test_environment_templates_keep_lifecycle_flags_off_by_default(): void
+    {
+        $root = dirname(__DIR__, 2);
+        foreach (['.env.example', '.env.testing.example', '.env.uat.example', '.env.production.example'] as $template) {
+            $contents = (string) file_get_contents($root.'/'.$template);
+            $this->assertStringContainsString('ORDER_LIFECYCLE_RECOVERY_ENABLED=false', $contents, $template);
+            $this->assertStringContainsString('ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED=false', $contents, $template);
+        }
+    }
 }
