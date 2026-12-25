@@ -72,3 +72,6 @@ Desktop.ini
 /.workbuddy/
 gn-system-app-rc11.tar
 gn-system-web-rc11.tar
+
+# Local process artifacts (logs, patches, acceptance screenshots, scratch scripts)
+/.local-artifacts/
