@@ -8,8 +8,9 @@
 > 当前阶段（2026-12-24）：第五轮“订单详情弹窗化、原因策略与无到院历史单撤销”在本机 `feature/order-lifecycle-date-consistency`
 > 分支工作区完成实现；本机完整门禁（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、PHPUnit 960 passed/17,877 assertions、ModuleBoundary 1）、
 > 前端构建（597 modules）与浏览器验收（12 张截图；只读 45/45、写流程 37/38、服务层 16/16、探针 5/5）已完成；本机开发库 `gn_system` 已执行新 migration 并显示 `Ran`；
-> 本轮已本地提交 `d27ef02`（代码/迁移/测试等）与 `8e18b38`（ADR-0016 与文档），本次文档回填另以 docs-only 提交入库；但**因本机到 GitHub 网络不可达，`git push` 失败、尚未推送**（pre-push hook 未运行，lead 将在交付前重试）；
-> 推送后将更新既有 PR #88（上一轮已开、未合并；本轮不新建 PR），当前 PR #88 仍为上一轮状态/未合并、本轮 GitHub CI 未触发；尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
+> 本轮已推送并更新既有 PR #88（不新建 PR）：PR #88 open、未合并、mergeable=true（base `develop`，updated 2026-12-25T02:22:31Z）；首次推送 head 为 `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`（`d27ef02` + `8e18b38` + `f6ab0cf`），push 时 pre-push hook 已运行并通过（两次全量门禁/构建；`Local CI checks passed.`；PHPUnit 960 passed/17,877 assertions 562.08s；npm build 597 modules 55.60s）。
+> **CI run [51708784095](https://github.com/Moh114514/GN-System/actions/runs/51708784095)（head `f6ab0cf`）结论 failure**：`production-images` success；`ci` job 在 step 13 `Audit PHP dependencies` 失败、step 15 `Run CI Checks` skipped；原因非代码/测试失败，而是新披露安全公告 `spomky-labs/pki-framework` 1.6.4（PKSA-5fcg-ymjr-sx1z / GHSA-p4fv-3wh4-fgcj，affected `>=1.6.2,<1.6.5`；经 `laravel/passkeys`→`web-auth/webauthn-lib`→`web-auth/cose-lib` 传递），为上次成功 run 51331755489（2026-12-23 12:41Z）后新发。已定向更新锁文件 `spomky-labs/pki-framework` 1.6.4 → 1.7.0（仅 `composer.lock` 1 个包；无 `composer.json` 变更；`composer audit` → `No security vulnerability advisories found.`；`SecurityTest`/`AuthenticationTest`/`TwoFactorChallengeTest` 13 passed/40 assertions），依赖修复已随本次提交推送（提交 hash 以 `git log` 为准）；新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准，不预写新 run 已通过。
+> 尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production（UAT/Production 均未操作）。
 > 决策见 [ADR-0016（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)；完整验证记录见[项目状态](project-status.md)顶部。
 
 | 文档 | 用途 | 权威程度与维护责任 |

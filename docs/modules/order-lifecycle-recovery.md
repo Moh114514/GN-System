@@ -7,7 +7,7 @@
 [ADR-0016](../adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 与下文顶部小节。代码和自动化测试在
 `feature/order-lifecycle-date-consistency` 分支工作区；第五轮本机开发库 `gn_system` 已执行新 migration（`Ran` batch 38），本机完整门禁与浏览器验收已通过
 （`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules、`BUILD_EXIT=0`；详见[项目状态](../project-status.md)顶部）；
-本轮已本地提交 `d27ef02` 与 `8e18b38`（本次文档回填另以 docs-only 提交入库）；因本机到 GitHub 网络不可达尚未推送成功（pre-push hook 未运行、PR #88 仍为上一轮状态/未合并、本轮 CI 未触发），推送后将更新既有 PR #88（本轮不新建 PR）；UAT/Production 尚未部署、未迁移、未验收。
+本轮已推送并更新既有 PR #88（不新建 PR；PR #88 open、未合并、mergeable=true，首次推送 head `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`；push 时 pre-push hook 已运行并通过：PHPUnit 960 passed/17,877 assertions 562.08s、npm build 597 modules 55.60s）。CI run 51708784095（head `f6ab0cf`）因新披露安全公告 `spomky-labs/pki-framework` 1.6.4 在 `Audit PHP dependencies` 步骤失败（非代码/测试失败）；依赖修复 `spomky-labs/pki-framework` 1.6.4→1.7.0 已随本次提交推送（提交 hash 以 `git log` 为准），新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准；UAT/Production 尚未部署、未迁移、未验收。
 
 ## 2026-12-24 第五轮：详情弹窗、原因策略与无到院历史单撤销（本机分支，未发布）
 

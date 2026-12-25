@@ -6,7 +6,7 @@
 “首屏统一面板 + 旧按钮兼容”“所有动作必填原因说明”“回退/作废前必须有效到院”“删除已完成不在回退前校验”等表述；动作/快照/权限/财务边界见
 [订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md) 顶部第五轮小节。当前本机开发库 `gn_system` 已执行新 migration（`Ran` batch 38）；
 本机完整门禁与浏览器验收已通过（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules、`BUILD_EXIT=0`；详见[项目状态](../project-status.md)顶部）；
-本轮已本地提交 `d27ef02` 与 `8e18b38`（本次文档回填另以 docs-only 提交入库）；因本机到 GitHub 网络不可达尚未推送成功（pre-push hook 未运行、PR #88 仍为上一轮状态/未合并、本轮 CI 未触发），推送后将更新既有 PR #88（本轮不新建 PR）；UAT/Production 未部署、未迁移、未验收。
+本轮已推送并更新既有 PR #88（不新建 PR；PR #88 open、未合并、mergeable=true，首次推送 head `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`；push 时 pre-push hook 已运行并通过：PHPUnit 960 passed/17,877 assertions 562.08s、npm build 597 modules 55.60s）。CI run 51708784095（head `f6ab0cf`）因新披露安全公告 `spomky-labs/pki-framework` 1.6.4 在 `Audit PHP dependencies` 步骤失败（非代码/测试失败）；依赖修复 `spomky-labs/pki-framework` 1.6.4→1.7.0 已随本次提交推送（提交 hash 以 `git log` 为准），新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准；UAT/Production 未部署、未迁移、未验收。
 
 - **标题右侧三入口**：订单详情页标题右侧显示「更正订单」（`can_edit` 时，进入 `OrderEdit`）、「更改状态」（`visible_targets` 非空且未锁定时；存在硬性阻断但目标可见时入口仍显示，选中后展示阻断并禁用提交）、「更多操作」。
   标题附近展示订单状态、结算状态（直客：直客提成已固化/未结算；代理商：月结状态或待结算/未结算；已删除订单改显示“已删除”与原状态徽标，`settlement_state` 数据为 `not_applicable`）与财务锁定徽标；锁定/结算状态由
@@ -44,7 +44,7 @@
   自动化通过查询计数断言约束（见[项目状态](../project-status.md)顶部与[上线手册](../operations/order-lifecycle-date-rollout.md)第 6 节 29 项）；UAT 记录真实数据规模下的查询/响应观察。
 - **上线与状态**：新增 migration `2026_12_24_000100_extend_order_lifecycle_snapshot_reason_codes.php`（原因码 CHECK 扩展至 8 码；有新增原因码记录时 `down()` 拒绝自动回滚）；
   **本机开发库 `gn_system` 已执行并显示 `Ran`（batch 38）；UAT/Production 未执行、未操作**，需按[上线手册](../operations/order-lifecycle-date-rollout.md)第 12–13 节分别备份后由发布流程执行。
-  本轮不新增环境变量、权限键、依赖或缓存键；沿用两个生命周期开关（默认 `false`）与阶段顺序。本机完整门禁（960 passed/17,877 assertions；docs 61/16）、`npm run build`（597 modules，`BUILD_EXIT=0`）与浏览器验收（12 张截图）已通过；本轮已本地提交 `d27ef02` 与 `8e18b38`，因 GitHub 网络不可达尚未推送成功（详见[项目状态](../project-status.md)顶部）。
+  本轮不新增环境变量、权限键、依赖或缓存键；沿用两个生命周期开关（默认 `false`）与阶段顺序。本机完整门禁（960 passed/17,877 assertions；docs 61/16）、`npm run build`（597 modules，`BUILD_EXIT=0`）与浏览器验收（12 张截图）已通过；本轮已推送并更新既有 PR #88（不新建 PR；pre-push hook 通过；CI run 51708784095 因新披露安全公告在依赖审计步骤失败，非代码/测试失败；依赖修复已随本次提交推送，新 CI 以 PR #88 最新运行/lead 交付说明为准；详见[项目状态](../project-status.md)顶部）。
 
 ## 2026-12-23 未结算订单状态自由更正（第四轮，本机分支，未发布）
 
