@@ -1,5 +1,15 @@
 # 订单中心
 
+## 2026-12-25 第六轮：开关兼容、删除一致性、幂等与直客提示（本机分支，未发布）
+
+本节是 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 的页面与操作口径，修订下文第五/四/三轮关于删除入口、旧软删除、幂等提示与直客付款提示的表述；动作/财务边界见[订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)顶部第六轮小节。
+
+- **统一删除弹窗按开关解析动作**：阶段 0/1（`combined_actions_enabled=false`）下已取消订单仍从「更多操作 → 移入回收站」打开同一删除确认弹窗，服务端解析为 `soft_delete`（标题/描述/成功提示/原因规则按实际动作：原因类型 5 码非必选、说明选填，`other` 必填说明；影响预览仅显示移入回收站，不展示提成/提醒/快照）；阶段 2 使用 `delete_with_effects`（`completed` 另需恢复开关；非标准 `false/true` 不会放行已完成删除）；待完成/已完成在阶段 0/1 无删除入口。不恢复旧版分散式按钮。
+- **删除财务保护一致**：旧 `soft_delete` 与 `delete_with_effects` 对已取消/待完成订单共用提成异常与金额明细一致性阻断（直客 active 提成、代理提成行 → `commission_snapshot_invalid`；明细合计≠金额 → `order_items_amount_mismatch`；空明细/零金额/仅 `voided` 提成允许）；预览与写入共用评估器，失败整事务回滚。阻断文案已补齐中韩双语。
+- **幂等与跨 Locale**：同一 `requestId` 必须绑定同一业务动作；跨动作复用返回 `idempotency_conflict`；相同动作同载荷同操作人重放返回原结果；空说明的标准原因标签按 `zh_CN`/`ko_KR` 归一化后参与摘要，切换语言重试不再冲突（历史旧摘要按受控 legacy 候选兼容），用户显式填写的说明仍参与摘要；审计/快照展示文本保持首次 Locale。
+- **直客付款风险提示**：服务端 `direct_commission_affected` 仅在直客且实际作废/创建/恢复提成时标记。状态弹窗（回退/作废/重新确认/状态内恢复）、删除已完成弹窗、删除后「恢复原完成状态」弹窗（新增 `direct_payment_gap_restore_title/hint`）及 `OrderEdit` 更正直客已完成订单财务字段（金额/消费日期/项目合计；新增 `orders.edit.direct_commission_gap_title/hint`，由 `previewOrderUpdate()` 服务端判定）显示提示；直客取消/重开、删除待完成/已取消、普通非财务字段编辑及代理商订单不显示。提示统一使用 `_direct-payment-gap.blade.php`（`data-test="direct-payment-gap-hint"`、`data-payment-gap-context="status|delete|restore|edit"`）；同弹窗只显示一处；不改变权限、操作步骤或付款状态机。
+- **纠偏下文过时当前态表述**：回收站查看/恢复与订单删除/取消/重开按作用域权限（`*.orders.recycle_bin.view`、`restore`/`delete`/`cancel`/`reopen` 等）校验并受未结算守卫约束，不再仅限超级管理员；待完成订单可通过「更改状态」弹窗受开关/权限控制首次确认完成（仍校验到院、凭证、费率、消费日期）；普通动作原因类型必选、说明选填，首次完成无需原因；「当前限制」节所述待完成编辑/取消/软删除仅为早期阶段，当前能力以第五/六轮记录为准。
+
 ## 2026-12-24 第五轮：详情页弹窗化、原因策略与无到院历史单撤销（本机分支，未发布）
 
 本节是 [ADR-0016](../adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 的页面与操作口径，修订下文第四轮/第三轮描述中的
@@ -86,11 +96,8 @@
   `arrived_at` 猜测。既有预约补录/关联写 `appointment_associated` 审计，新建预约补录写 `appointment_backfilled` 审计；均与状态动作同一事务、
   不推进 `orders.updated_at`、失败回滚；新登记/首次完成仍要求有效预约与到院日=消费日，不放宽。
 - **直客付款缺口与提示**：直客提成没有付款/结算锁定模型，系统无法判断 `active` 提成是否已线下发放。回退/作废/恢复会保留快照并把旧提成
-  置 `voided`、恢复时新增 `active`；统一“更改订单状态”面板顶部对直客订单显示 `data-test="status-direct-warning"`（**第五轮已改为弹窗内 `direct-payment-gap-hint`**）与
-  `orders.detail.direct_payment_gap_title/hint`（zh/ko：无法判断是否已线下发放、先与财务确认、旧记录置 `voided`/恢复按原快照重建 `active`、
-  已发放需人工追回或核对），UI 测试已断言；同时要求高风险权限、原因码/原因与审计（**第五轮原因规则改按 `OrderReasonPolicy`：普通动作只要求原因类型、说明选填；`other`/补录到院/财务字段更正必填说明；首次完成无需原因**）。**残余**：旧 `action-preview`/`OrderEdit` 尚未显示同一提示，
-  后续统一或引导使用统一面板。完整付款状态机/对账不在本轮，不得把本轮保护表述为已实现直客付款锁定
-  （详见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 第 6 条）。
+  置 `voided`、恢复时新增 `active`。第六轮已按服务端 `direct_commission_affected` 在状态弹窗、删除已完成弹窗、删除后恢复原完成弹窗与 `OrderEdit`（财务字段变更）展示 `direct-payment-gap-hint`（文案键 `orders.detail.direct_payment_gap_title/hint`、`direct_payment_gap_restore_title/hint`、`orders.edit.direct_commission_gap_title/hint`，中韩成对，UI 测试已断言）；直客取消/重开/非完成删除、普通非财务编辑与代理商订单不显示。同时要求高风险权限、原因码/原因与审计（**第五轮原因规则改按 `OrderReasonPolicy`：普通动作只要求原因类型、说明选填；`other`/补录到院/财务字段更正必填说明；首次完成无需原因**）。**残余**：旧只读 `previewAction` 不渲染页面提示（旧页面 `action-preview` 钩子已移除）；完整付款状态机/对账不在本轮，不得把本轮保护表述为已实现直客付款锁定
+  （详见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 第 6 条与 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)）。
 - **权限方案 A + 快捷组合**：不新增权限键，复用 `orders.complete`、`rollback_completed`、`cancel`、`reopen`、`restore_completion`；
   角色权限页在“未结算订单状态管理”下新增“线下订单（offline）”与“直客订单（direct）”两个快捷勾选，批量选中/移除（并清理其 scope 草稿）该 prefix 五项，
   不改变其它权限；已选键允许范围内保留原 scope、否则复用同 prefix 订单 scope、无可复用取最低允许范围（优先 `own`），不扩大数据范围；
@@ -143,9 +150,9 @@
 
 ## 访问与状态编辑安全
 
-- 普通内部用户只能查询未删除订单；订单中心通过独立的“回收站”二级页面提供已删除订单入口，服务端仅允许超级管理员读取和恢复。
+- 普通内部用户只能查询未删除订单；订单中心通过独立的“回收站”二级页面提供已删除订单入口，回收站读取与恢复按作用域权限（`*.orders.recycle_bin.view`、`*.orders.restore`，并受严格未结算守卫约束）校验，不再仅限超级管理员。
 - 订单详情页不再提供绕过校验的通用完成入口：2026-10-30 时待完成订单仅由机构固定表单回传生成已完成事实；2026-12-22 起增加受开关和权限控制的
-  `complete_existing` 首次确认/重新确认动作（仍然校验到院、凭证和费率），并见本页顶部现状。
+  `complete_existing` 首次确认/重新确认动作（仍然校验到院、凭证和费率），2026-12-23/24 起通过详情页「更改状态」弹窗按目标选择使用（仍要求有效到院、凭证、费率与消费日期），并见本页顶部现状。
 - 订单生命周期迁移的 `down()` 在存在已取消、已删除或相关原因/操作人记录时会拒绝回滚，避免把业务事实静默改回待完成或丢失审计字段。
 
 ## 交付范围
@@ -171,7 +178,7 @@ PR1 已在客户详情登记 Modal 中增加系统直接登记流程：客户必
 模板包含隐藏元数据、表单 UUID 和 HMAC 完整性签名；上传时校验客户、日期、项目、数量、
 金额和重复文件。订单卡分别显示业务消费日期与系统完成时间，完成时间使用 `completed_at`，不以消费日期替代。
 订单详情展示客户、机构、代理商、业务归属快照、财务快照、关联提醒和操作记录；
-待完成订单仍可编辑允许编辑的业务字段，但不能通过页面手动完成。
+待完成订单可编辑允许编辑的业务字段；2026-12-23/24 起可通过详情页「更改状态」弹窗在功能开关与权限控制下首次确认完成（仍校验到院、凭证、费率与消费日期）。
 
 订单中心卡片在宽屏保持五列、单卡最小高度 230px，长内容可撑开卡片；项目、客户和机构最多显示两行，其余摘要信息
 单行截断，整张卡片进入订单详情。来源行按 `source_type` 标记为代理商或渠道。系统完成时间仅在
@@ -206,8 +213,8 @@ PR1 已在客户详情登记 Modal 中增加系统直接登记流程：客户必
 - 已完成订单及推广费快照在订单中心默认只读；受控回退会先写生命周期快照、清理未进入月结明细的推广费快照并取消未执行的术后提醒；
   已进入月结/BD 锁定的订单阻断，详见本页顶部 2026-12-22 记录。
 - 待完成订单可以编辑；客户关联不可更换，编辑会记录前后字段差异。
-- 仅超级管理员可以取消待完成订单、重新打开已取消订单、将已取消订单移入回收站以及恢复回收站订单；取消、重新打开和软删除均要求填写原因。
-- 既有状态流转为 `pending → cancelled`、`cancelled → pending`、`completed → pending`（受控回退，必填原因）；`pending → completed` 由机构回传或
+- 取消、重新打开、移入回收站和恢复按作用域权限（`*.orders.cancel`/`reopen`/`delete`/`restore` 等）校验，不再仅限超级管理员；普通动作必选原因类型、说明选填（`other` 必填说明），首次完成无需原因（`OrderReasonPolicy`）；已取消订单删除在组合开关关闭时走旧 `soft_delete`，开启时走 `delete_with_effects`（第六轮）。
+- 既有状态流转为 `pending → cancelled`、`cancelled → pending`、`completed → pending`（受控回退，必选原因类型、说明选填）；`pending → completed` 由机构回传或
   `complete_existing` 确认触发。2026-12-22 起受开关控制新增作废、任意未删状态一次删除与回收站恢复原状态；`restore` 仍只恢复为 cancelled。
 - 旧软删除入口只作用于已取消订单，恢复后保持已取消；新 `delete_with_effects` 可按原状态一次删除已完成/待完成/已取消订单（需开组合开关），
   不提供永久物理删除。
@@ -228,10 +235,7 @@ PR1 已在客户详情登记 Modal 中增加系统直接登记流程：客户必
 
 ## 当前限制
 
-当前已实现待完成订单编辑、取消、软删除、回收站恢复、订单详情、版本化机构 v2 模板、
-私有原始文件下载和机构回传原子入账；历史订单迁移仍要求先通过 pending/缺日期/缺代理商/
-缺推广费快照/不可映射状态预检。退款、完整财务冲正、已结算订单反结算和 Settlement 完整 CRUD
-仍不在本阶段；UAT/Production migration、历史数据回填和人工业务验收尚未完成。
+当前已实现待完成/已完成受控编辑、取消、重开、受开关控制的完成/回退/作废/删除/恢复、回收站恢复、订单详情与凭证下载、版本化机构 v2 模板和机构回传原子入账；普通动作原因规则按 `OrderReasonPolicy`（详见本页顶部第五/六轮记录）。历史订单迁移仍要求先通过 pending/缺日期/缺代理商/缺推广费快照/不可映射状态预检。退款、完整财务冲正、直客付款状态机/对账、已结算订单反结算和 Settlement 完整 CRUD 仍不在当前阶段；UAT/Production migration、历史数据回填和人工业务验收尚未完成。
 
 ## PR6 BD 提成事实协作
 

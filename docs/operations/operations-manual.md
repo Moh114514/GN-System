@@ -1,5 +1,15 @@
 # GN-System 完整运维手册
 
+## 2026-12-25 第六轮：订单生命周期兼容性、删除一致性与直客提示修复（本机分支，未发布）
+
+- 状态：第六轮在 `feature/order-lifecycle-date-consistency` 分支完成实现；完整门禁、前端构建、提交/CI 与未验证环境项见[项目状态](../project-status.md)顶部第六轮小节；决策见 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。**UAT 与 Production 未操作、未部署、未迁移、未验收**；本机结果不代表目标环境已验证。
+- **无新增 migration、环境变量、权限键或依赖，默认开关值不变**；三套环境（本机开发、服务器验收 UAT、正式 Production）沿用 `ORDER_LIFECYCLE_RECOVERY_ENABLED`/`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 与阶段 0→1→2，无需新增升级步骤；上线/验收/回退步骤见[上线手册](order-lifecycle-date-rollout.md)第 14 节与第 6 节 31–34 项。
+- 删除兼容：统一删除确认弹窗按开关解析动作——阶段 0/1 已取消订单走旧 `soft_delete`（原因类型 5 码非必选、说明选填，不写完成快照、不改提成/提醒）；阶段 2 走 `delete_with_effects`（已完成需恢复开关；非标准 `false/true` 不放行已完成删除）；待完成/已完成在阶段 0/1 无删除入口。
+- 财务保护：旧 `soft_delete` 与组合删除共用已取消/待完成提成异常与金额明细一致性阻断（空明细/零金额/仅 `voided` 提成允许）；预览与写入共用评估器，失败回滚；`orders.errors.order_items_amount_mismatch` 已补齐中韩双语。
+- 幂等与语言：跨动作复用同一 `requestId` 返回 `idempotency_conflict`；同动作同载荷同操作人重放保持原结果；空说明的标准原因标签在 `zh_CN`/`ko_KR` 归一化后参与摘要，切换语言重试不再冲突并兼容历史标准标签摘要；用户显式说明仍参与摘要，审计/快照展示文本不变。
+- 直客付款提示：服务端 `direct_commission_affected` 仅在直客且实际作废/创建/恢复提成时标记；提示覆盖状态弹窗、删除已完成弹窗、删除后恢复原完成弹窗（`orders.detail.direct_payment_gap_restore_title/hint`）与 `OrderEdit` 财务字段变更（`orders.edit.direct_commission_gap_title/hint`，服务端 `previewOrderUpdate()` 判定）；取消/重开、非完成删除、普通非财务编辑及代理商订单不显示；完整直客付款状态机/对账仍未实现（另立 ADR）。
+- 测试环境：`.env.testing.example` 与本地 `.env.testing` 显式设置两开关为 `false`；测试显式 `config(['order_lifecycle.*' => ...])`，不依赖开发机 `.env`。第五轮及更早记录保留在下文，不删除。
+
 ## 2026-12-24 第五轮：订单详情弹窗化、原因策略与无到院历史单撤销（本机分支，未发布）
 
 - 状态：第五轮在 `feature/order-lifecycle-date-consistency` 分支工作区完成实现。**本机实现、完整自动化门禁与浏览器验收均已完成并通过**：`docker compose exec -T app composer ci:check` 全部子步骤 PASS

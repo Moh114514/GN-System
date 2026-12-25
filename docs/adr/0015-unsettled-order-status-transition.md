@@ -1,6 +1,7 @@
 # ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界
 
 - 状态：Accepted
+- 第五/六轮修订提示：ADR-0016 已修订本 ADR 的统一入口 UI 形态、原因填写规则、回退/作废前到院要求与删除路径校验范围；ADR-0017 进一步修订删除动作开关矩阵、软删除财务保护、幂等动作识别与原因摘要、直客付款提示覆盖范围。以下 Accepted 决策正文与历史验证记录保留不改写，冲突处以 ADR-0016/0017 为准。
 - 日期：2026-12-23
 - 关联：[ADR-0010](0010-formal-order-facts-and-bd-commission-history.md)、[ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)、[ADR-0012](0012-scoped-rbac-and-system-execution.md)、[ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、[ADR-0014](0014-settlement-order-concurrency-and-fail-closed-guards.md)
 - 边界：本 ADR 在 ADR-0013/0014 的已有快照账本、经营日期合同、财务失败关闭、并发锁与直客提成模型上补齐“未结算订单状态自由更正”。**不新增数据库表/列/migration、环境变量、Composer/npm 依赖或权限键；不修改历史 `completed_at`、`occurred_on` 统计口径、直客按首次登记时间选择费率的规则，也不改写既有结算/BD/提成事实。** 第四轮实现与测试状态单独记录在[项目状态](../project-status.md)顶部，未在 UAT/Production 验证。

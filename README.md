@@ -1,5 +1,16 @@
 # GN-System CRM
 
+## 2026-12-25 订单生命周期兼容性与一致性修复（第六轮，本机分支，未发布）
+
+本机分支 `feature/order-lifecycle-date-consistency` 在第五轮基础上完成第六轮；决策见 [ADR-0017](docs/adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)，完整门禁、提交/CI 与目标环境状态见[项目状态](docs/project-status.md)顶部。
+
+- **默认开关旧删除能力**：统一删除确认弹窗由服务端解析实际动作——组合开关关闭（阶段 0/1）时已取消订单走旧 `soft_delete`（原因类型 5 码非必选、说明选填、不写完成快照、不改提成/提醒），待完成/已完成无删除入口；组合开启（阶段 2）走 `delete_with_effects`，已完成仍要求恢复开关；非标准 `false/true` 不放行已完成删除。不恢复旧分散按钮。
+- **旧软删除财务保护**：`soft_delete` 与 `delete_with_effects` 共用已取消/待完成提成异常（直客 `active` / 代理 `order_commissions`）与金额明细一致性阻断，`softDelete()` 写入前复用评估器并整事务回滚；空明细/零金额/仅 `voided` 提成允许；`orders.errors.order_items_amount_mismatch` 补齐中韩双语。
+- **幂等修复**：`replayFor()`/`persistOperation()` 校验落库动作属于本入口允许集合（跨动作复用同一 `requestId` 返回 `idempotency_conflict`）并继续校验订单/操作人/摘要/重放权限；原因摘要使用 `OrderReasonPolicy::hashText()` 归一化（空说明或标准标签不参与摘要），切换 `zh_CN`/`ko_KR` 重放同一请求不再冲突并兼容历史标准标签摘要；用户显式说明仍参与摘要，审计/快照展示文本不变。
+- **直客提成与付款提示**：服务端 `direct_commission_affected` 仅在直客且实际作废/创建/恢复提成时标记；状态弹窗、删除已完成弹窗、删除后「恢复原完成状态」弹窗（新增 `orders.detail.direct_payment_gap_restore_title/hint`）与 `OrderEdit` 财务字段变更（新增 `orders.edit.direct_commission_gap_title/hint`，由 `previewOrderUpdate()` 服务端预览判定）显示统一 `direct-payment-gap-hint`；取消/重开、非完成删除、普通非财务编辑及代理商订单不显示；不引入付款状态机。
+- **测试环境**：`.env.testing.example` 与本地 `.env.testing` 显式设置两个生命周期开关为 `false`，测试按需显式 `config(['order_lifecycle.*' => ...])`，不再依赖开发机 `.env`。
+- 本轮**无新增 migration、环境变量、权限键或依赖**，默认开关值不变；UAT/Production 未操作、未部署、未验收（本机结果不代表目标环境已验证）。
+
 ## 2026-12-24 订单详情弹窗化、原因策略与无到院历史单撤销（第五轮，本机分支，未发布）
 
 本机分支 `feature/order-lifecycle-date-consistency` 在第四轮基础上完成第五轮；**本机实现、完整自动化门禁（docs/Pint/PHPStan/ModuleBoundary/PHPUnit）与浏览器验收均已完成并通过；本轮已推送并更新既有 PR #88（不新建 PR）：PR #88 open、未合并、mergeable=true（base `develop`）；首次推送 head 为 `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`，依赖修复提交 `b8d5020` 已推送，测试修复提交（`tests/Feature/OrderManagementTest.php` + 本轮文档）本次推送后 PR head 继续前移（最新 head/状态以 PR #88 最新状态与 lead 交付说明为准）；尚未合入 `develop`/`main`、未创建 RC、未部署 UAT/Production，也未完成目标环境业务验收**。第四轮及更早记录保留在下文，未删除。
@@ -421,7 +432,7 @@ app/Modules/
 Sentry DSN、钉钉 Webhook/Secret 或云存储凭据。模板已包含 PostgreSQL、Redis、
 日志邮件、备份、Sentry、可选钉钉机器人和可选 S3 配置。
 订单生命周期恢复开关 `ORDER_LIFECYCLE_RECOVERY_ENABLED` 与
-`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 在三套模板中默认 `false`；开启/回退步骤见
+`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 在 `.env.example`、`.env.testing.example`、`.env.uat.example`、`.env.production.example` 四套模板中默认 `false`；开启/回退步骤见
 [上线手册](docs/operations/order-lifecycle-date-rollout.md)。
 本地和 UAT 模板默认开启 `APP_IMPERSONATION_ENABLED`，允许超级管理员在网页中以启用且已接受邀请的 BD/客服用户身份测试权限；Production 模板明确关闭，代码还会按 `APP_DEPLOYMENT_ENV=production` 硬关闭。该功能只保存会话中的真实账号和目标账号 ID，不修改任何用户角色或权限数据。
 

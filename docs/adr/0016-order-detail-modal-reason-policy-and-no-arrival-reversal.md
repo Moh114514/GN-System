@@ -1,6 +1,7 @@
 # ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界
 
 - 状态：Accepted
+- 第六轮修订提示：ADR-0017 修订本 ADR 中删除动作开关矩阵（默认开关下已取消订单经统一弹窗解析为 `soft_delete`）、旧软删除与组合删除的财务保护一致性、幂等重放的动作集合与原因摘要 Locale 归一化、直客付款提示覆盖范围（补齐删除后恢复弹窗与 `OrderEdit`，并按实际提成影响展示）。本 ADR 决策正文与验证历史保留不改写，冲突处以 ADR-0017 为准。
 - 日期：2026-12-24
 - 关联：[ADR-0007](0007-phase-five-settlement-reminder-processing.md)、[ADR-0010](0010-formal-order-facts-and-bd-commission-history.md)、[ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)、[ADR-0012](0012-scoped-rbac-and-system-execution.md)、[ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、[ADR-0014](0014-settlement-order-concurrency-and-fail-closed-guards.md)、[ADR-0015](0015-unsettled-order-status-transition.md)
 - 边界：本 ADR 修订 ADR-0015 中“UI 统一入口形态”“原因填写规则”“回退/作废前必须有效到院”“删除已完成不在回退前校验范围”等已不适合第五轮业务事实的部分；**保留** ADR-0013/0014/0015 的六方向动作矩阵与权限映射、快照账本/原单恢复/幂等/版本/期间锁/到院行锁/提醒与报表缓存模型、严格未结算守卫、历史完成三类分类、到院候选与补录规则、直客付款缺口边界。**新增一份 migration 仅扩展原因码 CHECK 约束；不新增表/列/权限键/环境变量/Composer 或 npm 依赖，不实现直客付款状态机，不自动执行存量旧回退/无快照历史事实的恢复，不自动创建虚假到院记录。**

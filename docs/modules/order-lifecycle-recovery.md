@@ -9,6 +9,25 @@
 （`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules、`BUILD_EXIT=0`；详见[项目状态](../project-status.md)顶部）；
 本轮已推送并更新既有 PR #88（不新建 PR；PR #88 open、未合并、mergeable=true；首次推送 head `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`，依赖修复 `b8d5020` 已推送，测试修复提交本次推送后 head 前移，最新以 PR #88 为准；push 时 pre-push hook 已运行并通过：PHPUnit 960 passed/17,877 assertions 562.08s、npm build 597 modules 55.60s）。**CI 两轮失败均已定位并修复**：run 1 51708784095（head `f6ab0cf`）因新披露安全公告 `spomky-labs/pki-framework` 1.6.4 在 `Audit PHP dependencies` 步骤失败（非代码/测试失败），修复 1（锁文件升至 1.7.0，仅 `composer.lock` 1 个包，无 `composer.json` 变更）已在 run 2 的 audit step 验证通过；run 2 51713543585（head `b8d5020`，2026-12-25T03:19Z 完成）audit 通过，但 `Run CI Checks` 958 passed/17,860 assertions、2 failed 均在 `OrderManagementTest`（两旧 UI 用例未显式置生命周期开关，本机 `.env` true 而 CI `.env.testing` 默认 false 导致 `delete_with_effects` 未执行；属测试环境假设问题，非产品回归），修复 2 为两方法内显式 `config(['order_lifecycle.recovery_enabled'=>true,'order_lifecycle.combined_actions_enabled'=>true]);` 并定向复跑 2 passed/27 assertions，随本次提交推送（提交 hash 以 `git log` 为准），pre-push hook 会再次运行全量门禁与构建；最新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准；UAT/Production 尚未部署、未迁移、未验收。
 
+## 2026-12-25 第六轮：开关兼容、删除财务一致性、幂等与直客提示（本机分支，未发布）
+
+本节是 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 的模块口径，修订下文第五/四/三轮关于删除动作开关解析、旧软删除财务保护、幂等动作/原因摘要与直客提示的表述。
+
+- **开关与删除动作矩阵**：统一删除弹窗由服务端 `OrderLifecycleActionEvaluator::resolveDeleteAction()` 解析实际动作；`deletePanel()` 返回 `action`，页面标题/描述/影响预览/原因选项与最终执行共用同一规则：
+
+  | 状态 | 阶段 0 `false/false` | 阶段 1 `true/false` | 阶段 2 `true/true` | 非标准 `false/true` |
+  |---|---|---|---|---|
+  | 待完成 | 禁止 | 禁止 | `delete_with_effects` | `delete_with_effects` |
+  | 已完成 | 禁止 | 禁止 | `delete_with_effects` | 禁止（依赖恢复能力） |
+  | 已取消 | `soft_delete` | `soft_delete` | `delete_with_effects` | `delete_with_effects` |
+
+  组合开关关闭时执行旧 `soft_delete`（不写完成快照、不改提成/提醒；原因类型 5 码、非必选、说明选填）；组合开启时按第五轮规则执行。`OrderManagementWorkspace::deleteOrder()` 为统一执行入口，执行时服务端重新读取状态/开关/权限/财务守卫；`softDelete` 的 workspace 可见性允许 `withTrashed` 以支持删除后合法重放。旧 `soft_delete` 不支持待完成/已完成订单，非标准 `false/true` 不会放行已完成删除。
+- **待完成/已取消删除统一财务保护**：`addNonCompletedDeletionBlockers()` 同时用于 `delete_with_effects` 非完成分支与 `soft_delete` 分支：直客存在 `active` 提成、非直客存在 `order_commissions` → `commission_snapshot_invalid`；存在明细且明细合计与订单金额不一致 → `order_items_amount_mismatch`；`voided` 直客提成、空明细、零金额不因该检查阻断；不要求历史完成快照。`DatabaseOrderLifecycleGateway::softDelete()` 在写入前重新调用评估器并 `throwIfBlocked()`，与预览共用核心校验，失败整事务回滚；未结算/BD 锁、权限、状态、版本和幂等规则不变。`orders.errors.order_items_amount_mismatch` 已补齐中韩双语。
+- **幂等重放动作集合**：`replayFor()` 与 `persistOperation()` 校验落库动作必须属于本入口允许集合（`updated/corrected`、`cancelled`、`reopened`、`deleted`、`restored`、`rollback_completed`、`void_completed`、`delete_with_effects`、`complete_existing/reconfirmed`、`restore_completion/restore_original`），跨动作复用同一 `requestId` 返回 `idempotency_conflict`；继续校验订单、操作人、载荷摘要与重放权限。
+- **原因摘要与 Locale**：`OrderReasonPolicy::hashText()` 使摘要使用稳定 `reason_code` 与归一化的用户说明——空说明或等于该码在 `zh_CN`/`ko_KR` 标准标签时，摘要 `reason` 归一为空；用户显式说明仍参与摘要。审计/快照/订单展示文本仍保存首次请求 Locale 的规范化原因文本。历史旧格式摘要仅在“本次归一化说明为空 + 原因码一致 + 旧行 `reason` 为受支持 Locale 标准标签”时做 legacy 候选比较，不重写历史行。
+- **直客付款提示覆盖**：评估器摘要提供 `direct_commission_affected`（直客且 `commission.original.id` 非空或 `commission.expected` 非空）；`panel()` 各目标、`deletePanel()`、`restorePanel()`、只读 `previewAction()` 均带该标记。提示覆盖直客已完成回退/作废、删除已完成、重新确认重建提成、恢复原完成状态（状态弹窗与删除后恢复弹窗）及 `OrderEdit` 更正值客已完成订单的财务字段（金额/消费日期/项目合计）；直客取消/重开/待完成或已取消删除/普通非财务字段编辑及代理商订单不显示。提示统一由 `_direct-payment-gap.blade.php` 渲染（`data-test="direct-payment-gap-hint"`、`data-payment-gap-context`），新增 `orders.detail.direct_payment_gap_restore_title/hint` 与 `orders.edit.direct_commission_gap_title/hint`（中韩成对）。`OrderEdit` 使用 `OrderManagementWorkspace::previewOrderUpdate()` 服务端预览；不新增确认弹窗/勾选框/权限，不改付款状态机；旧只读 `previewAction` 仍无 UI 提示。
+- **测试环境**：`.env.testing.example` 与本地 `.env.testing` 显式加入两开关 `false`；测试需显式 `config(['order_lifecycle.*' => ...])`，不依赖开发机 `.env`。本轮无新增 migration、环境变量、权限键或依赖，默认开关值不变；UAT/Production 未部署、未验收。完整验证记录见[项目状态](../project-status.md)顶部。
+
 ## 2026-12-24 第五轮：详情弹窗、原因策略与无到院历史单撤销（本机分支，未发布）
 
 本节是 [ADR-0016](../adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md) 的模块口径，补充并修订下文第四轮/第三轮描述中
@@ -109,7 +128,7 @@
 `OrderStatusTransitionService::panel()` 未选目标时只计算目标可见性/可补充输入标志与全局财务锁事实（`OrderStatusGuard::facts()`），不加载原因选项、到院候选/当前预约、凭证摘要或影响预览；
   `deletePanel()`/`restorePanel()` 仅在打开弹窗时计算；`candidates()` 仅在 `requires_appointment` 时查询；唯一候选/已有日期自动复用，避免重复提交与重复查询。
 - 不新增缓存键、不改变看板 `v14` 键与失效时机；列表/详情不改变 `occurred_on`、`completed_at`、直客费率与提醒规则。UI 新文案成对写入 `lang/zh_CN/orders.php`、`lang/ko_KR/orders.php`（含 `settlement_*`、`impact_*`、`reason_code_placeholder`、`reason_description_required` 等）与 `order_lifecycle.php`。
-- **残余/限制**：直客付款缺口仍在（完整付款状态机/对账另立 ADR）；`action-preview`/`OrderEdit` 仍未展示统一面板的直客付款提示；旧审计无快照回退只能只读核查、不自动恢复；
+- **残余/限制**：直客付款缺口仍在（完整付款状态机/对账另立 ADR）；第六轮已补齐删除后恢复弹窗与 `OrderEdit` 的直客提示并按实际提成影响展示，旧页面 `action-preview` 钩子已移除、旧只读 `previewAction` 不承担 UI 提示；旧审计无快照回退只能只读核查、不自动恢复；
   `delete_with_effects` 现更严格（缺首次登记时间、提成/金额明细不自洽的完成单，以及金额明细不一致/提成异常的待完成/已取消单不能直接删除，需先更正或人工核查）；
   无到院历史单撤销后恢复必须补真实到院与凭证；BD 跨季度更正、advisory lock 仅同一 PostgreSQL 实例等 ADR-0014 残余继续存在。
 
@@ -251,7 +270,7 @@
 | `order_lifecycle.recovery_enabled` | `ORDER_LIFECYCLE_RECOVERY_ENABLED` | `false` | `rollback_completed`、`complete_existing`、`restore_completion`、`restore_original`；`void_completed` / 删除已完成订单也要求它 |
 | `order_lifecycle.combined_actions_enabled` | `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` | `false` | `void_completed`、`delete_with_effects`（任意未删状态一次删除） |
 
-- 旧 `cancel`、`reopen`、`soft_delete`、`restore` 不需要上述开关，保持兼容；`restore` 仍只恢复为已取消、不自动计佣。
+- 旧 `cancel`、`reopen`、`soft_delete`、`restore` 不需要上述开关，保持兼容；`restore` 仍只恢复为已取消、不自动计佣。**第六轮补充**：统一删除弹窗在组合开关关闭时对已取消订单解析为 `soft_delete`，组合开启时使用 `delete_with_effects`（见顶部第六轮小节）。
 - 新增权限键（高/中风险，默认不批量授予普通角色）：`*.orders.complete`、`*.orders.restore_completion`；旧 `rollback_completed`、`cancel`、`delete`、`restore`、`reopen`、`correct` 继续按原作用域校验。
 - 组合动作权限：`void_completed` 需 `rollback_completed + cancel`；`delete_with_effects` 按原状态需 `rollback_completed + cancel + delete`（completed）、`cancel + delete`（pending）或 `delete`（cancelled）；`restore_original` 需 `restore + reopen + restore_completion`，财务字段有变化时再要求 `correct`。
 - `previewAction` / 直接服务调用均在服务端重新鉴权；`forbidden` 时不泄露财务摘要，`feature_disabled` 优先于权限检查。
@@ -263,8 +282,8 @@
 | `rollback_completed` | completed 有效未删 | 先写快照；清空消费日/登记字段，撤销直客/代理提成，取消回退来源提醒，回到 pending；不改 1→0 的客户/预约历史事实 |
 | `void_completed` | completed 有效未删 | 先写快照；撤销完成财务效果并置为 cancelled；不物理删除 |
 | `delete_with_effects` | pending / completed / cancelled 有效未删 | 一个事务完成撤销（如需要）、置 cancelled、移入回收站、取消提醒与写审计；completed 写快照，cancelled/pending 仅记操作行不新建完成快照 |
-| `complete_existing` | pending 有效未删 | 首次确认完成；无快照走首次确认校验（到院、凭证、费率、未来日期等），有回退快照时走重新确认，保留首次登记时间与原费率（财务字段/消费日变化时要求 `correct`） |
-| `restore_completion` | pending 有效未删；或 trashed + cancelled 有效 | 消费最近未消费快照恢复原完成状态；未编辑直接恢复，编辑过要求重新确认；回收站场景写 `restore_original` 操作行 |
+| `complete_existing` | pending / cancelled 有效未删 | 首次确认完成；无快照走首次确认校验（到院、凭证、费率、未来日期等），有回退快照时走重新确认，保留首次登记时间与原费率（财务字段/消费日变化时要求 `correct`）；cancelled 一步完成另需 `reopen` 权限 |
+| `restore_completion` | pending / cancelled 有效未删（回收站场景由 `restore_original` 处理） | 消费最近未消费快照恢复原完成状态；未编辑直接恢复，编辑过要求重新确认；cancelled 另需 `reopen` 权限 |
 | `restore_original` | trashed + cancelled 有效 | `restoreCompletion` 自动识别回收站并在恢复完成状态时移除软删除；快照缺失/原费率缺失则阻断 |
 | `cancel` / `reopen` / `soft_delete` / `restore` | 各自既有状态 | 保持兼容；`restore` 恢复为 cancelled，不自动计佣/不消费完成快照 |
 
@@ -275,7 +294,7 @@
 表 `order_lifecycle_snapshots`（migration `2026_12_22_000100_add_order_lifecycle_snapshots.php`）：
 
 - `operation_id` 唯一；`payload_hash` 防止同键异载荷；`order_id/action/before_status/after_status/actor_id/created_at` 用于审计和重放。
-- `snapshot` JSONB 保存恢复与审计所需的订单、明细、凭证摘要、到院、提成规则、结算/BD 引用和提醒摘要；不保存凭证二进制、客户敏感信息或原始文件名。
+- `snapshot` JSONB 保存恢复与审计所需的订单、明细、凭证摘要（类型、原始文件名、MIME、大小、SHA-256 等）、到院、提成规则、结算/BD 引用和提醒摘要；不保存凭证二进制或客户敏感信息。（第六轮核对更正：`evidenceSummary()` 实际保存 `original_name`，此前“不保存原始文件名”的描述有误。）
 - `restored_from_snapshot_id` 唯一，防止同一快照被并发重复消费；只有存在 `snapshot` 的完成状态操作行可被恢复。
 - `down()` 在表内存在任何操作记录时拒绝回滚。
 - 审计事件：`completion_rolled_back`、`voided`、`deleted`、`restored_completion`、`restored_original`、`completed_existing`、`reconfirmed`、`corrected`、`cancelled`、`reopened`、`restored`、`updated`；completed 订单编辑由 `updated` 改为 `corrected`。

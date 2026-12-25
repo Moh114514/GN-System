@@ -5,13 +5,13 @@
 
 ## 当前事实
 
-> 当前阶段（2026-12-24）：第五轮“订单详情弹窗化、原因策略与无到院历史单撤销”在本机 `feature/order-lifecycle-date-consistency`
-> 分支工作区完成实现；本机完整门禁（`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、PHPUnit 960 passed/17,877 assertions、ModuleBoundary 1）、
-> 前端构建（597 modules）与浏览器验收（12 张截图；只读 45/45、写流程 37/38、服务层 16/16、探针 5/5）已完成；本机开发库 `gn_system` 已执行新 migration 并显示 `Ran`；
-> 本轮已推送并更新既有 PR #88（不新建 PR）：PR #88 open、未合并、mergeable=true（base `develop`；首次推送时 updated 2026-12-25T02:22:31Z，此后 head 随修复提交前移）；首次推送 head 为 `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`（`d27ef02` + `8e18b38` + `f6ab0cf`），push 时 pre-push hook 已运行并通过（两次全量门禁/构建；`Local CI checks passed.`；PHPUnit 960 passed/17,877 assertions 562.08s；npm build 597 modules 55.60s）。
-> **CI 两轮失败均已定位并修复**：**run 1 [51708784095](https://github.com/Moh114514/GN-System/actions/runs/51708784095)（head `f6ab0cf`）failure**——`ci` step 13 `Audit PHP dependencies` 因新披露安全公告 `spomky-labs/pki-framework` 1.6.4（PKSA-5fcg-ymjr-sx1z / GHSA-p4fv-3wh4-fgcj，affected `>=1.6.2,<1.6.5`；经 `laravel/passkeys`→`web-auth/webauthn-lib`→`web-auth/cose-lib` 传递）失败，step 15 skipped；**修复 1**：锁文件定向升 `spomky-labs/pki-framework` 1.6.4→1.7.0（仅 `composer.lock` 1 个包，无 `composer.json` 变更；`composer audit` 通过；`SecurityTest`/`AuthenticationTest`/`TwoFactorChallengeTest` 13 passed/40 assertions），随 `b8d5020` 推送并在 run 2 的 `Audit PHP dependencies` 验证通过。**run 2 [51713543585](https://github.com/Moh114514/GN-System/actions/runs/51713543585)（head `b8d5020`，2026-12-25T03:19Z 完成）failure**——`production-images` success、audit step success，但 step 15 `Run CI Checks`：958 passed/17,860 assertions、2 failed 均在 `OrderManagementTest`（`admin can cancel soft delete restore and reopen pending order`、`non admin cannot read recycle bin or deleted order detail`）；根因为测试环境假设：这两个旧 UI 用例依赖 `deleteOrder` 新入口但未显式置生命周期开关，本机 `.env` 为 true 而 CI `.env.testing` 默认 false，`delete_with_effects` 被开关隐藏→未删除，**非产品回归**；**修复 2**：两方法内显式 `config(['order_lifecycle.recovery_enabled'=>true,'order_lifecycle.combined_actions_enabled'=>true]);`，已用 `ORDER_LIFECYCLE_RECOVERY_ENABLED=false ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED=false` 定向复跑 → 2 passed/27 assertions；测试修复（`tests/Feature/OrderManagementTest.php` + 本轮文档）已随本次提交推送（提交 hash 以 `git log` 为准），pre-push hook 会再次运行全量门禁与构建；**最新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准，不预写新 run 已通过**。
+> 当前阶段（2026-12-25）：第六轮“订单生命周期兼容性与一致性修复”在本机 `feature/order-lifecycle-date-consistency`
+> 分支完成实现：默认开关下已取消订单删除恢复为统一弹窗内的旧 `soft_delete`；旧软删除补齐提成/明细财务保护；
+> 幂等重放按入口限定落库动作并修复跨 Locale 原因摘要；直客付款提示覆盖修改状态/删除/恢复原完成弹窗与 `OrderEdit`；
+> 测试环境模板显式关闭两个生命周期开关。详细门禁、提交/CI 与环境状态见[项目状态](project-status.md)顶部；
+> 决策见 [ADR-0017（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
+> 第五轮及更早历史记录（含原因策略、无到院历史单撤销与 PR #88 两轮 CI 失败修复）保留在项目状态与 ADR-0016，未删除。
 > 尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production（UAT/Production 均未操作）。
-> 决策见 [ADR-0016（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)；完整验证记录见[项目状态](project-status.md)顶部。
 
 | 文档 | 用途 | 权威程度与维护责任 |
 |---|---|---|
@@ -22,7 +22,7 @@
 
 ## 架构决策
 
-当前共 16 份 Accepted ADR（`0001`–`0016`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
+当前共 17 份 Accepted ADR（`0001`–`0017`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
 
 - [ADR 目录与模板](adr/README.md)
 - [ADR-0001：Laravel 13 基础](adr/0001-laravel-13-foundation.md)
@@ -41,7 +41,7 @@
 - [ADR-0014：月结与订单并发互斥、更正/回滚失败关闭与报表缓存一致性（Accepted）](adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)
 - [ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界（Accepted）](adr/0015-unsettled-order-status-transition.md)
 - [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
-- [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
+- [ADR-0017：订单生命周期第六轮兼容性、幂等与直客提示一致性（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)
 
 ## 模块实现
 
