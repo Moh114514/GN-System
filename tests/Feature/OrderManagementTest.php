@@ -822,6 +822,12 @@ class OrderManagementTest extends TestCase
     public function test_admin_can_cancel_soft_delete_restore_and_reopen_pending_order(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
+        // The unified delete modal is driven by the combined-actions switch;
+        // CI's isolated environment does not inherit the developer .env flags.
+        config([
+            'order_lifecycle.recovery_enabled' => true,
+            'order_lifecycle.combined_actions_enabled' => true,
+        ]);
         $user = User::factory()->create();
         $admin = User::factory()->create(['is_super_admin' => true, 'two_factor_confirmed_at' => now()]);
         $institution = Institution::query()->firstOrFail();
@@ -997,6 +1003,10 @@ class OrderManagementTest extends TestCase
     public function test_non_admin_cannot_read_recycle_bin_or_deleted_order_detail(): void
     {
         $this->seed(PhaseTwoReferenceDataSeeder::class);
+        config([
+            'order_lifecycle.recovery_enabled' => true,
+            'order_lifecycle.combined_actions_enabled' => true,
+        ]);
         $admin = User::factory()->create(['is_super_admin' => true, 'two_factor_confirmed_at' => now()]);
         $user = User::factory()->create();
         $institution = Institution::query()->firstOrFail();
