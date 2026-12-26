@@ -604,6 +604,17 @@ final readonly class OrderManagementWorkspace
     }
 
     /**
+     * Identify whether a request id already produced a recorded lifecycle
+     * operation on this order. Presentation uses it only to decide whether a
+     * submit belongs to the replay path; the gateway still validates the
+     * stored action, payload hash, actor and current permissions.
+     */
+    public function recordedOperationAction(int $orderId, string $requestId): ?string
+    {
+        return $this->statusTransitions->recordedOperationAction($orderId, $requestId);
+    }
+
+    /**
      * Server-side impact preview for the order edit form. Mirrors the gateway's
      * financial-field rule so the direct payment-gap notice only appears when
      * saving really voids/rebuilds a direct commission.

@@ -279,6 +279,7 @@ return [
         'legacy_classification_B_NEEDS_REVIEW' => '수동 확인 필요(B_NEEDS_REVIEW)',
         'legacy_classification_C_BLOCKED' => '차단 항목 있음, 먼저 처리 필요(C_BLOCKED)',
         'action_unavailable' => '현재 주문에서는 이 작업을 수행할 수 없습니다.',
+        'state_changed_refresh_required' => '주문이 삭제되었거나 상태가 변경되었습니다. 새로고침 후 최신 주문 정보를 확인하세요.',
     ],
     'preview' => [
         'fields' => [

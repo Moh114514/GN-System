@@ -44,6 +44,10 @@
         </div>
     </section>
 
+    @if (! empty($stalePage))
+        <div class="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-test="state-changed-notice">{{ __('orders.detail.state_changed_refresh_required') }}</div>
+    @endif
+
     @if ($locked)
         <div class="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" data-test="lock-reasons">
             <p class="font-medium">{{ __('orders.detail.lock_reasons_title') }}</p>

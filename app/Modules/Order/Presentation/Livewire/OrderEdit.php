@@ -94,20 +94,17 @@ class OrderEdit extends Component
         $this->expectedUpdatedAt = (string) ($this->orderDetails['updated_at'] ?? '');
         $this->requestId = (string) Str::uuid();
         $this->reasonCode = '';
-        $this->refreshCommissionPreview($workspace);
-        $this->refreshDirectCommissionPreview($workspace);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function updatedOccurredOn(OrderManagementWorkspace $workspace): void
     {
-        $this->refreshCommissionPreview($workspace);
-        $this->refreshDirectCommissionPreview($workspace);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function updatedItems(OrderManagementWorkspace $workspace): void
     {
-        $this->refreshCommissionPreview($workspace);
-        $this->refreshDirectCommissionPreview($workspace);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function addItem(): void
@@ -123,7 +120,7 @@ class OrderEdit extends Component
         ];
     }
 
-    public function removeItem(int $index): void
+    public function removeItem(int $index, OrderManagementWorkspace $workspace): void
     {
         if (count($this->items) <= 1 || ! array_key_exists($index, $this->items)) {
             return;
@@ -131,6 +128,7 @@ class OrderEdit extends Component
 
         unset($this->items[$index]);
         $this->items = array_values($this->items);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function selectTreatmentProject(int $index): void
@@ -218,6 +216,12 @@ class OrderEdit extends Component
     public function render(): View
     {
         return view('livewire.orders.order-edit', ['order' => $this->orderDetails])->title(__('orders.edit_title'));
+    }
+
+    private function refreshFinancialPreviews(OrderManagementWorkspace $workspace): void
+    {
+        $this->refreshCommissionPreview($workspace);
+        $this->refreshDirectCommissionPreview($workspace);
     }
 
     private function refreshCommissionPreview(OrderManagementWorkspace $workspace): void

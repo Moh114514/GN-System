@@ -376,11 +376,24 @@ class OrderDetail extends Component
             return;
         }
 
+        $recorded = $workspace->recordedOperationAction($this->orderId, $this->requestId);
+        if ($recorded !== null) {
+            $this->submitRecordedStatusTransition($workspace, $target);
+
+            return;
+        }
+
         $occurredOn = trim($this->occurredOn);
         $panelDate = $occurredOn !== '' && $this->isValidDate($occurredOn) ? $occurredOn : null;
         $this->forgetPanel();
         $panel = $this->panelFor($target, $panelDate);
 
+        if (($panel['trashed'] ?? false) === true
+            || (string) ($panel['current_status'] ?? '') !== (string) ($this->orderDetails['status'] ?? '')) {
+            $this->handleStatusStateChanged($workspace);
+
+            return;
+        }
         if (($panel['locked'] ?? false) === true) {
             $lockReasons = $this->lockReasons($panel);
             $this->addError('targetStatus', $lockReasons[0] ?? __('settlements.errors.order_in_settlement'));
@@ -618,6 +631,48 @@ class OrderDetail extends Component
         $this->resetValidation();
         $this->deleteError = '';
 
+        $recorded = $workspace->recordedOperationAction($this->orderId, $this->requestId);
+        if ($recorded !== null) {
+            $deleteAction = match ($recorded) {
+                'deleted' => 'soft_delete',
+                'delete_with_effects' => 'delete_with_effects',
+                default => null,
+            };
+            if ($deleteAction === null) {
+                $this->requestId = (string) Str::uuid();
+                $this->deleteError = __('order_lifecycle.errors.idempotency_conflict');
+                Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $this->deleteError]));
+
+                return;
+            }
+            $code = trim($this->deleteReasonCode);
+            $data = new OrderActionData(
+                orderId: $this->orderId,
+                expectedVersion: $this->expectedVersion,
+                requestId: $this->requestId,
+                reasonCode: $code === '' ? null : $code,
+                reason: trim($this->deleteReason),
+                actorId: $this->actorId(),
+                ipAddress: request()->ip(),
+            );
+
+            try {
+                $workspace->deleteOrder($data);
+            } catch (AuthorizationException $exception) {
+                throw $exception;
+            } catch (DomainException $exception) {
+                $this->requestId = (string) Str::uuid();
+                $this->deleteError = $exception->getMessage();
+                Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
+
+                return;
+            }
+
+            $this->afterDeleteSuccess($workspace, $deleteAction);
+
+            return;
+        }
+
         if (($this->orderDetails['deleted_at'] ?? null) !== null || ($this->orderDetails['can_delete'] ?? false) !== true) {
             $this->deleteError = __('orders.detail.action_unavailable');
 
@@ -625,6 +680,13 @@ class OrderDetail extends Component
         }
 
         $panel = $this->deletePanelFor();
+        $staleStatus = is_string($panel['before_status'] ?? null)
+            && $panel['before_status'] !== (string) ($this->orderDetails['status'] ?? '');
+        if (($panel['state_changed'] ?? false) === true || ($panel['trashed'] ?? false) === true || $staleStatus) {
+            $this->handleDeleteStateChanged($workspace);
+
+            return;
+        }
         if (($panel['visible'] ?? false) !== true || ($panel['locked'] ?? false) === true) {
             $this->deleteError = __('orders.detail.action_unavailable');
 
@@ -690,16 +752,7 @@ class OrderDetail extends Component
             return;
         }
 
-        $this->resetDeleteForm();
-        $this->requestId = (string) Str::uuid();
-        $loaded = $this->refreshAfterMutation($workspace);
-        Flux::toast(variant: 'success', text: $deleteAction === 'soft_delete'
-            ? __('orders.messages.soft_deleted')
-            : __('orders.messages.deleted_with_effects'));
-        Flux::modal('delete-order-modal')->close();
-        if (! $loaded) {
-            $this->redirectRoute('orders.index', navigate: true);
-        }
+        $this->afterDeleteSuccess($workspace, $deleteAction);
     }
 
     // ---------------------------------------------------------------------
@@ -709,7 +762,9 @@ class OrderDetail extends Component
     public function restoreOrder(OrderManagementWorkspace $workspace): void
     {
         $this->resetValidation();
-        if (($this->orderDetails['deleted_at'] ?? null) === null || ($this->orderDetails['can_restore'] ?? false) !== true) {
+        $recorded = $workspace->recordedOperationAction($this->orderId, $this->requestId);
+        if ($recorded === null
+            && (($this->orderDetails['deleted_at'] ?? null) === null || ($this->orderDetails['can_restore'] ?? false) !== true)) {
             Flux::toast(variant: 'danger', text: __('orders.detail.action_unavailable'));
 
             return;
@@ -734,7 +789,11 @@ class OrderDetail extends Component
 
         $this->requestId = (string) Str::uuid();
         $loaded = $this->refreshAfterMutation($workspace);
-        Flux::toast(variant: 'success', text: __('orders.messages.restored'));
+        if ($loaded && ($this->orderDetails['deleted_at'] ?? null) !== null) {
+            Flux::toast(variant: 'danger', text: $this->stateChangedMessage());
+        } else {
+            Flux::toast(variant: 'success', text: __('orders.messages.restored'));
+        }
         if (! $loaded) {
             $this->redirectRoute('orders.index', navigate: true);
         }
@@ -780,6 +839,13 @@ class OrderDetail extends Component
         $this->resetValidation();
         $this->restoreError = '';
 
+        $recorded = $workspace->recordedOperationAction($this->orderId, $this->requestId);
+        if ($recorded !== null) {
+            $this->submitRecordedRestoreOriginal($workspace);
+
+            return;
+        }
+
         if (($this->orderDetails['deleted_at'] ?? null) === null || ($this->orderDetails['can_restore'] ?? false) !== true) {
             $this->restoreError = __('orders.detail.action_unavailable');
 
@@ -787,6 +853,11 @@ class OrderDetail extends Component
         }
 
         $panel = $this->restorePanelFor();
+        if (($panel['state_changed'] ?? false) === true) {
+            $this->handleRestoreStateChanged($workspace);
+
+            return;
+        }
         if (($panel['available'] ?? false) !== true || ($panel['visible'] ?? false) !== true) {
             $this->restoreError = __('orders.detail.action_unavailable');
 
@@ -866,6 +937,141 @@ class OrderDetail extends Component
         }
     }
 
+    /**
+     * Replay path for a recorded restore-original request: the order may
+     * already be active again, so the restore panel precheck is skipped and
+     * the gateway validates the stored action, payload hash, actor and permissions.
+     */
+    private function submitRecordedRestoreOriginal(OrderManagementWorkspace $workspace): void
+    {
+        $code = trim($this->restoreReasonCode);
+        $data = new OrderActionData(
+            orderId: $this->orderId,
+            expectedVersion: $this->expectedVersion,
+            requestId: $this->requestId,
+            reasonCode: $code === '' ? null : $code,
+            reason: trim($this->restoreReason),
+            actorId: $this->actorId(),
+            ipAddress: request()->ip(),
+        );
+
+        try {
+            $workspace->restoreCompletion($data);
+        } catch (AuthorizationException $exception) {
+            throw $exception;
+        } catch (DomainException $exception) {
+            $this->requestId = (string) Str::uuid();
+            $this->restoreError = $exception->getMessage();
+            Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
+
+            return;
+        }
+
+        $this->resetRestoreForm();
+        $this->requestId = (string) Str::uuid();
+        $loaded = $this->refreshAfterMutation($workspace);
+        $restoredCompleted = $loaded
+            && ($this->orderDetails['deleted_at'] ?? null) === null
+            && (string) ($this->orderDetails['status'] ?? '') === 'completed';
+        if ($loaded && ! $restoredCompleted) {
+            $this->restoreError = $this->stateChangedMessage();
+            Flux::toast(variant: 'danger', text: $this->restoreError);
+        } else {
+            Flux::toast(variant: 'success', text: __('orders.messages.restored_original'));
+        }
+        Flux::modal('restore-completion-modal')->close();
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
+
+    /**
+     * Replay path for a recorded status transition request: skip panel and
+     * form prechecks, let the service/gateway validate the recorded action,
+     * target, payload, actor and permissions, then verify the final state.
+     */
+    private function submitRecordedStatusTransition(OrderManagementWorkspace $workspace, string $target): void
+    {
+        $evidence = [];
+        if ($target === 'completed' && (count($this->communicationScreenshots) + count($this->settlementReceipts)) > 0) {
+            try {
+                $evidence = [
+                    ...$this->evidence($this->communicationScreenshots, 'communication_screenshot'),
+                    ...$this->evidence($this->settlementReceipts, 'settlement_receipt'),
+                ];
+            } catch (DomainException $exception) {
+                $this->statusTransitionError = $exception->getMessage();
+                Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
+
+                return;
+            }
+        }
+        $arrivedAt = null;
+        $arrivedRaw = trim($this->appointmentArrivedAt);
+        if ($target === 'completed' && $arrivedRaw !== '') {
+            try {
+                $arrivedAt = CarbonImmutable::parse($arrivedRaw, (string) config('app.timezone', 'Asia/Shanghai'));
+            } catch (Throwable) {
+                $arrivedAt = null;
+            }
+        }
+        $reasonCode = trim($this->reasonCode);
+        $occurredOn = trim($this->occurredOn);
+        $selectedAppointment = trim($this->selectedAppointmentId);
+        $data = new OrderStatusChangeData(
+            orderId: $this->orderId,
+            targetStatus: $target,
+            expectedVersion: $this->expectedVersion,
+            requestId: $this->requestId,
+            reasonCode: $reasonCode === '' ? null : $reasonCode,
+            reason: trim($this->reason),
+            actorId: $this->actorId(),
+            ipAddress: request()->ip(),
+            occurredOn: $target === 'completed' && $occurredOn !== '' ? $occurredOn : null,
+            evidence: $target === 'completed' ? $evidence : [],
+            appointmentId: $target === 'completed' && ctype_digit($selectedAppointment) ? (int) $selectedAppointment : null,
+            appointmentArrivedAt: $target === 'completed' ? $arrivedAt : null,
+        );
+
+        try {
+            $workspace->changeStatus($data);
+        } catch (AuthorizationException $exception) {
+            throw $exception;
+        } catch (DomainException $exception) {
+            $this->requestId = (string) Str::uuid();
+            $message = $exception->getMessage();
+            if ($message === $this->stateChangedMessage()) {
+                $this->resetStatusForm();
+                $this->statusTransitionError = $message;
+                Flux::toast(variant: 'danger', text: $message);
+                Flux::modal('order-status-modal')->close();
+
+                return;
+            }
+            $this->statusTransitionError = $message;
+            Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $message]));
+
+            return;
+        }
+
+        $this->resetStatusForm();
+        $this->requestId = (string) Str::uuid();
+        $loaded = $this->refreshAfterMutation($workspace);
+        $reached = $loaded
+            && ($this->orderDetails['deleted_at'] ?? null) === null
+            && (string) ($this->orderDetails['status'] ?? '') === $target;
+        if ($loaded && ! $reached) {
+            $this->statusTransitionError = $this->stateChangedMessage();
+            Flux::toast(variant: 'danger', text: $this->statusTransitionError);
+        } else {
+            Flux::toast(variant: 'success', text: __('orders.messages.status_changed'));
+        }
+        Flux::modal('order-status-modal')->close();
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Render
     // ---------------------------------------------------------------------
@@ -886,9 +1092,10 @@ class OrderDetail extends Component
             $this->currentOccurredOnForPanel(),
         );
         $locked = ($statusPanel['locked'] ?? false) === true;
-        $canEdit = ! $deleted && ! $locked && (bool) ($order['can_edit'] ?? false);
-        $canChangeStatus = ! $deleted && ($statusPanel['can_change_status'] ?? false) === true;
-        $canDelete = ! $deleted && (bool) ($order['can_delete'] ?? false);
+        $stalePage = ! $deleted && ($statusPanel['trashed'] ?? false) === true;
+        $canEdit = ! $deleted && ! $stalePage && ! $locked && (bool) ($order['can_edit'] ?? false);
+        $canChangeStatus = ! $deleted && ! $stalePage && ($statusPanel['can_change_status'] ?? false) === true;
+        $canDelete = ! $deleted && ! $stalePage && (bool) ($order['can_delete'] ?? false);
         $canRestore = $deleted && (bool) ($order['can_restore'] ?? false);
 
         $deletePanel = $canDelete && ! $locked ? $this->deletePanelFor() : [];
@@ -910,6 +1117,9 @@ class OrderDetail extends Component
             || $statusSelected !== null
             || $this->statusTransitionError !== ''
             || $this->getErrorBag()->has('targetStatus');
+        if ($stalePage) {
+            $statusBodyVisible = false;
+        }
         $statusVisibleKeys = $deleted || $locked
             ? []
             : (is_array($statusPanel['visible_targets'] ?? null) ? array_values(array_filter($statusPanel['visible_targets'], 'is_string')) : []);
@@ -1058,6 +1268,7 @@ class OrderDetail extends Component
             'canUploadEvidence' => (bool) ($order['can_upload_evidence'] ?? false),
             'locked' => $locked,
             'lockReasons' => $locked ? $this->lockReasons($statusPanel) : [],
+            'stalePage' => $stalePage,
             'moreMenuVisible' => $moreMenuVisible,
             'deleteVisible' => $deleteVisible,
             'deleteAllowed' => $deleteAllowed,
@@ -1220,6 +1431,78 @@ class OrderDetail extends Component
     // ---------------------------------------------------------------------
     // Panel / cache helpers
     // ---------------------------------------------------------------------
+
+    private function stateChangedMessage(): string
+    {
+        return (string) __('orders.detail.state_changed_refresh_required');
+    }
+
+    private function afterDeleteSuccess(OrderManagementWorkspace $workspace, string $deleteAction): void
+    {
+        $this->resetDeleteForm();
+        $this->requestId = (string) Str::uuid();
+        $loaded = $this->refreshAfterMutation($workspace);
+        $isDeletedNow = $loaded && ($this->orderDetails['deleted_at'] ?? null) !== null;
+        if (! $loaded || $isDeletedNow) {
+            Flux::toast(variant: 'success', text: $deleteAction === 'soft_delete'
+                ? __('orders.messages.soft_deleted')
+                : __('orders.messages.deleted_with_effects'));
+        } else {
+            $this->deleteError = $this->stateChangedMessage();
+            Flux::toast(variant: 'danger', text: $this->deleteError);
+        }
+        Flux::modal('delete-order-modal')->close();
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
+
+    private function handleDeleteStateChanged(OrderManagementWorkspace $workspace): void
+    {
+        $this->resetDeleteForm();
+        $this->requestId = (string) Str::uuid();
+        $message = $this->stateChangedMessage();
+        $loaded = $this->refreshAfterMutation($workspace);
+        if ($loaded) {
+            $this->deleteError = $message;
+        }
+        Flux::toast(variant: 'danger', text: $message);
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
+
+    private function handleStatusStateChanged(OrderManagementWorkspace $workspace): void
+    {
+        $this->resetStatusForm();
+        $this->requestId = (string) Str::uuid();
+        $message = $this->stateChangedMessage();
+        $loaded = $this->refreshAfterMutation($workspace);
+        if ($loaded) {
+            $this->statusTransitionError = $message;
+        }
+        Flux::toast(variant: 'danger', text: $message);
+        Flux::modal('order-status-modal')->close();
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
+
+    private function handleRestoreStateChanged(OrderManagementWorkspace $workspace): void
+    {
+        $this->resetRestoreForm();
+        $this->requestId = (string) Str::uuid();
+        $message = $this->stateChangedMessage();
+        $loaded = $this->refreshAfterMutation($workspace);
+        if ($loaded) {
+            $this->restoreError = $message;
+        }
+        Flux::toast(variant: 'danger', text: $message);
+        Flux::modal('restore-completion-modal')->close();
+        if (! $loaded) {
+            $this->redirectRoute('orders.index', navigate: true);
+        }
+    }
 
     /** @return array<string, mixed> */
     private function panelFor(?string $targetStatus = null, ?string $occurredOn = null): array

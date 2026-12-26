@@ -81,7 +81,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
     public function updatePending(OrderUpdateData $data, int $actorId, ?string $ipAddress): int
     {
-        $orderId = DB::transaction(function () use ($data, $actorId, $ipAddress): int {
+        $replayed = false;
+        $orderId = DB::transaction(function () use ($data, $actorId, $ipAddress, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $extraScopes = [];
@@ -128,6 +129,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 OrderReasonPolicy::hashText($reasonCode, $reasonText),
             );
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
 
@@ -406,7 +409,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $orderId;
     }
@@ -417,7 +422,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
     public function cancel(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, false);
@@ -432,6 +438,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['cancelled'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'cancel', $context);
@@ -478,14 +486,17 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
 
     public function reopen(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, false);
@@ -500,6 +511,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['reopened'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'reopen', $context);
@@ -546,14 +559,17 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
 
     public function softDelete(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, true);
@@ -569,6 +585,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, $code, $legacyReason ?? $text, [], $legacyReason !== null);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['deleted'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'delete', $context);
@@ -620,14 +638,17 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
 
     public function restore(int $orderId, int $actorId, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $ipAddress, $expectedVersion, $requestId): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($orderId, $actorId, $ipAddress, $expectedVersion, $requestId, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, true);
@@ -642,6 +663,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->buildPayloadHash($action, (int) $order->id, $expected, $actorId, null, $legacyReason ?? '', [], $legacyReason !== null);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['restored'], $hashFor, $context);
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'restore', $context);
@@ -687,7 +710,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
@@ -712,7 +737,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
     public function rollbackCompleted(int $orderId, int $actorId, string $reason, ?string $ipAddress, ?string $expectedVersion = null, ?string $requestId = null, ?string $reasonCode = null, ?int $appointmentId = null, ?CarbonImmutable $appointmentArrivedAt = null): int
     {
-        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, $appointmentId, $appointmentArrivedAt): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($orderId, $actorId, $reason, $ipAddress, $expectedVersion, $requestId, $reasonCode, $appointmentId, $appointmentArrivedAt, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($actorId, $context);
             $lockedScopes = $this->lockOrderScope($orderId, false);
@@ -731,6 +757,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             ], $legacyReason !== null);
             $replay = $this->replayFor($order, $actorId, $resolvedRequestId, ['rollback_completed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             app(OrderAccessScope::class)->authorize($order, 'rollback_completed', $context);
@@ -816,14 +844,17 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
 
     public function voidCompleted(OrderActionData $data): int
     {
-        $id = DB::transaction(function () use ($data): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($data, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($data->actorId, $context);
             $lockedScopes = $this->lockOrderScope($data->orderId, false);
@@ -839,6 +870,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
             $replay = $this->replayFor($order, $data->actorId, $requestId, ['void_completed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             $prefix = AccessContext::businessPrefix((string) $order->source_type);
@@ -931,14 +964,17 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
 
     public function deleteWithEffects(OrderActionData $data): int
     {
-        $id = DB::transaction(function () use ($data): int {
+        $replayed = false;
+        $id = DB::transaction(function () use ($data, &$replayed): int {
             $context = $this->access->current();
             $this->assertActor($data->actorId, $context);
             $lockedScopes = $this->lockOrderScope($data->orderId, true);
@@ -954,6 +990,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
             $replay = $this->replayFor($order, $data->actorId, $requestId, ['delete_with_effects'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
             if ($replay !== null) {
+                $replayed = true;
+
                 return $replay;
             }
             $prefix = AccessContext::businessPrefix((string) $order->source_type);
@@ -1078,7 +1116,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             return (int) $order->id;
         });
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
@@ -1091,7 +1131,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     {
         $storedPaths = [];
         try {
-            $id = DB::transaction(function () use ($data, &$storedPaths): int {
+            $replayed = false;
+            $id = DB::transaction(function () use ($data, &$storedPaths, &$replayed): int {
                 $context = $this->access->current();
                 $this->assertActor($data->actorId, $context);
                 $preview = Order::withTrashed()->find($data->orderId);
@@ -1122,26 +1163,28 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                         || ($data->occurredOn !== null && trim($data->occurredOn) !== '' && trim($data->occurredOn) !== $snapshotOriginalOccurredOn));
                 // Reason resolution depends on the historical classification and
                 // financial diff, so classify before validating the reason. A
-                // successful first completion has no restorable snapshot left on
-                // replay; the recorded operation keeps its null-code request valid.
+                // recorded first completion replays with its original reason-less
+                // payload even when a later rollback left a new completion
+                // snapshot behind; a new request still follows the snapshot path.
+                $firstCompletionReplay = $this->isFirstCompletionReplay((int) $order->id, $requestId);
                 $classification = $snapshot !== null
                     ? ['kind' => 'snapshot']
                     : $this->completionHistory->classify((int) $order->id);
-                $firstCompletion = $snapshot === null
-                    && ($classification['kind'] === 'never_completed'
-                        || ($classification['kind'] === 'legacy_audit_no_snapshot'
-                            && $this->isFirstCompletionReplay((int) $order->id, $requestId)));
+                $firstCompletion = $firstCompletionReplay
+                    || ($snapshot === null && $classification['kind'] === 'never_completed');
                 [$code, $text] = $this->resolveReason(
                     'complete_existing',
                     $data->reason,
                     $data->reasonCode,
                     firstCompletion: $firstCompletion,
                     backfill: $data->appointmentArrivedAt !== null,
-                    financialCorrection: $financialChanged,
+                    financialCorrection: $financialChanged && ! $firstCompletionReplay,
                 );
                 $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
                 $replay = $this->replayFor($order, $data->actorId, $requestId, ['complete_existing', 'reconfirmed'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
                 if ($replay !== null) {
+                    $replayed = true;
+
                     return $replay;
                 }
 
@@ -1502,7 +1545,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             throw $exception;
         }
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }
@@ -1515,7 +1560,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
     {
         $storedPaths = [];
         try {
-            $id = DB::transaction(function () use ($data, &$storedPaths): int {
+            $replayed = false;
+            $id = DB::transaction(function () use ($data, &$storedPaths, &$replayed): int {
                 $context = $this->access->current();
                 $this->assertActor($data->actorId, $context);
                 $preview = Order::withTrashed()->find($data->orderId);
@@ -1545,6 +1591,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 $hashFor = fn (string $action, ?string $legacyReason = null): string => $this->actionHash($data, $action, $expected, $code, $text, $legacyReason);
                 $replay = $this->replayFor($order, $data->actorId, $requestId, ['restore_completion', 'restore_original'], $hashFor, $context, $code, OrderReasonPolicy::hashText($code, $text));
                 if ($replay !== null) {
+                    $replayed = true;
+
                     return $replay;
                 }
                 $prefix = AccessContext::businessPrefix((string) $order->source_type);
@@ -1817,7 +1865,9 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             throw $exception;
         }
-        ReportDataVersion::bumpAfterCommit();
+        if (! $replayed) {
+            ReportDataVersion::bumpAfterCommit();
+        }
 
         return $id;
     }

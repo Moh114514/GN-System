@@ -12,6 +12,7 @@ use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Order\Infrastructure\Models\OrderLifecycleSnapshot;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -45,21 +46,26 @@ final readonly class OrderStatusTransitionService
     ];
 
     /**
-     * Operation rows store the audit action name; map them back to the gateway
-     * action so an idempotent replay of a successful transition can reach the
-     * gateway's replay/hash check even though the order already has the target
-     * status (target === current status on retry).
+     * Operation rows store the audit action name; map each recorded action to
+     * the gateway action and the target status it represented. A historical
+     * request replay is only valid when the requested target matches the
+     * recorded target, even when the order has moved on to a later state.
      *
-     * @var array<string, string>
+     * restore_original is intentionally absent: changeStatus never accepts a
+     * trashed order, and the trashed restore path is handled by
+     * restoreOriginal/restoreCompletion. Reusing such a request id through
+     * changeStatus is an idempotency conflict.
+     *
+     * @var array<string, array{action: string, target: string}>
      */
     private const REPLAY_ACTION_MAP = [
-        'cancelled' => 'cancel',
-        'reopened' => 'reopen',
-        'rollback_completed' => 'rollback_completed',
-        'void_completed' => 'void_completed',
-        'complete_existing' => 'complete_existing',
-        'reconfirmed' => 'complete_existing',
-        'restore_completion' => 'restore_completion',
+        'cancelled' => ['action' => 'cancel', 'target' => 'cancelled'],
+        'reopened' => ['action' => 'reopen', 'target' => 'pending'],
+        'rollback_completed' => ['action' => 'rollback_completed', 'target' => 'pending'],
+        'void_completed' => ['action' => 'void_completed', 'target' => 'cancelled'],
+        'complete_existing' => ['action' => 'complete_existing', 'target' => 'completed'],
+        'reconfirmed' => ['action' => 'complete_existing', 'target' => 'completed'],
+        'restore_completion' => ['action' => 'restore_completion', 'target' => 'completed'],
     ];
 
     /** Blockers that can be supplied on the same panel. */
@@ -191,18 +197,18 @@ final readonly class OrderStatusTransitionService
      */
     public function deletePanel(int $orderId): array
     {
-        $order = Order::query()->findOrFail($orderId);
+        $order = Order::withTrashed()->findOrFail($orderId);
         $this->access->authorize($order, 'view');
         $from = (string) $order->status;
-        $facts = $this->guard->facts($order);
-        $lockedBlockers = OrderStatusGuard::blockersForFacts($facts);
         $base = [
             'visible' => false,
             'allowed' => false,
             'action' => null,
-            'locked' => $lockedBlockers !== [],
-            'locked_blockers' => $lockedBlockers,
-            'lock_facts' => $lockedBlockers === [] ? [] : $this->lockFacts($facts),
+            'trashed' => $order->trashed(),
+            'state_changed' => $order->trashed(),
+            'locked' => false,
+            'locked_blockers' => [],
+            'lock_facts' => [],
             'hard_blockers' => [],
             'supplementable_blockers' => [],
             'reason_required' => false,
@@ -213,6 +219,15 @@ final readonly class OrderStatusTransitionService
             'before_status' => $from,
             'impact' => [],
         ];
+        if ($order->trashed()) {
+            return $base;
+        }
+
+        $facts = $this->guard->facts($order);
+        $lockedBlockers = OrderStatusGuard::blockersForFacts($facts);
+        $base['locked'] = $lockedBlockers !== [];
+        $base['locked_blockers'] = $lockedBlockers;
+        $base['lock_facts'] = $lockedBlockers === [] ? [] : $this->lockFacts($facts);
         if ($lockedBlockers !== []) {
             return $base;
         }
@@ -261,11 +276,32 @@ final readonly class OrderStatusTransitionService
 
     /**
      * Execute the unified delete entry with the action resolved server-side
-     * from the order state, feature switches and recorded operation (replay).
+     * from a recorded operation (replay) or the current state and switches.
      */
     public function delete(OrderActionData $data): int
     {
-        $action = $this->resolveDeleteAction($data->orderId, $data->requestId);
+        $stored = $this->recordedOperationAction($data->orderId, $data->requestId);
+        if ($stored !== null) {
+            if ($stored === 'deleted') {
+                return $this->lifecycle->softDelete(
+                    $data->orderId,
+                    $data->actorId,
+                    $data->reason,
+                    $data->ipAddress,
+                    trim($data->expectedVersion) === '' ? null : $data->expectedVersion,
+                    $data->requestId,
+                    $data->reasonCode,
+                );
+            }
+            if ($stored === 'delete_with_effects') {
+                return $this->lifecycle->deleteWithEffects($data);
+            }
+
+            throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
+        }
+
+        $order = Order::withTrashed()->find($data->orderId);
+        $action = $order === null ? null : OrderLifecycleActionEvaluator::resolveDeleteAction($order);
         if ($action === 'soft_delete') {
             return $this->lifecycle->softDelete(
                 $data->orderId,
@@ -284,26 +320,6 @@ final readonly class OrderStatusTransitionService
         throw new DomainException(__('order_lifecycle.errors.invalid_state'));
     }
 
-    private function resolveDeleteAction(int $orderId, string $requestId): ?string
-    {
-        $requestId = trim($requestId);
-        if ($requestId !== '') {
-            $stored = OrderLifecycleSnapshot::query()
-                ->where('operation_id', $requestId)
-                ->where('order_id', $orderId)
-                ->value('action');
-            if ($stored === 'deleted') {
-                return 'soft_delete';
-            }
-            if ($stored === 'delete_with_effects') {
-                return 'delete_with_effects';
-            }
-        }
-        $order = Order::withTrashed()->find($orderId);
-
-        return $order === null ? null : OrderLifecycleActionEvaluator::resolveDeleteAction($order);
-    }
-
     /**
      * Modal data for restoring a deleted order's original completion snapshot.
      *
@@ -312,10 +328,13 @@ final readonly class OrderStatusTransitionService
     public function restorePanel(int $orderId): array
     {
         $order = Order::withTrashed()->findOrFail($orderId);
+        $this->access->authorize($order, 'view');
         $base = [
             'available' => false,
             'visible' => false,
             'allowed' => false,
+            'trashed' => $order->trashed(),
+            'state_changed' => ! $order->trashed(),
             'locked' => false,
             'locked_blockers' => [],
             'hard_blockers' => [],
@@ -394,8 +413,13 @@ final readonly class OrderStatusTransitionService
      */
     public function changeStatus(OrderStatusChangeData $data): int
     {
-        $order = Order::query()->findOrFail($data->orderId);
-        if ($order->trashed() || $order->record_status !== 'active') {
+        $order = Order::withTrashed()->findOrFail($data->orderId);
+        if ($order->trashed()) {
+            $this->access->authorize($order, 'view');
+
+            throw new DomainException(__('orders.detail.state_changed_refresh_required'));
+        }
+        if ($order->record_status !== 'active') {
             throw new DomainException(__('order_lifecycle.errors.invalid_state'));
         }
         $this->access->authorize($order, 'view');
@@ -405,21 +429,17 @@ final readonly class OrderStatusTransitionService
             throw new DomainException(__('order_lifecycle.errors.invalid_state'));
         }
 
-        if ($target === $from) {
-            // A retry of an already-applied transition: resolve the recorded
-            // action for this request id and let the gateway replay it (or
-            // reject a different payload with idempotency_conflict).
-            $priorAction = OrderLifecycleSnapshot::query()
-                ->where('order_id', $data->orderId)
-                ->where('operation_id', $data->requestId)
-                ->value('action');
-            if (! is_string($priorAction) || $priorAction === '') {
-                throw new DomainException(__('order_lifecycle.errors.invalid_state'));
-            }
-            $action = self::REPLAY_ACTION_MAP[$priorAction] ?? null;
-            if ($action === null) {
+        // A recorded request is replayed before any new-transition planning:
+        // the order may have moved on after the original operation, so the
+        // stored action and its target — not the current state — decide
+        // whether this is a legal retry or a conflicting reuse.
+        $priorAction = $this->recordedOperationAction($data->orderId, $data->requestId);
+        if ($priorAction !== null) {
+            $replay = self::REPLAY_ACTION_MAP[$priorAction] ?? null;
+            if ($replay === null || $replay['target'] !== $target) {
                 throw new DomainException(__('order_lifecycle.errors.idempotency_conflict'));
             }
+            $action = $replay['action'];
             $firstCompletion = $priorAction === 'complete_existing';
             $resolved = OrderReasonPolicy::resolve(
                 $data->reasonCode,
@@ -432,6 +452,10 @@ final readonly class OrderStatusTransitionService
             $normalized = $this->normalizedData($data, $resolved, $action);
 
             return $this->dispatch($normalized, $action);
+        }
+
+        if ($target === $from) {
+            throw new DomainException(__('order_lifecycle.errors.invalid_state'));
         }
 
         $plan = $this->plan($order, $target, $data->occurredOn);
@@ -453,6 +477,23 @@ final readonly class OrderStatusTransitionService
         $normalized = $this->normalizedData($data, $resolved, $action);
 
         return $this->dispatch($normalized, $action);
+    }
+
+    /**
+     * Resolve the recorded lifecycle action for one request id on this order.
+     */
+    public function recordedOperationAction(int $orderId, string $requestId): ?string
+    {
+        $requestId = trim($requestId);
+        if ($requestId === '' || ! Str::isUuid($requestId)) {
+            return null;
+        }
+        $stored = OrderLifecycleSnapshot::query()
+            ->where('order_id', $orderId)
+            ->where('operation_id', $requestId)
+            ->value('action');
+
+        return is_string($stored) && $stored !== '' ? $stored : null;
     }
 
     private function dispatch(OrderStatusChangeData $data, string $action): int

@@ -279,6 +279,7 @@ return [
         'legacy_classification_B_NEEDS_REVIEW' => '需人工核查（B_NEEDS_REVIEW）',
         'legacy_classification_C_BLOCKED' => '存在阻断项，需先处理（C_BLOCKED）',
         'action_unavailable' => '当前订单不支持该操作。',
+        'state_changed_refresh_required' => '订单已被删除或状态已变化，请刷新后查看最新订单信息。',
     ],
     'preview' => [
         'fields' => [
