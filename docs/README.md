@@ -5,13 +5,12 @@
 
 ## 当前事实
 
-> 当前阶段（2026-12-25）：第六轮“订单生命周期兼容性与一致性修复”在本机 `feature/order-lifecycle-date-consistency`
-> 分支完成实现：默认开关下已取消订单删除恢复为统一弹窗内的旧 `soft_delete`；旧软删除补齐提成/明细财务保护；
-> 幂等重放按入口限定落库动作并修复跨 Locale 原因摘要；直客付款提示覆盖修改状态/删除/恢复原完成弹窗与 `OrderEdit`；
-> 测试环境模板显式关闭两个生命周期开关。详细门禁、提交/CI 与环境状态见[项目状态](project-status.md)顶部；
-> 决策见 [ADR-0017（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
-> 第五轮及更早历史记录（含原因策略、无到院历史单撤销与 PR #88 两轮 CI 失败修复）保留在项目状态与 ADR-0016，未删除。
-> 尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production（UAT/Production 均未操作）。
+> 当前阶段（2026-12-26）：第七轮“订单操作异常重试与财务预览一致性修复”在本机 `feature/order-lifecycle-date-consistency`
+> 分支完成：旧页面删除/状态重试直达网关幂等重放并新增状态变化刷新提示；`changeStatus()` 校验历史请求目标状态并优先识别已记录操作；
+> `OrderEdit` 删除收费明细后刷新直客/代理商财务预览；合法重放不再额外失效报表缓存版本。本轮为缺陷修复，无新增 ADR、migration、
+> 环境变量、权限键或依赖；R7-06 手动标准原因文本摘要歧义记录为已知限制暂不修改。详细门禁、提交/CI 与环境状态见
+> [项目状态](project-status.md)顶部；决策补充见 [ADR-0017（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
+> 第五轮及更早历史记录保留在项目状态与 ADR-0016/0017，未删除。尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
 
 | 文档 | 用途 | 权威程度与维护责任 |
 |---|---|---|

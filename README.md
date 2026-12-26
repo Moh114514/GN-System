@@ -1,5 +1,15 @@
 # GN-System CRM
 
+## 2026-12-26 订单操作异常重试与财务预览一致性修复（第七轮，本机分支，未发布）
+
+本机分支 `feature/order-lifecycle-date-consistency` 在第六轮基础上完成第七轮（缺陷修复，不新增业务功能、不新增 ADR/迁移/环境变量/权限键/依赖）：详细门禁、提交/CI 与环境状态见[项目状态](docs/project-status.md)顶部，决策补充见 [ADR-0017](docs/adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
+
+- **旧页面删除/状态重试**：删除成功后的旧 Livewire 页面使用同一 `requestId` 重试时，先识别已记录操作并直达网关幂等重放（不再在 `deletePanel()` 查询已删除订单时 404）；同 `requestId` 改载荷返回 `idempotency_conflict`；其他页面/用户先删除或使用新 `requestId` 重复删除时提示“订单已被删除或状态已变化，请刷新后查看最新订单信息。”并不写入；删除后恢复订单再收到旧删除请求不会再次删除；旧页面渲染也会显示刷新提示、不显示可操作入口。同样的页面预校验修复覆盖状态弹窗（取消/重开/回退/作废/重新确认/恢复完成）与已删除订单的恢复订单/恢复原完成状态弹窗。
+- **状态重放目标校验**：`REPLAY_ACTION_MAP` 集中记录动作与目标状态；`changeStatus()` 先按 `(order_id, operation_id)` 识别历史请求，目标不一致或动作/载荷冲突返回 `idempotency_conflict`，后续流转后重放原始请求不重复产生副作用；修复首次完成无原因请求在回退后再重放被原因校验提前阻断；合法重放不再触发额外报表缓存版本失效。
+- **编辑页财务预览**：`OrderEdit` 统一 `refreshFinancialPreviews()`，删除收费明细（`removeItem`）后立即刷新直客付款提示与代理商提成/差额预览；金额恢复原值后提示按实际影响消失；仍保留至少一条明细，不改变金额计算与保存事务规则。
+- **已知限制（R7-06 暂缓）**：`OrderReasonPolicy::hashText()` 会将任意受支持语言下与标准原因标签相同的用户手动输入归一为空，手动填写“信息误录”与未填写说明摘要相同；影响低，本轮仅记录，不修改历史快照/摘要格式或新增字段。
+- 本轮**无新增 migration、环境变量、权限键或依赖**，默认开关值不变；UAT/Production 未操作、未部署、未验收（本机结果不代表目标环境已验证）。
+
 ## 2026-12-25 订单生命周期兼容性与一致性修复（第六轮，本机分支，未发布）
 
 本机分支 `feature/order-lifecycle-date-consistency` 在第五轮基础上完成第六轮；决策见 [ADR-0017](docs/adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)，完整门禁、提交/CI 与目标环境状态见[项目状态](docs/project-status.md)顶部。

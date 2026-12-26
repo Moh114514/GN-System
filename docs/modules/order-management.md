@@ -1,5 +1,13 @@
 # 订单中心
 
+## 2026-12-26 第七轮：旧页面重试与编辑页财务预览（本机分支，未发布）
+
+本轮为缺陷修复，页面交互与业务动作矩阵不变；动作/重放细节见[订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)顶部第七轮小节。
+
+- **删除/状态/恢复弹窗旧页面重试**：已成功执行的删除请求在旧 Livewire 页面（旧 `orderDetails`/旧 `expectedVersion`/旧 `requestId`）再次提交时不再因重新查询已删除订单抛出 404，而是先识别已记录操作并直达网关幂等重放；同 `requestId` 改原因/说明等载荷返回 `idempotency_conflict`；其他页面/用户先删除或新 `requestId` 重复提交时，弹窗关闭、临时输入清空并提示“订单已被删除或状态已变化，请刷新后查看最新订单信息。”（中韩成对 `orders.detail.state_changed_refresh_required`），不写入；已删除订单恢复后收到旧删除请求不会再次删除，并提示最新状态；无回收站查看权限时删除成功后跳转订单中心，旧页面重试同样跳转且不重复写入。状态弹窗（取消/重开/回退/作废/重新确认/恢复完成）与恢复订单/恢复原完成弹窗存在相同根因的预校验阻断已一并修复，旧页面过期时显示 `data-test="state-changed-notice"` 并隐藏过期操作入口。
+- **编辑页删除收费明细后的财务预览**：`OrderEdit` 的 `removeItem()` 删除明细后立即按当前行金额合计重新计算代理商预计提成/差额与直客提成风险提示（`directCommissionPreview`）；删除直客已完成订单的非零金额明细即显示 `direct-payment-gap-hint`，把剩余行金额改回原订单总金额后提示按实际影响消失；仅修改备注/翻译等非财务字段不刷新；仍至少保留一条明细，金额仍为各行 `amount_krw` 合计（不改为数量×单价），保存时才由服务端事务正式校验与写入，删除后不保存不会改动数据库。
+- **测试**：新增 `OrderEditFinancialPreviewTest`（F01–F08）、`OrderDetailStateConsistencyTest`（旧页面重试/状态变化/失权/无回收站权限等）与 `OrderLifecycleReplayTest`（I01–I08）；详见[项目状态](../project-status.md)顶部。UAT/Production 未部署、未验收。
+
 ## 2026-12-25 第六轮：开关兼容、删除一致性、幂等与直客提示（本机分支，未发布）
 
 本节是 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 的页面与操作口径，修订下文第五/四/三轮关于删除入口、旧软删除、幂等提示与直客付款提示的表述；动作/财务边界见[订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)顶部第六轮小节。

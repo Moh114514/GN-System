@@ -2,6 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-12-25
+- 第七轮补充（2026-12-26）：补齐本 ADR 重放规则的落地细节——`REPLAY_ACTION_MAP` 同时约束目标状态并在 `changeStatus()` 新流转逻辑前识别历史请求；网关首次完成无原因历史重放在后续回退留有快照时仍可识别；Livewire 旧页面（删除/状态/恢复）在面板预检前识别已记录操作并直达网关重放，状态变化时提示刷新且不再 404；`OrderEdit` 删除收费明细后刷新财务预览；合法重放不触发额外报表缓存版本失效。本轮为缺陷修复，不改变本 ADR 边界，无新增 migration/环境变量/权限键/依赖；`OrderReasonPolicy::hashText()` 对“手动填写标准原因标签”与空说明的摘要歧义记录为已知限制，另行规划。
 - 关联：[ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)、[ADR-0014](0014-settlement-order-concurrency-and-fail-closed-guards.md)、[ADR-0015](0015-unsettled-order-status-transition.md)、[ADR-0016](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
 - 边界：本 ADR 修订 ADR-0015/0016 中关于“旧删除与组合删除适用条件”“删除财务保护覆盖范围”“幂等重放动作识别与原因文本摘要”“直客付款提示覆盖范围”的表述；不改动六方向动作矩阵、权限映射、快照账本、严格未结算守卫、原因必填矩阵、无到院历史单撤销边界、删除完成态快照校验、看板缓存 `v14` 与直客费率口径。**不新增 migration、权限键、环境变量或 Composer/npm 依赖；不改变两个生命周期开关默认值；不实现直客付款状态机或财务对账。**
 

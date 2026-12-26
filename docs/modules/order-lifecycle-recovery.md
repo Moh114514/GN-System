@@ -9,6 +9,17 @@
 （`ci:check`：docs 61/16、Pint 751 files、PHPStan 606/606、ModuleBoundary 1 passed、PHPUnit 960 passed/17,877 assertions；`npm run build` 597 modules、`BUILD_EXIT=0`；详见[项目状态](../project-status.md)顶部）；
 本轮已推送并更新既有 PR #88（不新建 PR；PR #88 open、未合并、mergeable=true；首次推送 head `f6ab0cf58e4c848102f799a6f1ccb3c122da5983`，依赖修复 `b8d5020` 已推送，测试修复提交本次推送后 head 前移，最新以 PR #88 为准；push 时 pre-push hook 已运行并通过：PHPUnit 960 passed/17,877 assertions 562.08s、npm build 597 modules 55.60s）。**CI 两轮失败均已定位并修复**：run 1 51708784095（head `f6ab0cf`）因新披露安全公告 `spomky-labs/pki-framework` 1.6.4 在 `Audit PHP dependencies` 步骤失败（非代码/测试失败），修复 1（锁文件升至 1.7.0，仅 `composer.lock` 1 个包，无 `composer.json` 变更）已在 run 2 的 audit step 验证通过；run 2 51713543585（head `b8d5020`，2026-12-25T03:19Z 完成）audit 通过，但 `Run CI Checks` 958 passed/17,860 assertions、2 failed 均在 `OrderManagementTest`（两旧 UI 用例未显式置生命周期开关，本机 `.env` true 而 CI `.env.testing` 默认 false 导致 `delete_with_effects` 未执行；属测试环境假设问题，非产品回归），修复 2 为两方法内显式 `config(['order_lifecycle.recovery_enabled'=>true,'order_lifecycle.combined_actions_enabled'=>true]);` 并定向复跑 2 passed/27 assertions，随本次提交推送（提交 hash 以 `git log` 为准），pre-push hook 会再次运行全量门禁与构建；最新 CI 结果以 PR #88 最新运行/lead 最终交付说明为准；UAT/Production 尚未部署、未迁移、未验收。
 
+## 2026-12-26 第七轮：旧页面重试、目标状态重放与编辑预览一致性（本机分支，未发布）
+
+本轮为缺陷修复，补充 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 的落地细节，不改变既有业务边界；无新增 migration、环境变量、权限键或依赖。
+
+- **页面层合法重试（R7-01）**：`OrderManagementWorkspace::recordedOperationAction()` / `OrderStatusTransitionService::recordedOperationAction()` 按 `(order_id, operation_id)` 查询已记录操作（仅用于识别重放路径；摘要、操作人、权限、目标和业务载荷仍由网关 `replayFor()`/`authorizeReplay()` 校验）。`OrderDetail::deleteOrder()`、`changeOrderStatus()`、`restoreOrder()`、`restoreOriginal()` 在面板/表单预检前识别已有操作并直达对应 workspace/gateway 重放；`deletePanel()` 使用 `withTrashed()` 并返回 `trashed`/`state_changed`，`restorePanel()` 返回 `trashed`/`state_changed` 并补齐 view 鉴权；`changeStatus()` 对 trashed 订单抛状态变化提示（不再 404/ModelNotFound）。旧页面与当前状态不一致（订单已被其他页面/用户删除、状态已变化或恢复后旧请求重试）时清理弹窗与临时输入、刷新或跳转订单中心，并提示新增中韩文案 `orders.detail.state_changed_refresh_required`（“订单已被删除或状态已变化，请刷新后查看最新订单信息。”）；旧页面 `render()` 检测到已删除订单时显示 `data-test="state-changed-notice"` 且不显示过期操作入口。
+- **历史重放目标状态校验（R7-03）**：`REPLAY_ACTION_MAP` 集中保存 `action` 与 `target`；`changeStatus()` 在 `target===from` 与新流转 `plan()` 之前先按 `(order_id, operation_id)` 识别历史请求：映射存在且目标与本次提交一致 → 按原动作解析原因并走网关重放；目标不一致或映射缺失（如把 `restore_original` 复用为 `complete_existing`/`restore_completion`）→ `idempotency_conflict`；无记录时才进入正常状态转换。订单后续流转后重放原始请求不重新执行副作用、不覆盖后续状态。网关 `completeExisting()` 对已记录的首次完成无原因请求在回退留有快照后仍按首次完成重放解析，新请求仍按快照重新确认校验。
+- **财务预览（R7-02）**：`OrderEdit` 统一 `refreshFinancialPreviews()`，`removeItem()` 删除收费明细后立即刷新直客付款提示与代理商预计提成/差额；金额恢复原值且消费日期未变时直客提示消失；保留最少一条明细、不改金额计算口径（各行 `amount_krw` 合计）与保存时事务校验。
+- **报表缓存版本**：网关各写入口仅在发生实际写入时调用 `ReportDataVersion::bumpAfterCommit()`；合法幂等重放与冲突不再触发额外缓存版本失效。
+- **已知限制（R7-06，暂缓）**：`OrderReasonPolicy::hashText()` 将受支持语言下与标准原因标签相同的文本归一为空，导致用户手动填写“信息误录”等标准标签与未填写说明得到相同摘要；影响低，本轮不修改历史快照/摘要格式或新增字段，后续如需严格区分用户原始说明与自动审计说明再独立规划。
+- **测试与验证**：新增 `OrderDetailStateConsistencyTest`（12）、`OrderLifecycleReplayTest`（8）、`OrderEditFinancialPreviewTest`（8）；完整门禁、前端构建、浏览器/视觉验收与目标环境状态见[项目状态](../project-status.md)顶部。UAT/Production 未部署、未验收。
+
 ## 2026-12-25 第六轮：开关兼容、删除财务一致性、幂等与直客提示（本机分支，未发布）
 
 本节是 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 的模块口径，修订下文第五/四/三轮关于删除动作开关解析、旧软删除财务保护、幂等动作/原因摘要与直客提示的表述。

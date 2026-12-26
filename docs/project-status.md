@@ -1,5 +1,32 @@
 # GN-System 项目状态
 
+## 2026-12-26 订单操作异常重试与财务预览一致性修复（第七轮，本机分支，未发布）
+
+- 本机分支 `feature/order-lifecycle-date-consistency` 工作区在第六轮（下方 2026-12-25 记录，保留不删）之后继续第七轮。
+  **当前状态：本机实现、定向回归、完整本地门禁、前端构建、依赖审计、浏览器与视觉验收均已完成并通过；本轮将提交并推送至既有 PR #88（不新建 PR）；最新提交 head、PR 与远端 CI 状态以 PR #88 最新运行和最终交付说明为准，本文不预写新 CI 已通过；尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。**
+  本轮为缺陷修复：**无新增 ADR、migration、环境变量、权限键、Composer/npm 依赖或缓存键**；两个生命周期开关默认值不变；`.env.testing.example` 与本地 `.env.testing` 保持两开关 `false`。
+- 决策补充见 [ADR-0017](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 第七轮补充；文档同步更新
+  [ADR-0017](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)、[文档导航](README.md)、[生命周期与恢复](modules/order-lifecycle-recovery.md)、
+  [订单中心](modules/order-management.md)、[上线手册](operations/order-lifecycle-date-rollout.md)（第 15 节与验收项 35–38）、
+  [完整运维手册](operations/operations-manual.md)、[小白运维指南](operations/beginner-operations-guide.md)与根目录 README。
+- **R7-01 页面层合法重试与状态变化提示**：`OrderStatusTransitionService::recordedOperationAction()`（按 `(order_id, operation_id)`，UUID 校验）经 `OrderManagementWorkspace::recordedOperationAction()` 暴露给页面；`OrderDetail::deleteOrder()`、`changeOrderStatus()`、`restoreOrder()`、`restoreOriginal()` 在面板/表单预检前识别已记录操作并直达 workspace/gateway 重放（摘要、目标、操作人、权限仍由 `replayFor()`/`authorizeReplay()` 校验）；`deletePanel()` 使用 `withTrashed()` 并返回 `trashed`/`state_changed`，`restorePanel()` 返回 `trashed`/`state_changed` 并补齐 view 鉴权，`changeStatus()` 对 trashed 订单抛状态变化提示而非 404；订单已被其他页面/用户删除、状态已变化或删除后恢复再收到旧删除请求时清理旧弹窗/临时输入、刷新或跳转订单中心并提示 `orders.detail.state_changed_refresh_required`（中韩成对）；旧页面 `render()` 检测已删除订单时显示 `data-test="state-changed-notice"`、隐藏过期操作入口与过期状态弹窗；无回收站权限删除后跳转订单中心，失去删除权限后重放被拒绝（403）。
+- **R7-02 编辑页删除收费明细财务预览**：`OrderEdit` 提取 `refreshFinancialPreviews()` 统一调用直客与代理预览，`mount`/`updatedOccurredOn`/`updatedItems`/`removeItem(int, OrderManagementWorkspace)` 使用；删除非零明细后立即显示直客提示/更新代理预计提成与差额，金额恢复原值且消费日期未变时提示消失；零金额明细、仅改备注、连续删除、只剩一条、删除后不保存不改数据库均覆盖；金额仍为各行 `amount_krw` 合计，未改计算与保存事务规则。
+- **R7-03 历史请求目标状态重放**：`REPLAY_ACTION_MAP` 集中保存 `action`+`target`；`changeStatus()` 在 `target===from`/`plan()` 前优先识别历史请求，目标不一致或映射缺失（含 `restore_original` 被复用为 `restore_completion`）返回 `idempotency_conflict`；后续流转后重放原始请求不重新执行副作用；网关 `completeExisting()` 对已记录首次完成无原因请求在回退留有快照后仍按首次完成重放解析；网关合法重放不再触发额外 `ReportDataVersion::bumpAfterCommit()`。
+- **R7-04 自动化测试**：新增 `OrderDetailStateConsistencyTest`（12 tests/77 assertions，旧页面删除/状态/恢复重试、同请求改载荷冲突、两页面先后删除、删除恢复后重放、旧页面渲染提示、无回收站权限、失权、状态后续流转）、`OrderLifecycleReplayTest`（8/92，I01–I08 含跨语言与缓存版本）、`OrderEditFinancialPreviewTest`（8/122，F01–F08）；全量 PHPUnit 从第六轮 970 passed/18,022 assertions 增至 **998 passed / 18,313 assertions**（+28 tests / +291 assertions）。
+- **R7-05 文档与发布前检查**：上述文档已同步；README 保持第七轮简要状态，详细记录集中在本文；UAT/Production 验收项已补入上线手册第 15 节与第 6 节 35–38。
+- **R7-06 已知限制（暂缓）**：`OrderReasonPolicy::hashText()` 将任一受支持语言下与标准原因标签相同的用户手动输入归一为空，导致手动填写“信息误录”与未填写说明使用相同摘要；影响低，本轮仅记录，不修改历史快照/摘要格式或新增数据库字段，后续如需严格区分用户原始说明与自动审计说明再独立规划。
+- **验证记录（本机，2026-12-26）**：
+  - **定向回归**：`OrderDetailStateConsistencyTest` 12/77、`OrderLifecycleReplayTest` 8/92、`OrderEditFinancialPreviewTest` 8/122；`OrderStatusTransitionTest` 45/6,990、`OrderStatusTransitionUiTest` 19/599、`OrderDetailRound5Test` 7/379、`OrderDetailActionsTest` 7/197、`OrderManagementTest` 23/198、`OrderLifecycleAccessTest` 3/115、`OrderRecoveryTest` 9/157、`OrderReasonPolicyTest` 9/103、`LocalizationCompletenessTest` 4/259、`OrderLifecycleConfigTest` 2/14 均通过。
+  - **完整门禁（显式 false 开关）**：`docker compose exec -T -e ORDER_LIFECYCLE_RECOVERY_ENABLED=false -e ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED=false app composer ci:check` → **CI_CHECK_EXIT=0**（日志 `.local-artifacts/round7-ci-final.log`，本地忽略）：测试数据库配置检查通过；docs `Documentation checks passed (60 Markdown files, 17 ADRs)`；Pint PASS **754 files**；PHPStan **606/606 [OK] No errors**；ModuleBoundary **1 passed (1 assertion)**；全量 PHPUnit **998 passed / 18,313 assertions**（565.87s；无失败/跳过）。
+  - **前端构建**：`docker compose exec -T vite … npm run build` → **BUILD_EXIT=0**（`✓ built in 1m 2s`；**597 modules transformed**；`public/build/assets/app-D2eQgep6.css` 303.26 kB/gzip 43.05 kB、`app-CjKT760K.js` 1,118.59 kB/gzip 370.71 kB；保留既有 >500 kB 提示）。
+  - **依赖安全审计**：`docker compose exec -T app composer audit` → `No security vulnerability advisories found.`；`docker compose exec -T vite npm audit --audit-level=high` → `found 0 vulnerabilities`。
+  - **本机浏览器与视觉验收**（仅本机 dev 临时数据，不提交、不代表 UAT/Production 验收）：
+    - 阶段 2（`/orders/{id}` 主应用，组合删除）：`node .local-artifacts/round7/browser/smoke-main.mjs` → **17/17 检查通过**：三浏览器（A/B/C）打开同一已完成直客订单；A 删除成功后 B 旧页面提交不 404 并刷新为已删除页且弹出“订单已被删除或状态已变化…”提示；C 旧页面交互渲染 `state-changed-notice` 并隐藏过期操作入口与状态弹窗；删除后恢复原完成弹窗显示 `direct-payment-gap-hint`（恢复专用文案）；随后恢复订单回到已取消；既有直客完成单 `#337` 编辑页删除明细后出现直客提示、改回原金额后提示消失；临时代理完成单编辑页删除明细后预览刷新为 6,000/9,000/-6,000 且不显示直客提示；0 console/page error、0 failed request、0 HTTP≥400、0 raw key。
+    - 阶段 0（`ORDER_LIFECYCLE_RECOVERY_ENABLED=false`、`ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED=false`，临时 8081 应用容器）：`node .local-artifacts/round7/browser/smoke-stage0.mjs` → **13/13 检查通过**：已取消订单显示“移入回收站”入口与旧软删除弹窗标题/描述、无直客提示、允许空原因删除、toast“订单已移入回收站”、已删除页徽标与原状态、恢复订单回已取消；0 console/page error 与网络异常。
+    - 视觉审查：已逐张查看关键截图（删除弹窗直客提示、旧页面状态变化提示、恢复原完成提示、直客编辑删除明细/金额恢复、代理编辑预览、阶段 0 软删除弹窗/已删除页/恢复页），布局、提示文案与按钮状态正常，无重叠/截断；截图位于忽略目录 `.local-artifacts/round7/browser/shots/`（不提交）。
+    - 本机 dev 临时数据：`acceptance.round6@example.invalid`（用户 46、角色 5）与 `【验收R7】` 前缀临时客户/订单（`#367`–`#372` 等）由本地脚本创建，仅存在于本机 `gn_system`，不提交、不涉及 UAT/Production。
+- **残余/限制**：**UAT/Production 未部署、未迁移、未验收**；本轮无新 migration/环境变量/依赖，沿用既有发布流程与阶段开关；目标环境的旧页面重试/状态变化提示、跨动作/跨语言目标重放、编辑页预览刷新、无回收站权限/失权、真实浏览器与移动端表现、备份恢复均未验证；直客付款缺口仍在（`active`/`voided` 不代表已付款/已追回，完整付款状态机/对账另立 ADR）；旧只读 `previewAction` 无 UI 提示；无到院历史单撤销后恢复仍要求真实到院与凭证；旧审计无快照只能只读核查、不自动恢复；`soft_delete` 仍只支持已取消订单；BD 跨季度更正、advisory lock 仅同一 PostgreSQL 实例等 ADR-0014 残余继续存在；R7-06 摘要歧义为已知限制；本机结果不代表 UAT/Production 已验证。
+
 ## 2026-12-25 订单生命周期兼容性与一致性修复（第六轮，本机分支，未发布）
 
 - 本机分支 `feature/order-lifecycle-date-consistency` 工作区在第五轮（下方 2026-12-24 记录，保留不删）之后继续第六轮。
