@@ -8,11 +8,23 @@
     </section>
 
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+        @if ($legacyDateMode)
+            <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100" data-test="legacy-date-notice">
+                {{ __('search.page.legacy_notice') }}
+            </div>
+        @endif
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <x-date-time-picker wire:model.live.debounce.400ms="completedFrom" :value="$completedFrom" :label="__('search.page.fields.completed_from')" />
-            <x-date-time-picker wire:model.live.debounce.400ms="completedTo" :value="$completedTo" :label="__('search.page.fields.completed_to')" />
-            <x-date-time-picker wire:model.live.debounce.400ms="timeFrom" :value="$timeFrom" mode="time" :label="__('search.page.fields.time_from')" />
-            <x-date-time-picker wire:model.live.debounce.400ms="timeTo" :value="$timeTo" mode="time" :label="__('search.page.fields.time_to')" />
+            <flux:select wire:model.live="dateField" :label="__('search.page.fields.date_field')">
+                <option value="occurred_on">{{ __('search.page.date_fields.occurred_on') }}</option>
+                <option value="created_at">{{ __('search.page.date_fields.created_at') }}</option>
+                <option value="completed_at">{{ __('search.page.date_fields.completed_at') }}</option>
+            </flux:select>
+            <x-date-time-picker wire:model.live.debounce.400ms="dateFrom" :value="$dateFrom" :label="__('search.page.fields.date_from')" />
+            <x-date-time-picker wire:model.live.debounce.400ms="dateTo" :value="$dateTo" :label="__('search.page.fields.date_to')" />
+            @if ($dateField !== 'occurred_on')
+                <x-date-time-picker wire:model.live.debounce.400ms="timeFrom" :value="$timeFrom" mode="time" :label="__('search.page.fields.time_from')" />
+                <x-date-time-picker wire:model.live.debounce.400ms="timeTo" :value="$timeTo" mode="time" :label="__('search.page.fields.time_to')" />
+            @endif
             <flux:select wire:model.live="customerId" :label="__('search.page.fields.customer')">
                 <option value="">{{ __('search.page.fields.all_customers') }}</option>
                 @foreach ($options['customers'] as $customer)
@@ -39,6 +51,8 @@
             <flux:input wire:model.live.debounce.400ms="amountMax" type="number" min="0" :label="__('search.page.fields.amount_max')" />
             <flux:input wire:model.live.debounce.400ms="passport" :label="__('search.page.fields.passport')" autocomplete="off" />
             <flux:select wire:model.live="sortField" :label="__('search.page.fields.sort_field')">
+                <option value="occurred_on">{{ __('search.page.fields.occurred_on') }}</option>
+                <option value="created_at">{{ __('search.page.fields.created_at') }}</option>
                 <option value="completed_at">{{ __('search.page.fields.completed_at') }}</option>
                 <option value="customer">{{ __('search.page.fields.customer') }}</option>
                 <option value="agent">{{ __('search.page.fields.agent') }}</option>
@@ -51,8 +65,11 @@
                 <option value="asc">{{ __('search.page.fields.ascending') }}</option>
             </flux:select>
         </div>
-        <div class="mt-4">
+        <div class="mt-4 flex flex-wrap items-center gap-3">
             <flux:button wire:click="clearFilters" variant="ghost">{{ __('search.page.clear') }}</flux:button>
+            @if ($dateField === 'occurred_on')
+                <span class="text-xs text-zinc-500 dark:text-zinc-400">{{ __('search.page.occurred_on_hint') }}</span>
+            @endif
         </div>
     </section>
 
@@ -67,12 +84,24 @@
         <div class="crm-table-wrap mt-4">
             <table class="crm-table">
                 <thead>
-                    <tr><th>{{ __('search.page.results.headers.completed_at') }}</th><th>{{ __('search.page.results.headers.customer') }}</th><th>{{ __('search.page.results.headers.agent') }}</th><th>{{ __('search.page.results.headers.project') }}</th><th>{{ __('search.page.results.headers.institution') }}</th><th>{{ __('search.page.results.headers.translator') }}</th><th>{{ __('search.page.results.headers.amount') }}</th></tr>
+                    <tr>
+                        <th>{{ __('search.page.results.headers.occurred_on') }}</th>
+                        <th>{{ __('search.page.results.headers.created_at') }}</th>
+                        <th>{{ __('search.page.results.headers.completed_at') }}</th>
+                        <th>{{ __('search.page.results.headers.customer') }}</th>
+                        <th>{{ __('search.page.results.headers.agent') }}</th>
+                        <th>{{ __('search.page.results.headers.project') }}</th>
+                        <th>{{ __('search.page.results.headers.institution') }}</th>
+                        <th>{{ __('search.page.results.headers.translator') }}</th>
+                        <th>{{ __('search.page.results.headers.amount') }}</th>
+                    </tr>
                 </thead>
                 <tbody>
                     @forelse ($result['rows'] as $row)
                         <tr>
-                            <td>{{ $row['completed_at'] }} @if ($row['completion_precision'] === 'date')<span class="text-xs text-zinc-400">{{ __('search.page.results.date_precision') }}</span>@endif</td>
+                            <td>{{ $row['occurred_on'] ?: '—' }}</td>
+                            <td>{{ $row['created_at'] ?: '—' }}</td>
+                            <td>{{ $row['completed_at'] ?: '—' }}</td>
                             <td><a href="{{ route('customers.show', $row['customer_id']) }}" class="font-semibold text-teal-700 hover:underline" wire:navigate>{{ $row['customer'] }}</a></td>
                             <td>{{ $row['agent'] }}</td>
                             <td>{{ $row['project'] }}</td>
@@ -81,7 +110,7 @@
                             <td>₩ {{ number_format($row['amount_krw']) }}</td>
                         </tr>
                     @empty
-                        <tr><td colspan="7" class="py-10 text-center text-zinc-500">{{ __('search.page.results.empty') }}</td></tr>
+                        <tr><td colspan="9" class="py-10 text-center text-zinc-500">{{ __('search.page.results.empty') }}</td></tr>
                     @endforelse
                 </tbody>
             </table>

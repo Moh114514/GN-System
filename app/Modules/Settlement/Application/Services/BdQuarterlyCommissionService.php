@@ -207,7 +207,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             throw new DomainException(__('settlements.bd_commission.errors.adjustment_reason_required'));
         }
         $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
-        if ($period->status === 'confirmed') {
+        if (in_array((string) $period->status, ['reviewed', 'confirmed'], true)) {
             throw new DomainException(__('settlements.bd_commission.errors.period_locked'));
         }
         if ($bdUserId !== null && ! $this->users->isEligible($bdUserId)) {
@@ -373,20 +373,79 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         int $actorId,
         ?string $ipAddress,
     ): void {
-        $item = BdQuarterlyCommissionItem::query()
-            ->with('quarterlyCommission')
-            ->where('order_id', $before->orderId)
-            ->whereHas('quarterlyCommission', fn ($query) => $query->where('status', 'confirmed'))
-            ->first();
-        if ($item === null || ! $item->quarterlyCommission instanceof BdQuarterlyCommission) {
-            return;
-        }
+        DB::transaction(function () use ($before, $after, $actorId, $ipAddress): void {
+            // Fail closed whenever this order already has any BD adjustment. A
+            // second automatic reversal would reverse the original confirmed
+            // item twice; manual follow-up is required instead.
+            $this->assertNoOrderAdjustment($before->orderId);
 
-        DB::transaction(function () use ($item, $after, $actorId, $ipAddress): void {
-            $sourcePeriod = $item->quarterlyCommission;
+            $initialItems = BdQuarterlyCommissionItem::query()
+                ->where('order_id', $before->orderId)
+                ->orderBy('id')
+                ->get();
+            if ($initialItems->isEmpty()) {
+                return;
+            }
+
+            // Lock every quarter that currently holds this order's items in a
+            // deterministic order, then re-read items and period statuses under
+            // the locks. This serializes concurrent corrections for the same
+            // order and prevents acting on a stale reviewed/confirmed snapshot.
+            $periodIds = $initialItems
+                ->pluck('quarterly_commission_id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->unique()
+                ->sort()
+                ->values()
+                ->all();
+            $lockedPeriods = BdQuarterlyCommission::query()
+                ->whereIn('id', $periodIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy(static fn (BdQuarterlyCommission $period): int => (int) $period->id);
+
+            $items = BdQuarterlyCommissionItem::query()
+                ->where('order_id', $before->orderId)
+                ->orderBy('id')
+                ->get()
+                ->filter(static fn (BdQuarterlyCommissionItem $item): bool => $lockedPeriods->has((int) $item->quarterly_commission_id))
+                ->values();
+            $confirmedItems = $items
+                ->filter(static fn (BdQuarterlyCommissionItem $item): bool => $lockedPeriods->get((int) $item->quarterly_commission_id)?->status === 'confirmed')
+                ->values();
+            if ($confirmedItems->isEmpty()) {
+                // Draft/generated sources are recalculated on generation; a
+                // reviewed-only source must not be written by an order correction.
+                return;
+            }
+            $hasReviewedSource = $items->contains(
+                static fn (BdQuarterlyCommissionItem $item): bool => $lockedPeriods->get((int) $item->quarterly_commission_id)?->status === 'reviewed',
+            );
+            if ($confirmedItems->count() > 1 || $hasReviewedSource) {
+                throw new DomainException(__('settlements.bd_commission.errors.correction_source_ambiguous'));
+            }
+
+            /** @var BdQuarterlyCommissionItem $item */
+            $item = $confirmedItems->first();
+            /** @var BdQuarterlyCommission $sourcePeriod */
+            $sourcePeriod = $lockedPeriods->get((int) $item->quarterly_commission_id);
+            if ($sourcePeriod->status !== 'confirmed') {
+                return;
+            }
+
+            // Re-check after locking the source quarter so a concurrent first
+            // correction that committed while we waited is observed.
+            $this->assertNoOrderAdjustment($before->orderId);
+
             $sourceStart = CarbonImmutable::parse($sourcePeriod->quarter_start);
             $targetStart = $sourceStart->addMonths(3)->startOfQuarter();
             $target = $this->draftPeriod($targetStart);
+
+            // A second barrier after the target lock: only one automatic
+            // correction may ever be attached to an order.
+            $this->assertNoOrderAdjustment($before->orderId);
+
             $new = $after === null ? null : $this->contribution($after);
             $sameQuarter = $after !== null
                 && $after->occurredOn->startOfQuarter()->isSameDay($sourceStart->startOfQuarter());
@@ -536,11 +595,18 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
                     'currency' => 'KRW',
                 ]);
             }
-            if ($existing->status !== 'confirmed') {
+            if (! in_array((string) $existing->status, ['reviewed', 'confirmed'], true)) {
                 return $existing;
             }
 
             $candidateStart = $candidateStart->addMonths(3)->startOfQuarter();
+        }
+    }
+
+    private function assertNoOrderAdjustment(int $orderId): void
+    {
+        if (BdCommissionAdjustment::query()->where('source_order_id', $orderId)->exists()) {
+            throw new DomainException(__('settlements.bd_commission.errors.order_already_adjusted'));
         }
     }
 
@@ -612,6 +678,12 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         string $reason,
         int $actorId,
     ): void {
+        if (in_array((string) $target->status, ['reviewed', 'confirmed'], true)) {
+            throw new DomainException(__('settlements.bd_commission.errors.period_locked'));
+        }
+        if ((string) $sourcePeriod->status !== 'confirmed') {
+            throw new DomainException(__('settlements.bd_commission.errors.period_locked'));
+        }
         if ($amountKrw === 0) {
             return;
         }

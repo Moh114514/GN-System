@@ -39,6 +39,8 @@ return [
             'attribution_missing' => '주문 :order_id 에 불변 BD 업무 귀속 스냅샷이 없어 분기 인센티브를 생성할 수 없습니다.',
             'rule_missing' => ':date 에 적용되는 BD 인센티브 규칙 버전이 없습니다.',
             'date_invalid' => '날짜 형식은 YYYY-MM-DD여야 합니다.',
+            'order_already_adjusted' => '이 주문에는 이미 BD 분기 조정 기록이 있어 자동으로 다시 수정할 수 없습니다. 관련 조정을 먼저 확인하고 수동으로 처리하세요.',
+            'correction_source_ambiguous' => '이 주문이 여러 검토/확정 BD 분기 상세에 동시에 포함되어 상계 원본을 하나로 특정할 수 없습니다. 분기 기록을 먼저 수동으로 확인하세요.',
         ],
         'audit' => ['rule_created' => 'BD 인센티브 규칙 버전 생성', 'generated' => 'BD 분기 인센티브 생성', 'reviewed' => 'BD 분기 인센티브 검토', 'confirmed' => 'BD 분기 인센티브 확정', 'adjusted' => 'BD 분기 인센티브 수동 조정', 'corrected' => 'BD 분기 주문 수정 차액 기록'],
     ],
@@ -147,6 +149,7 @@ return [
         'status_corrected' => '정산 상태 수동 수정', 'generation_recovered' => '정산 과거 생성 상태를 대상 제외로 검증',
         'recovery_batch_created' => '정산 복구 배치 생성 및 재생성',
         'commission_corrected' => '주문 프로모션 비용을 과거 스냅샷 기준으로 수정했습니다',
+        'commission_restored' => '주문 프로모션 비용을 기존 확정 스냅샷 기준으로 복원했습니다',
     ],
     'documents' => [
         'title' => '에이전시 월말 정산서', 'unknown' => '알 수 없음', 'unknown_agent' => '알 수 없는 에이전시',
@@ -183,8 +186,8 @@ return [
         'summary' => '이번 달 수수료 요약', 'monthly_performance' => '담당자 월간 실적', 'details' => '주문 수수료 상세',
         'order_id' => '주문 번호', 'multiple_rates' => '복수 요율', 'unknown_owner' => '담당자 미지정',
         'rate' => '수수료율', 'order_amount' => '주문 금액 KRW', 'commission' => '수수료 금액 KRW', 'channel' => '직접 고객 채널', 'completed_at' => '완료 시각', 'status' => '상태', 'active' => '유효', 'voided' => '무효화됨', 'empty' => '직접 고객 수수료 기록이 없습니다.',
-        'errors' => ['rate_missing' => '주문 완료일에 적용되는 직접 고객 수수료율이 없습니다. 먼저 규칙을 설정하세요.', 'rate_out_of_range' => '직접 고객 수수료율은 0%에서 100% 사이여야 합니다.', 'reason_required' => '직접 고객 수수료 규칙을 저장하려면 사유를 입력해야 합니다.', 'period_invalid' => '수수료 규칙 종료일은 시작일보다 빠를 수 없습니다.', 'effective_date_exists' => '해당 적용일의 직접 고객 수수료 규칙이 이미 있습니다.', 'void_reason_required' => '직접 고객 수수료를 무효화하려면 사유를 입력해야 합니다.'],
-        'audit' => ['rate_saved' => '직접 고객 수수료 규칙 저장', 'commission_created' => '직접 고객 주문 수수료 계산', 'commission_voided' => '직접 고객 주문 수수료 무효화'],
+        'errors' => ['rate_missing' => '주문 완료일에 적용되는 직접 고객 수수료율이 없습니다. 먼저 규칙을 설정하세요.', 'rate_out_of_range' => '직접 고객 수수료율은 0%에서 100% 사이여야 합니다.', 'reason_required' => '직접 고객 수수료 규칙을 저장하려면 사유를 입력해야 합니다.', 'period_invalid' => '수수료 규칙 종료일은 시작일보다 빠를 수 없습니다.', 'effective_date_exists' => '해당 적용일의 직접 고객 수수료 규칙이 이미 있습니다.', 'void_reason_required' => '직접 고객 수수료를 무효화하려면 사유를 입력해야 합니다.', 'multiple_active' => '해당 주문에 유효한 직접 고객 수수료 기록이 여러 개 있어 자동 처리를 중단했습니다. 중복 기록을 먼저 확인하고 정리하세요.', 'active_conflict' => '해당 주문에 유효한 직접 고객 수수료 기록이 있지만 담당자, 요율 또는 금액이 이번 계산과 일치하지 않아 덮어쓰기를 중단했습니다.', 'snapshot_invalid' => '원본 직접 고객 수수료 스냅샷이 없거나 최초 등록, 담당자, 요율, 원래 금액과 일치하지 않아 복원할 수 없습니다. 현재 요율을 적용하지 않았습니다.'],
+        'audit' => ['rate_saved' => '직접 고객 수수료 규칙 저장', 'commission_created' => '직접 고객 주문 수수료 계산', 'commission_voided' => '직접 고객 주문 수수료 무효화', 'commission_restored' => '직접 고객 주문 수수료를 기존 스냅샷 기준으로 복원'],
     ],
     'failure_fallbacks' => ['agent_code' => '알 수 없음', 'agent_name' => '에이전시가 없거나 삭제되었습니다.'],
 ];

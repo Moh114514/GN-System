@@ -47,6 +47,17 @@
             <flux:button wire:click="export('html')" size="sm" variant="ghost">HTML</flux:button>
         </div>
         @if ($rangeError)<p class="crm-dashboard-error">{{ $rangeError }}</p>@endif
+        @php
+            $missingOccurredOn = data_get($snapshot, 'diagnostics.missing_occurred_on');
+        @endphp
+        @if (is_array($missingOccurredOn) && ((int) ($missingOccurredOn['orders'] ?? 0)) > 0)
+            <p class="mt-2 w-full rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100" data-test="missing-occurred-on-notice">
+                {{ __('dashboard.panels.missing_occurred_on', [
+                    'orders' => number_format((int) $missingOccurredOn['orders']),
+                    'amount' => number_format((int) ($missingOccurredOn['amount_krw'] ?? 0)),
+                ]) }}
+            </p>
+        @endif
     </section>
 
     @if ($snapshot !== [])
@@ -79,7 +90,7 @@
             $settlement = $snapshot['panels']['settlement_progress'] ?? null;
             $rangeFrom = \Carbon\CarbonImmutable::parse($snapshot['range']['from'])->setTimezone('Asia/Shanghai')->toDateString();
             $rangeTo = \Carbon\CarbonImmutable::parse($snapshot['range']['to'])->setTimezone('Asia/Shanghai')->toDateString();
-            $reportRange = ['completedFrom' => $rangeFrom, 'completedTo' => $rangeTo];
+            $reportRange = ['dateField' => 'occurred_on', 'dateFrom' => $rangeFrom, 'dateTo' => $rangeTo];
             $institutionRevenue = $snapshot['charts']['institution_revenue'] ?? [];
             $institutionRevenueTotal = array_sum(array_column($institutionRevenue, 'value'));
             $institutionRevenueMax = max(1, ...array_column($institutionRevenue ?: [['value' => 0]], 'value'));

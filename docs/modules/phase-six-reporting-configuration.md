@@ -1,5 +1,52 @@
 # Phase 6 多维查询、数据看板与配置中心
 
+## 2026-12-23 未结算状态自由更正对报表口径的影响（第四轮，本机分支，未发布）
+
+第四轮“未结算订单状态自由更正”决策见 [ADR-0015](../adr/0015-unsettled-order-status-transition.md)。
+本轮**不改变**经营日期字段、`date_field` 白名单、默认 `occurred_on`、9 列导出格式、`_export_meta`/`_authorization_manifest`、
+看板缓存 `v14` 键或 `occurred_on` 统计口径；本机实现与完整门禁已通过（详见[项目状态](../project-status.md)顶部），UAT/Production 未验证。
+
+- **完成/取消集合变化按统一口径重算**：`pending → completed`、`cancelled → completed` 只有在通过到院、凭证、消费日、直客费率/提成快照等既有校验后才成为有效完成订单，
+  报表/看板沿用“有效完成且 `occurred_on` 非空”的统一谓词；`completed → pending`/`completed → cancelled` 等不再计入。无业务差异的 `snapshot` 恢复按原快照消费日、
+  原负责人与原费率恢复；有差异的重新确认保留原首次登记时间与原费率依据，只按既有更正规则处理显式确认的消费日/金额并留痕；
+  不会把旧审计无快照历史当作首次完成去套用当前日期/当前费率。首次完成以本次确认形成的真实消费日/登记事实为准。
+- **缺消费日与完成时间口径不变**：缺 `occurred_on` 的完成订单仍不纳入默认经营统计；`completed_at` 仍按 `completion_precision` 解释且不改历史值；
+  `cancelled → completed` 的首次完成路径若从有效关联到院日推导消费日，必须等于到院日（上海自然日），不会凭空补造消费日。
+- **缓存失效沿用提交后版本**：六方向写成功后继续通过 `ReportDataVersion::bumpAfterCommit()` 在最外层事务提交后递增共享数据版本，
+  使看板 `v14` 快照失效；不给状态转换新增缓存键、不直接清缓存、不改变 `diagnostics.missing_occurred_on` 或 `interval_repeat_customers`。
+- **直客提成看板/费率不变**：直客提成仍按首次登记时点与快照选择费率/归属月份；回退/作废保留旧 `voided`、恢复按快照新增 `active`，
+  直客提成看板与“首次登记时间”字段继续按既有规则读取；完整直客付款/对账状态不在报表与看板范围（缺口见 ADR-0015 第 6 条）。
+- 回归范围覆盖 `ReportDateConsistencyTest`、`ReportRegistrationTimezoneTest`、`ReportCacheInvalidationTest`、`DashboardTest`、
+`PhaseSixReportingConfigurationTest` 及既有提成/月结回归；第四轮本机新增/调整测试与完整门禁已通过，失败基线复现记录见[项目状态](../project-status.md)顶部。
+
+## 2026-12-22 经营日期口径、看板缓存与导出口径（本机，未发布）
+
+本节覆盖下文较早日期中“默认按成交/登记时间”“看板营收按 `completed_at`”“缓存键 `v13`”等历史描述，
+字段字典见[订单经营日期字段字典](order-date-field-dictionary.md)，决策见
+[ADR-0013](../adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md) 与
+[ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。
+
+- 多维查询、全局搜索、保存查询和同步/排队导出新增 `date_field` 白名单 `occurred_on | created_at | completed_at`，默认 `occurred_on`；
+  日期范围按 `Asia/Shanghai` 自然日。`occurred_on` 为纯日期并拒绝时段；`created_at` 按上海墙钟范围+时段；
+  `completed_at` 按 `completion_precision=date` 只按登记日期过滤、`datetime` 按原始 UTC 墙钟范围和时段过滤并展示 `Y-m-d H:i`（不二次 `+8`）；
+  日期边界和时段统一使用 `(completed_at AT TIME ZONE 'UTC')` 表达式，查询结果不随 PostgreSQL 会话时区（UTC 或 Asia/Shanghai）漂移。
+  旧 URL/旧保存查询/旧排队导出（无 `date_field` 且含 `completed_from/to`）按 `completed_at` 兼容并提示；非法 `date_field`、非法时间和 `occurred_on` 带时段均拒绝。
+- 查询结果与导出统一为 9 列：消费日期、创建时间、首次登记时间、客户、来源/代理商、项目、机构、翻译、金额 KRW；直客显示“直客”，
+  受限代理商与缺失代理商分别显示且不泄露名称。分页、计数和导出共用同一规范化 DTO；默认排序 `occurred_on desc, created_at desc, id desc`（支持字段排序时追加 `id desc` 保证稳定）。
+- 导出写入口径版本 `_date_contract_version=2`、`_timezone=Asia/Shanghai`、`date_field` 到 `criteria_snapshot`，并在 `data_snapshot._export_meta`
+  和 `_authorization_manifest` 记录实际筛选与授权订单范围；旧队列导出按版本 1 登记口径稳定解释并保留原文件。
+- 看板营收、成交订单、月趋势、代理商销售排名、推广费月份、区间/累计复购和生命周期累计改用 `occurred_on`（缺消费日不静默补值）；
+  待结算、月结进度仍按截至日/批次口径，机构销售额保持 `occurred_on`。快照 `diagnostics.missing_occurred_on` 单列缺消费日数量、金额和有权限查看的订单 ID；
+  `interval_repeat_customers` 暴露区间复购供快照消费。
+- 看板缓存键升级为 `report:dashboard:v14:{ReportDataVersion}:{sha256(range|asOf|fingerprint)}`，TTL 为配置刷新秒数（最低 30 秒）；
+  共享数据版本在订单/提成/结算写成功及导出强制刷新时递增，缓存值保持语言无关，Locale 不进入 key。
+  写路径版本递增改为 `ReportDataVersion::bumpAfterCommit()`：只在最外层事务提交后失效缓存，回滚或嵌套 savepoint 回滚不失效；
+  历史导入提交/回滚也递增版本。缓存异常只记录 warning，不影响已提交业务。
+  `config/cache.php` 显式允许 Redis 反序列化看板快照 DTO 与 `CarbonImmutable`，修复看板快照在 Redis 缓存上读回不完整对象的既有问题。
+- 看板下钻链接显式携带 `dateField=occurred_on&dateFrom/To`；旧 `completedFrom/To` 仍被查询页兼容映射。本机验证见
+  `ReportDateConsistencyTest`、`ReportRegistrationTimezoneTest`、`ReportDataVersionTransactionTest`、`ReportCacheInvalidationTest`、`DashboardTest`、`PhaseSixReportingConfigurationTest` 及既有回归测试；
+  UAT/Production 未部署。
+
 ## 2026-10-30 v0.8.0-rc.2 UAT 部署与验收状态
 
 客户来源占比已调整为环图与来源明细布局，并包含来源及客户总列表下钻；RC2 已离线部署到 UAT，用户于 2026-10-30 22:28（+08:00）确认 UAT 验收通过。
@@ -27,14 +74,14 @@ Phase 6 提供以已完成订单为事实的固定 9 维 AND 查询、最近导�
 - 一级页面为 `/reports/search`，所有启用中的内部用户可访问。
 - 顶部搜索回车进入统一结果页，同时展示客户和已完成订单项目；超级管理员还会看到
   代理商结果。下拉菜单继续保留按客户、订单项目和代理商定向搜索的入口。
-- 筛选维度为成交日期区间、成交时段、客户、代理商、施术项目、机构、翻译姓名、
-  成交金额区间和护照号；全部为 AND。
+- 筛选维度为日期字段（默认消费日期 `occurred_on`，可选创建时间 `created_at`/首次登记时间 `completed_at`）、日期区间、时段
+  （仅非 `occurred_on` 字段）、客户、代理商、施术项目、机构、翻译姓名、成交金额区间和护照号；全部为 AND。
 - 施术项目筛选同时匹配订单摘要和 `order_items.project_snapshot`，一单多项目时任一明细均可命中。
 - 护照号由 Customer 使用现有规范化 HMAC 盲索引精确定位，不解密扫描、不返回敏感
   字段。结果默认每页 50 条，只允许成交时间、客户、代理商、项目、机构和金额排序。
-- `completed_at` 保存真实成交时间，`completion_precision` 区分历史 `date` 与新
-  数据 `datetime`；历史 `completed_on` 按 Asia/Shanghai 当地日期零点回填，当前
-  版本继续双写旧列以支持镜像回退。
+- `completed_at` 保存首次正式登记时点，`completion_precision` 区分历史 `date` 与新
+  数据 `datetime`；历史 `completed_on` 继续双写旧列以支持镜像回退。2026-12-22 起不重写历史混合时区值，
+  查询/展示按精度与上海墙钟解释，详见本页顶部与字段字典。
 - 多维查询页面不再显示常用查询入口，既有 report_saved_queries 数据暂不删除，需另行
   确定归档或迁移方案。结果不超过同步阈值时直接生成并下载，超过阈值时进入队列；
   导出使用私有磁盘、创建者下载授权、SHA-256 和 24 小时过期清理。
@@ -74,8 +121,8 @@ Phase 6 提供以已完成订单为事实的固定 9 维 AND 查询、最近导�
 除以到期提醒总数；待结算金额排除已结清结算单覆盖的推广费。客户数、有效成交订单数、直客提成
 和权限可见能力随快照返回。
 
-Dashboard 总营收、线上销售额和线下销售额均按 `completed_at`、`status=completed`、
-`record_status=active`、`amount_krw` 统计，并复用同一个 Order 报表范围。线上销售额对应
+Dashboard 总营收、线上销售额和线下销售额自 2026-12-22 起按 `occurred_on`、`status=completed`、
+`record_status=active`、`occurred_on IS NOT NULL`、`amount_krw` 统计（此前按 `completed_at`），并复用同一个 Order 报表范围。线上销售额对应
 `source_type=direct`，线下销售额对应 `source_type=agent`；这是直客/代理商业务线映射，
 不是客户获客渠道判断。超级管理员可看两项，BD 和客服只看权限范围内的代理商销售额，
 直客负责人只看本人权限范围内的直客销售额。不可见的渠道指标不进入对应快照和导出。
@@ -98,8 +145,8 @@ Dashboard 总营收、线上销售额和线下销售额均按 `completed_at`、`
 误导性的 0 值。客户统计统一使用 `customers.created_at` 系统建档时间；历史导入未提供可靠原始
 建档时间时，不推断或回写真实首次建档日期。
 
-Dashboard 快照缓存键为 `v13`，包含统计区间、业务日期和权限指纹。PDF/HTML 导出复用同一权限化
-快照，展示获准的渠道销售额、区间新增客户及管理员客户来源占比。
+Dashboard 快照缓存键为 `report:dashboard:v14:{ReportDataVersion}:{sha256(range|asOf|fingerprint)}`，包含统计区间、业务日期、
+权限指纹与共享数据版本。PDF/HTML 导出复用同一权限化快照，展示获准的渠道销售额、区间新增客户及管理员客户来源占比。
 
 ## 剩余业务模块改造（2026-10-25，当日状态：本地未发布）
 
@@ -149,7 +196,7 @@ SVG/表格快照，并保留相同区间、指标和快照生成时间。
 ## 总览数据下钻
 
 PR5 为经营总览的可下钻入口复用现有命名路由和页面权限：营收、复购率及月度营收/订单
-趋势进入多维查询并携带当前 `completedFrom`/`completedTo`；新增客户卡片按角色进入对应来源列表：直客负责人进入 `direct-customers.index`，客服和 BD 进入 `customers.index`，并携带 `createdFrom`/`createdTo`。超级管理员的新增客户统计包含代理商客户及直客，卡片保留合计展示但不链接单一来源列表；最近客户仍链接具体客户详情，直客经权限检查转到 `direct-customers.show`。客户列表的日期边界按 Asia/Shanghai 的自然日
+趋势进入多维查询并携带当前 `dateField=occurred_on&dateFrom=...&dateTo=...`（旧 `completedFrom`/`completedTo` 仍兼容并按登记口径映射）；新增客户卡片按角色进入对应来源列表：直客负责人进入 `direct-customers.index`，客服和 BD 进入 `customers.index`，并携带 `createdFrom`/`createdTo`。超级管理员的新增客户统计包含代理商客户及直客，卡片保留合计展示但不链接单一来源列表；最近客户仍链接具体客户详情，直客经权限检查转到 `direct-customers.show`。客户列表的日期边界按 Asia/Shanghai 的自然日
 解释；Dashboard 预设区间的下钻也按目标页面现有的日期粒度截止到所选结束日。代理商排行在超级管理员可见时进入对应代理商详情，提醒入口继续复用 Reminder 的
 可见范围，月结入口仅对超级管理员显示；BD 季度提成入口对超级管理员和 BD 开放，BD 只读自身
 归属。看板不新增数据库表、预聚合或权限模型。

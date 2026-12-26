@@ -11,6 +11,7 @@ use DomainException;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -42,10 +43,17 @@ class OrderEdit extends Component
 
     public string $reason = '';
 
+    public string $reasonCode = '';
+
+    public string $requestId = '';
+
     public string $expectedUpdatedAt = '';
 
     /** @var array<string, int|string|bool>|null */
     public ?array $commissionPreview = null;
+
+    /** @var array{financial_fields_changed: bool, direct_commission_affected: bool, owner_changed: bool}|null */
+    public ?array $directCommissionPreview = null;
 
     public string $commissionPreviewError = '';
 
@@ -84,17 +92,19 @@ class OrderEdit extends Component
             ];
         }
         $this->expectedUpdatedAt = (string) ($this->orderDetails['updated_at'] ?? '');
-        $this->refreshCommissionPreview($workspace);
+        $this->requestId = (string) Str::uuid();
+        $this->reasonCode = '';
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function updatedOccurredOn(OrderManagementWorkspace $workspace): void
     {
-        $this->refreshCommissionPreview($workspace);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function updatedItems(OrderManagementWorkspace $workspace): void
     {
-        $this->refreshCommissionPreview($workspace);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function addItem(): void
@@ -110,7 +120,7 @@ class OrderEdit extends Component
         ];
     }
 
-    public function removeItem(int $index): void
+    public function removeItem(int $index, OrderManagementWorkspace $workspace): void
     {
         if (count($this->items) <= 1 || ! array_key_exists($index, $this->items)) {
             return;
@@ -118,6 +128,7 @@ class OrderEdit extends Component
 
         unset($this->items[$index]);
         $this->items = array_values($this->items);
+        $this->refreshFinancialPreviews($workspace);
     }
 
     public function selectTreatmentProject(int $index): void
@@ -151,8 +162,13 @@ class OrderEdit extends Component
             'items.*.specification' => ['nullable', 'string', 'max:1000'],
             'items.*.notes' => ['nullable', 'string', 'max:5000'],
             'reason' => ['required', 'string', 'max:2000'],
+            'reasonCode' => ['required', 'string', 'in:duplicate,misentry,test,wrong_link,other'],
             'translatorName' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:5000'],
+        ], [
+            'reason.required' => __('orders.errors.reason_required'),
+            'reasonCode.required' => __('orders.errors.reason_code_required'),
+            'reasonCode.in' => __('orders.errors.invalid_reason_code'),
         ]);
 
         $items = array_map(static fn (array $item): array => [
@@ -182,13 +198,17 @@ class OrderEdit extends Component
                 items: $items,
                 reason: $this->reason,
                 expectedUpdatedAt: $this->expectedUpdatedAt,
+                requestId: $this->requestId,
+                reasonCode: $this->reasonCode,
             ), (int) Auth::id(), request()->ip());
         } catch (DomainException $exception) {
+            $this->requestId = (string) Str::uuid();
             Flux::toast(variant: 'danger', text: __('orders.errors.unexpected', ['message' => $exception->getMessage()]));
 
             return;
         }
 
+        $this->requestId = (string) Str::uuid();
         Flux::toast(variant: 'success', text: __('orders.messages.updated'));
         $this->redirectRoute('orders.show', ['order' => $this->orderId], navigate: true);
     }
@@ -196,6 +216,12 @@ class OrderEdit extends Component
     public function render(): View
     {
         return view('livewire.orders.order-edit', ['order' => $this->orderDetails])->title(__('orders.edit_title'));
+    }
+
+    private function refreshFinancialPreviews(OrderManagementWorkspace $workspace): void
+    {
+        $this->refreshCommissionPreview($workspace);
+        $this->refreshDirectCommissionPreview($workspace);
     }
 
     private function refreshCommissionPreview(OrderManagementWorkspace $workspace): void
@@ -262,5 +288,31 @@ class OrderEdit extends Component
             'commission_delta_krw' => $estimatedCommission - $oldCommission,
             'date_changed' => $dateChanged,
         ];
+    }
+
+    /**
+     * Server-side preview for a completed direct order: which financial fields
+     * the save would change and whether that voids/rebuilds the direct commission.
+     */
+    private function refreshDirectCommissionPreview(OrderManagementWorkspace $workspace): void
+    {
+        $this->directCommissionPreview = null;
+        if (($this->orderDetails['status'] ?? null) !== 'completed' || ($this->orderDetails['source_type'] ?? null) !== 'direct') {
+            return;
+        }
+        $occurredOn = null;
+        if ($this->occurredOn !== '') {
+            try {
+                $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $this->occurredOn);
+            } catch (\Throwable) {
+                $parsed = null;
+            }
+            $occurredOn = $parsed instanceof CarbonImmutable ? $parsed : null;
+        }
+        try {
+            $this->directCommissionPreview = $workspace->previewOrderUpdate($this->orderId, $this->items, $occurredOn);
+        } catch (DomainException) {
+            $this->directCommissionPreview = null;
+        }
     }
 }

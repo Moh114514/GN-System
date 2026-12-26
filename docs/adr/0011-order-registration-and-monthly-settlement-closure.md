@@ -3,6 +3,7 @@
 - 状态：Accepted
 - 日期：2026-10-20
 - 关联：[ADR-0010](0010-formal-order-facts-and-bd-commission-history.md)
+- 补充：登记费率、首次登记时间、提交键和既有账单/差额不可改写的约束继续有效；回退/作废/删除/恢复入口和快照机制由 [ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md) 更新。
 
 ## 背景
 

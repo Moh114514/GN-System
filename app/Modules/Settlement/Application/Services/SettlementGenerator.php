@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -43,7 +44,14 @@ final readonly class SettlementGenerator
     public function regenerate(int $settlementId): void
     {
         app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.generation.regenerate');
-        DB::transaction(function () use ($settlementId): void {
+        $scope = Settlement::query()->findOrFail($settlementId);
+        $agentId = (int) $scope->agent_id;
+        $periodStart = CarbonImmutable::parse($scope->period_start);
+        $periodEnd = CarbonImmutable::parse($scope->period_end);
+        DB::transaction(function () use ($settlementId, $agentId, $periodStart, $periodEnd): void {
+            // Acquire the agent + consumption-month mutex before taking the
+            // settlement row lock, then re-read the state under both locks.
+            $this->calculation->lockPeriod($agentId, $periodStart, $periodEnd);
             $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
             if (! in_array($settlement->status, ['pending_review', 'rejected'], true)
                 || ! in_array($settlement->generation_status, ['pending', 'unverified'], true)
@@ -60,15 +68,30 @@ final readonly class SettlementGenerator
         if (in_array($member->outcome, ['generated', 'existing'], true)) {
             return;
         }
+        // Non-locking pre-read: only used to discover the lock keys. The member,
+        // run and settlement rows are locked and re-read after the advisory
+        // mutex is acquired below.
+        $runPreview = $member->run()->firstOrFail();
+        $agentId = (int) $member->agent_id;
+        $periodStart = CarbonImmutable::parse($runPreview->period_start);
+        $periodEnd = CarbonImmutable::parse($runPreview->period_end);
         $member->increment('attempt_count');
 
-        DB::transaction(function () use ($memberId, $legacyAgentId): void {
+        $generated = false;
+        DB::transaction(function () use ($memberId, $legacyAgentId, $agentId, $periodStart, $periodEnd, &$generated): void {
+            $lockedScopes = $this->calculation->lockPeriod($agentId, $periodStart, $periodEnd);
             $member = $this->resolveMember($memberId, $legacyAgentId, true);
             if (in_array($member->outcome, ['generated', 'existing'], true)) {
                 return;
             }
 
             $run = $member->run()->lockForUpdate()->firstOrFail();
+            $periodStart = CarbonImmutable::parse($run->period_start);
+            $periodEnd = CarbonImmutable::parse($run->period_end);
+            // The run period is immutable in practice; if it ever changed
+            // between the pre-read and the row lock, extend the mutex to every
+            // month of the authoritative period before reading any facts.
+            $this->calculation->ensurePeriodLocked((int) $member->agent_id, $periodStart, $periodEnd, $lockedScopes);
             $existing = Settlement::query()
                 ->where('agent_id', $member->agent_id)
                 ->whereDate('period_start', $run->period_start)
@@ -92,8 +115,6 @@ final readonly class SettlementGenerator
                 return;
             }
 
-            $periodStart = CarbonImmutable::parse($run->period_start);
-            $periodEnd = CarbonImmutable::parse($run->period_end);
             $calculation = $this->calculation->calculate((int) $member->agent_id, $periodStart, $periodEnd, lockAdjustments: true);
             $agent = $calculation['agent'];
             $orders = $calculation['orders'];
@@ -164,8 +185,12 @@ final readonly class SettlementGenerator
                 'processed_at' => now(),
             ]);
             $this->summary->update($run);
+            $generated = true;
         }, 3);
 
+        if ($generated) {
+            app(ReportDataVersion::class)->bumpAfterCommit();
+        }
     }
 
     private function updateCarryForward(Settlement $settlement, int $netCommission, CarbonImmutable $periodEnd): void

@@ -312,7 +312,8 @@ return [
             'transitions' => '기타 허용 전환',
             'historical_transitions' => '비활성화된 과거 전환',
             'empty' => '고객 상태가 아직 설정되지 않았습니다.',
-            'post_treatment_reminders' => '시술 후 알림이 자동으로 예약되었습니다',
+            'post_treatment_reminders' => '직접 고객 시술 후 알림',
+            'post_treatment_note' => '직접 고객의 시술 후 7/30일 알림은 주문 완료 규칙으로 생성되며, 실제 기록은 알림 센터를 기준으로 합니다. 에이전트 고객에게는 이 알림 세트가 생성되지 않습니다.',
             'post_treatment_7' => '시술 후 7일',
             'post_treatment_30' => '시술 후 30일',
             'states' => [

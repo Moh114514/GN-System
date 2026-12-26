@@ -182,13 +182,15 @@ class DirectCustomerOrderCommissionTest extends TestCase
 
     public function test_direct_commission_is_voided_when_completed_order_is_rolled_back(): void
     {
+        config(['order_lifecycle.recovery_enabled' => true]);
         $this->actingAs($this->admin);
         $this->saveRate(300, '2026-09-20');
         $customerId = $this->createArrivedCustomer($this->manager, '直客回退客户', '2026-09-20');
-        $orderId = $this->register($customerId, 100000, '2026-09-20');
+        $appointmentId = (int) DB::table('appointments')->where('customer_id', $customerId)->value('id');
+        $orderId = $this->register($customerId, 100000, '2026-09-20', $appointmentId);
 
         app(OrderLifecycleGateway::class)
-            ->rollbackCompleted($orderId, $this->admin->id, '金额复核', null);
+            ->rollbackCompleted($orderId, $this->admin->id, '金额复核', null, null, null, 'misentry');
 
         $this->assertDatabaseHas('direct_order_commissions', [
             'order_id' => $orderId,
@@ -551,7 +553,7 @@ class DirectCustomerOrderCommissionTest extends TestCase
         );
     }
 
-    private function register(int $customerId, int $amountKrw, string $occurredOn): int
+    private function register(int $customerId, int $amountKrw, string $occurredOn, ?int $appointmentId = null): int
     {
         return app(CompletedOrderRegistrar::class)->register(new CompletedOrderRegistrationData(
             customerId: $customerId,
@@ -563,6 +565,7 @@ class DirectCustomerOrderCommissionTest extends TestCase
             ipAddress: null,
             ownerId: null,
             source: 'pr3_test',
+            appointmentId: $appointmentId,
         ));
     }
 

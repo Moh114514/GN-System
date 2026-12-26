@@ -101,10 +101,10 @@
                 @else
                     <p class="py-8 text-center text-zinc-500">{{ __('customers.detail.status_flow.empty') }}</p>
                 @endif
-                @if ($completedStatus && in_array($completedStatus['state'], ['current', 'current_inactive', 'completed'], true))
+                @if ($completedStatus && in_array($completedStatus['state'], ['current', 'current_inactive', 'completed'], true) && ($customer['source_type'] ?? 'agent') === 'direct')
                     <div class="mt-4 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-sm text-teal-900 dark:border-teal-900 dark:bg-teal-950/30 dark:text-teal-100" data-post-treatment-reminders>
                         <p class="font-semibold">{{ __('customers.detail.status_flow.post_treatment_reminders') }}</p>
-                        <p class="mt-1">{{ __('customers.detail.status_flow.post_treatment_7') }} · {{ __('customers.detail.status_flow.post_treatment_30') }}</p>
+                        <p class="mt-1">{{ __('customers.detail.status_flow.post_treatment_note') }}</p>
                     </div>
                 @endif
             </section>

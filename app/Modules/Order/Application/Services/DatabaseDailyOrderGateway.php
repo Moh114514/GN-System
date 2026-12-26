@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\AgentBusinessAttributionReader;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
@@ -57,11 +58,15 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
             $this->assertAgent($data->agentId, $data->status === 'completed' ? $data->completedOn : null);
         }
 
-        return DB::transaction(function () use ($data, $customer, $sourceType): int {
+        $orderId = DB::transaction(function () use ($data, $customer, $sourceType): int {
             if (! in_array($data->status, ['pending', 'completed'], true)) {
                 throw new DomainException(__('orders.errors.invalid_status'));
             }
             $occurredOn = $data->completedOn?->startOfDay();
+            OrderPeriodLock::lockForAgentDate(
+                $sourceType === 'agent' ? $data->agentId : null,
+                $data->status === 'completed' ? $occurredOn : null,
+            );
             $completedAt = $data->status === 'completed' && $occurredOn !== null
                 ? $this->clock->now()
                 : null;
@@ -109,7 +114,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
             $this->audit->record(
                 description: __('orders.audit.created'),
-                properties: ['after' => $order->only(['customer_id', 'institution_id', 'agent_id', 'project_name', 'amount_krw', 'status', 'completed_on', 'completed_at', 'completion_precision'])],
+                properties: ['after' => $order->only(['customer_id', 'institution_id', 'agent_id', 'project_name', 'amount_krw', 'status', 'occurred_on', 'completed_on', 'completed_at', 'completion_precision'])],
                 causerId: $data->ownerId,
                 subject: $order,
                 logName: 'order',
@@ -119,6 +124,9 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
             return (int) $order->id;
         });
+        ReportDataVersion::bumpAfterCommit();
+
+        return $orderId;
     }
 
     public function complete(int $orderId, CarbonImmutable $completedOn, int $actorId, ?string $ipAddress): int
@@ -126,8 +134,19 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
         $occurredOn = $completedOn->startOfDay();
         $completedAt = $this->clock->now();
 
-        return DB::transaction(function () use ($orderId, $occurredOn, $completedAt, $actorId, $ipAddress): int {
+        $result = DB::transaction(function () use ($orderId, $occurredOn, $completedAt, $actorId, $ipAddress): int {
+            $preview = Order::query()->find($orderId);
+            if ($preview !== null) {
+                OrderPeriodLock::lockForAgentDate(
+                    $preview->agent_id === null ? null : (int) $preview->agent_id,
+                    $occurredOn,
+                );
+            }
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            OrderPeriodLock::ensureOrderLocked($order, OrderPeriodLock::scopesForAgentDate(
+                $order->agent_id === null ? null : (int) $order->agent_id,
+                $occurredOn,
+            ));
             app(OrderAccessScope::class)->authorize($order, 'update');
             $this->assertOrderVisible($order);
             if ($order->status === 'completed') {
@@ -143,7 +162,7 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
             if ((string) $order->source_type === 'agent') {
                 $this->assertAgent($order->agent_id === null ? null : (int) $order->agent_id, $occurredOn);
             }
-            $before = $order->only(['status', 'completed_on', 'completed_at', 'completion_precision']);
+            $before = $order->only(['status', 'occurred_on', 'completed_on', 'completed_at', 'completion_precision']);
             $order->update([
                 'status' => 'completed',
                 'completed_on' => $occurredOn,
@@ -173,6 +192,9 @@ final readonly class DatabaseDailyOrderGateway implements DailyOrderGateway
 
             return (int) $order->id;
         });
+        ReportDataVersion::bumpAfterCommit();
+
+        return $result;
     }
 
     public function forCustomer(int $customerId): array

@@ -1,5 +1,21 @@
 # PR6 BD季度提成
 
+## 2026-12-23 未结算状态自由更正下的 BD 锁定（第四轮，本机分支，未发布）
+
+本节是 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 对 BD 季度提成的影响；季度规则、订单归属快照、人工调整、
+审核/确认状态机与更正差额算法不变。第四轮本机实现与完整门禁已通过（详见[项目状态](../project-status.md)顶部）；UAT/Production 未部署、未验收。
+
+- **BD 锁定纳入统一未结算守卫**：订单在 `bd_quarterly_commission_items` 中存在 `reviewed` 或 `confirmed` 季度明细，或
+  `bd_commission_adjustments` 中存在以该订单为来源的调整时，六个状态方向（`pending`/`completed`/`cancelled` 之间）及删除/恢复全部以 `bd_locked` 阻断，
+  超级管理员不能绕过；即使通过 `cancel`、`reopen`、`complete_existing`、`restore_completion` 或先取消/重开也不能绕过。
+- **仍不自动冲销/重算**：已审核/已确认季度或已有 BD 调整的订单状态转换/财务更正继续失败关闭；需按既有 BD 人工核对/调整流程处理，
+  不自动重算季度、不自动写冲销调整、不删除既有 BD 明细/调整。生命周期 `void_completed`/`rollback_completed` 不会对锁定季度产生冲销。
+- **与既有更正规则的关系**：`updatePending` 的 `bd_locked`、`BdQuarterlyCommissionService::onOrderCorrected` 的
+  `order_already_adjusted`/`correction_source_ambiguous`、`reviewed/confirmed` 不可重算/不可人工调整、目标季度只写 `draft/generated` 等规则保持不变；
+  本轮新增的是把相同锁定面扩展到全部未结算状态转换入口。
+- **只读盘点**：上线前用上线手册第 10 节 SQL 核对 reviewed/confirmed 明细占用、已有 BD 调整与跨季度/多 confirmed 来源历史异常；输出交业务/财务确认，
+  不自动清洗。BD 跨季度更正既有算法缺口继续保留为已知风险（ADR-0014）。
+
 ## 2026-10-30 发布状态
 
 候选 `v0.8.0-rc.1` 通过 RC 门禁，已离线部署到 UAT；候选迁移及服务健康检查通过。
@@ -19,11 +35,18 @@ KRW，使用基点费率并按半入取整计算。规划文档中列出的业�
 - 订单完成或更正时写入 `business_attribution_snapshot`，其中保存发生日期对应的代理商业务组和
   BD 成员快照；季度生成不会按当前业务组重新解析历史订单。
 - `bd_quarterly_commissions` 依次使用 `draft`、`generated`、`reviewed`、`confirmed` 状态。
-  预览不写入业务表；正式生成可以重建未审核周期；已确认周期及其明细不可重算或修改。
+  预览不写入业务表；正式生成可以重建未审核周期；`reviewed` 与 `confirmed` 周期及其明细不可重算或修改。
 - 每笔订单在同一季度通过唯一约束只生成一条明细。人工调整必须带金额和原因，并进入
-  `bd_commission_adjustments` 与审计日志。
-- 已确认季度中的订单更正会把旧 BD 的反向差额和同季度新归属的正向差额写入后续第一个未确认季度草稿；
-  若订单进入后续季度，则该调整季度只记录原已确认贡献的反向差额，后续正式生成再按新订单事实计入。
+  `bd_commission_adjustments` 与审计日志；人工调整只允许写入 `draft`/`generated` 季度，页面也只在
+  这两种状态展示调整表单。
+- 已确认季度中的订单更正会把旧 BD 的反向差额和同季度新归属的正向差额写入后续第一个开放季度
+  （跳过 `reviewed` 与 `confirmed`）草稿；若订单进入后续季度，则该调整季度只记录原已确认贡献的反向差额，
+  后续正式生成再按新订单事实计入。
+- 订单已有任意 BD 调整时，`onOrderCorrected` 不再自动冲销，抛 `order_already_adjusted`，需人工核对；
+  多个 `confirmed` 来源或 `confirmed`/`reviewed` 混合来源抛 `correction_source_ambiguous`。仅 `reviewed`
+  来源保持 no-op，不向 `reviewed` 季度写入；生命周期 `updatePending` 对已审核/已确认/已有调整的代理商
+  订单财务更正直接以 `bd_locked` 阻断，非财务字段仍可编辑。详见
+  [ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。
 
 ## 权限与入口
 

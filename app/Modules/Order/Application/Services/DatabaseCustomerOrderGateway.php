@@ -68,7 +68,8 @@ final class DatabaseCustomerOrderGateway implements CustomerOrderGateway
                             ->whereNotNull('arrived_at')
                             ->whereExists(fn ($orders) => $orders->selectRaw('1')
                                 ->from('orders')
-                                ->whereColumn('orders.appointment_id', 'appointments.id'));
+                                ->whereColumn('orders.appointment_id', 'appointments.id')
+                                ->whereNull('orders.deleted_at'));
                     });
             })
             ->orderByDesc('id')
@@ -280,6 +281,48 @@ final class DatabaseCustomerOrderGateway implements CustomerOrderGateway
                 $query->whereNull('scheduled_at')->orWhere('scheduled_at', '>=', $from);
             })
             ->update(['owner_id' => $ownerId]);
+    }
+
+    /**
+     * @return list<array{id: int, source_type: string, project_name: string, occurred_on: string|null, owner_id: int|null, appointment_id: int|null}>
+     */
+    public function validCompletedOrdersForAppointment(int $appointmentId, ?int $excludeOrderId = null): array
+    {
+        return Order::query()
+            ->where('appointment_id', $appointmentId)
+            ->where('status', 'completed')
+            ->where('record_status', 'active')
+            ->when($excludeOrderId !== null, fn ($query) => $query->where('id', '!=', $excludeOrderId))
+            ->orderBy('id')
+            ->get(['id', 'source_type', 'project_name', 'occurred_on', 'owner_id', 'appointment_id'])
+            ->map(static fn (Order $order): array => [
+                'id' => (int) $order->id,
+                'source_type' => (string) $order->source_type,
+                'project_name' => (string) $order->project_name,
+                'occurred_on' => $order->occurred_on?->format('Y-m-d'),
+                'owner_id' => $order->owner_id === null ? null : (int) $order->owner_id,
+                'appointment_id' => $order->appointment_id === null ? null : (int) $order->appointment_id,
+            ])
+            ->all();
+    }
+
+    /**
+     * @return array{id: int, status: string, arrived_at: string|null, customer_id: int, institution_id: int}|null
+     */
+    public function lockedAppointmentForOrder(int $appointmentId): ?array
+    {
+        $appointment = Appointment::query()->lockForUpdate()->find($appointmentId);
+        if ($appointment === null) {
+            return null;
+        }
+
+        return [
+            'id' => (int) $appointment->id,
+            'status' => (string) $appointment->status,
+            'arrived_at' => $appointment->arrived_at?->toIso8601String(),
+            'customer_id' => (int) $appointment->customer_id,
+            'institution_id' => (int) $appointment->institution_id,
+        ];
     }
 
     /** @return array{id: int, institution_id: int, scheduled_at: string|null, owner_id: int|null, status: string, arrived_at: string|null} */

@@ -1,5 +1,19 @@
 # Auth 与权限模块
 
+## 2026-12-22 订单生命周期权限与已付款更正收紧（本机，未发布）
+
+- 权限目录为 `offline.orders` 与 `direct.orders` 新增两个高风险键：`complete`（待完成订单首次确认）与
+  `restore_completion`（从快照恢复原完成状态/重新确认）。两者均要求对应 `view` 依赖，默认不批量授予普通角色；
+  超级管理员按既有系统身份拥有全部权限。既有 `rollback_completed`、`cancel`、`delete`、`restore`、`reopen`、`correct` 继续按作用域校验。
+- 生命周期组合动作在服务端叠加校验：`void_completed` 需 `rollback_completed + cancel`；`delete_with_effects` 按原状态需
+  `rollback_completed + cancel + delete`（completed）、`cancel + delete`（pending）或 `delete`（cancelled）；`restore_original` 需
+  `restore + reopen + restore_completion`，财务字段有变化时再要求 `correct`；`complete_existing` 有回退快照时走 `restore_completion`，
+  财务字段或消费日变化时再要求 `correct`，缺凭证时要求 `order_evidence.upload`。
+- `previewAction` 与直接服务调用使用同一权限/开关/财务锁定判断；无权限时返回 `forbidden`，`feature_disabled` 优先于权限检查且不泄露财务摘要；
+  `order_lifecycle.recovery_enabled` / `combined_actions_enabled` 默认关闭。
+- 已付款代理商订单更正除 `settlements.paid_orders.correct` 外，服务端强制要求调用者为超级管理员；仅有权限的非超管账号被 403 拒绝。
+- 权限文案在 `zh_CN`/`ko_KR` 成对新增；`PermissionCatalogTest`、`LocalizationCompletenessTest` 与生命周期/财务/UI 测试覆盖权限负例、伪造 `actorId` 和被禁用开关。
+
 ## 2026-12-13 权限配置中心整合、纯单语字典与已确认规则（本机未发布）
 
 - 侧栏将「角色与权限」纳入「配置中心」分组（`员工与业务组`、`角色与权限`），与「配置中心」卡片、员工列表的「授权管理」快捷入口及员工授权页的「调整业务归属」形成双向联动；`configuration.roles` 支持 `?tab=users&userId=X` 直达并加载目标员工档案。

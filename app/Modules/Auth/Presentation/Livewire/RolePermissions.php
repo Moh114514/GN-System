@@ -23,6 +23,12 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 #[Layout('layouts.app')]
 class RolePermissions extends Component
 {
+    /** @var list<string> */
+    private const STATUS_COMBO_OPERATIONS = ['complete', 'rollback_completed', 'cancel', 'reopen', 'restore_completion'];
+
+    /** @var list<string> */
+    private const STATUS_COMBO_PREFIXES = ['offline', 'direct'];
+
     public string $tab = 'roles';
 
     public ?int $userId = null;
@@ -177,6 +183,54 @@ class RolePermissions extends Component
                 throw ValidationException::withMessages(['preview' => __('permissions.invalid_grants')]);
             }
             $grants[$key] = $this->scopeSelections[$field];
+        }
+        $this->selectedPermissions = array_keys($grants);
+    }
+
+    /**
+     * Toggle the "unsettled order status management" shortcut for one source.
+     *
+     * Checking selects the five status permissions for the prefix (leaving every
+     * other permission untouched) and checking again removes exactly those five.
+     * All five must be inside the actor's editable selection scope, so the
+     * shortcut never bypasses the per-key high-risk and delegation checks.
+     */
+    public function toggleStatusCombo(string $prefix, PermissionManagementGateway $manager): void
+    {
+        if (! in_array($prefix, self::STATUS_COMBO_PREFIXES, true)) {
+            throw ValidationException::withMessages(['preview' => __('permissions.status_combos.invalid')]);
+        }
+        $this->preview = [];
+        $options = $manager->roleSelectionScopes($this->editingRoleId, $this->expectedRoleVersion);
+        $keys = $this->statusComboKeys($prefix);
+        foreach ($keys as $key) {
+            if (! isset($options[$key]) || $options[$key] === []) {
+                throw new AuthorizationException(__('permissions.status_combos.forbidden'));
+            }
+        }
+        $grants = $this->grants();
+        if (array_diff($keys, array_keys($grants)) === []) {
+            // Unchecking only removes the five shortcut permissions and their scope drafts.
+            foreach ($keys as $key) {
+                unset($grants[$key], $this->scopeSelections[str_replace('.', '__', $key)]);
+            }
+            $this->selectedPermissions = array_keys($grants);
+
+            return;
+        }
+        foreach ($keys as $key) {
+            $field = str_replace('.', '__', $key);
+            $existing = $this->stringScopes($this->scopeSelections[$field] ?? $grants[$key] ?? []);
+            if (array_key_exists($key, $grants) && $existing !== [] && array_diff($existing, $options[$key]) === []) {
+                // Keep an already selected permission's own scope; never widen or narrow it.
+                $this->scopeSelections[$field] = $existing;
+                $grants[$key] = $existing;
+
+                continue;
+            }
+            $scopes = $this->statusComboScope($prefix, $key, $grants, $options);
+            $this->scopeSelections[$field] = $scopes;
+            $grants[$key] = $scopes;
         }
         $this->selectedPermissions = array_keys($grants);
     }
@@ -488,9 +542,34 @@ class RolePermissions extends Component
             }
         }
         $bulkModules = collect($catalog)->filter(static fn ($row, $key): bool => isset($selectionScopes[$key]) && $row['risk'] === 'normal')->pluck('module')->all();
+        $statusCombos = [];
+        if ($this->tab === 'roles' && $canViewRoles && $context->allows('auth.roles.manage') && $readOnlyReason === null) {
+            $selectedStrings = [];
+            foreach ($this->selectedPermissions as $permission) {
+                if (is_string($permission)) {
+                    $selectedStrings[] = $permission;
+                }
+            }
+            foreach (self::STATUS_COMBO_PREFIXES as $comboPrefix) {
+                $comboKeys = $this->statusComboKeys($comboPrefix);
+                $comboEnabled = true;
+                foreach ($comboKeys as $comboKey) {
+                    if (! isset($selectionScopes[$comboKey])) {
+                        $comboEnabled = false;
+                        break;
+                    }
+                }
+                $statusCombos[$comboPrefix] = [
+                    'checked' => array_diff($comboKeys, $selectedStrings) === [],
+                    'enabled' => $comboEnabled,
+                    'keys' => $comboKeys,
+                ];
+            }
+        }
 
         return view('livewire.auth.role-permissions', [
             'selectionScopes' => $selectionScopes, 'bulkModules' => $bulkModules,
+            'statusCombos' => $statusCombos,
             'readOnlyReason' => $readOnlyReason, 'reloadRole' => $reloadRole,
             'roles' => $roles, 'catalog' => $catalog, 'groups' => $groups, 'moduleLabels' => $moduleLabels,
             'overrideCatalog' => $overrideCatalog, 'effectiveGroups' => $effectiveGroups, 'diagnosis' => $diagnosis,
@@ -671,5 +750,60 @@ class RolePermissions extends Component
         }
 
         return $grants;
+    }
+
+    /** @return list<string> */
+    private function statusComboKeys(string $prefix): array
+    {
+        return array_map(
+            static fn (string $operation): string => $prefix.'.orders.'.$operation,
+            self::STATUS_COMBO_OPERATIONS,
+        );
+    }
+
+    /** @return list<string> */
+    private function stringScopes(mixed $scopes): array
+    {
+        if (! is_array($scopes)) {
+            return [];
+        }
+        $result = [];
+        foreach ($scopes as $scope) {
+            if (is_string($scope) && $scope !== '' && ! in_array($scope, $result, true)) {
+                $result[] = $scope;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Scope for a newly added shortcut permission: reuse the role's existing
+     * order-permission scope choice (view first, then catalog order) narrowed to
+     * the allowed scopes, otherwise fall back to the lowest allowed scope
+     * (preferring own). Never widens scope and never touches other permissions.
+     *
+     * @param  array<string, list<string>>  $grants
+     * @param  array<string, list<string>>  $options
+     * @return list<string>
+     */
+    private function statusComboScope(string $prefix, string $key, array $grants, array $options): array
+    {
+        $allowed = $options[$key] ?? [];
+        if ($allowed === []) {
+            throw new AuthorizationException(__('permissions.status_combos.forbidden'));
+        }
+        $orderPrefix = $prefix.'.orders.';
+        foreach (array_keys(PermissionCatalog::all()) as $candidate) {
+            if (! str_starts_with($candidate, $orderPrefix) || ! array_key_exists($candidate, $grants)) {
+                continue;
+            }
+            $reused = array_values(array_intersect($this->stringScopes($grants[$candidate]), $allowed));
+            if ($reused !== []) {
+                return $reused;
+            }
+        }
+
+        return in_array('own', $allowed, true) ? ['own'] : [$allowed[0]];
     }
 }

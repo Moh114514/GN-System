@@ -118,8 +118,8 @@ class DashboardTest extends TestCase
         $this->assertSame(1200000, $november['charts']['institution_revenue'][0]['value']);
         $this->assertSame(0, array_sum(array_column($december['charts']['institution_revenue'], 'value')));
         $this->assertSame(1200000, $year['charts']['institution_revenue'][0]['value']);
-        $this->assertSame(0, $november['metrics']['revenue']['value']);
-        $this->assertSame(1200000, $december['metrics']['revenue']['value']);
+        $this->assertSame(1200000, $november['metrics']['revenue']['value']);
+        $this->assertSame(0, $december['metrics']['revenue']['value']);
 
         $dashboard = Livewire::test(Dashboard::class)
             ->set('preset', 'custom')

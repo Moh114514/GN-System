@@ -2,6 +2,8 @@
 
 namespace App\Modules\DataImport\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Modules\Agent\Application\Contracts\AgentImportGateway;
 use App\Modules\Agent\Application\Data\AgentImportData;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
@@ -61,7 +63,9 @@ final readonly class ImportBatchCommitter
                     ->whereNotIn('id', $includedIds)
                     ->update(['status' => ImportRowStatus::Ignored]);
 
+                $lockedScopes = SettlementPeriodLock::lockScopes($this->periodScopes($batch));
                 $this->commitAgents($batch);
+                $lockedScopes = SettlementPeriodLock::lockScopes([...$lockedScopes, ...$this->periodScopes($batch)]);
                 $this->commitCustomers($batch);
                 $this->commitMonthlyDetails($batch);
                 $this->commitSettlements($batch);
@@ -100,7 +104,19 @@ final readonly class ImportBatchCommitter
             $batch->update(['status' => ImportBatchStatus::Committing]);
             $this->stages->update($batch, 'commit', 'running');
             DB::transaction(function () use ($batch): void {
+                $lockedBatch = ImportBatch::query()->lockForUpdate()->findOrFail($batch->id);
+                if ($lockedBatch->status !== ImportBatchStatus::Committing) {
+                    throw new RuntimeException('只有零错误、零待处理项的已验证批次可以正式导入。');
+                }
+
+                // Lock order: batch row -> agent + consumption-month keys ->
+                // business rows. Existing agents are resolved before they are
+                // touched; newly created agents are resolved and locked right
+                // after commitAgents. Import rollback uses the same order.
+                $lockedScopes = SettlementPeriodLock::lockScopes($this->periodScopes($batch));
                 $this->commitAgents($batch);
+                $lockedScopes = SettlementPeriodLock::lockScopes([...$lockedScopes, ...$this->periodScopes($batch)]);
+
                 $this->commitCustomers($batch);
                 $this->commitMonthlyDetails($batch);
                 $this->commitSettlements($batch);
@@ -118,6 +134,7 @@ final readonly class ImportBatchCommitter
                     'valid_rows' => $batch->valid_rows,
                 ], $batch->created_by);
             }, 3);
+            ReportDataVersion::bumpAfterCommit();
             $this->stages->update($batch, 'commit', 'passed', ['passed_rows' => $batch->valid_rows]);
         } catch (\Throwable $exception) {
             $code = $exception instanceof QueryException ? 'database_constraint_exception' : 'commit_failed';
@@ -347,6 +364,111 @@ final readonly class ImportBatchCommitter
             ->where('status', ImportRowStatus::Valid)
             ->orderBy('id')
             ->cursor();
+    }
+
+    /**
+     * Resolve every agent + consumption-month key the commit will write.
+     *
+     * @return list<string>
+     */
+    private function periodScopes(ImportBatch $batch): array
+    {
+        $scopes = [];
+
+        foreach ($this->rows($batch, ImportProfile::CustomerFollowup) as $row) {
+            $data = $row->normalized_data ?? [];
+            $amount = (int) ($data['amount_krw'] ?? 0);
+            if ($amount <= 0
+                || $this->nullableString($data['project_name'] ?? null) === null
+                || $this->nullableString($data['institution'] ?? null) === null) {
+                continue;
+            }
+            $agentId = $this->resolveCustomerCodeAgentId($this->nullableString($data['code'] ?? null));
+            $scope = $this->orderScope($agentId, $data['occurred_on'] ?? null);
+            if ($scope !== null) {
+                $scopes[] = $scope;
+            }
+        }
+
+        foreach ($this->rows($batch, ImportProfile::MonthlyDetail) as $row) {
+            $data = $row->normalized_data ?? [];
+            $agentId = $this->resolveAgentId($this->nullableString($data['agent_code'] ?? null));
+            $scope = $this->orderScope($agentId, $data['occurred_on'] ?? null);
+            if ($scope !== null) {
+                $scopes[] = $scope;
+            }
+        }
+
+        foreach ($this->rows($batch, ImportProfile::SettlementSummary) as $row) {
+            $data = $row->normalized_data ?? [];
+            $agentId = $this->resolveAgentId($this->nullableString($data['agent_code'] ?? null));
+            if ($agentId === null) {
+                continue;
+            }
+            array_push(
+                $scopes,
+                ...$this->periodScopesForRange($agentId, $data['period_start'] ?? null, $data['period_end'] ?? null),
+            );
+        }
+
+        return $scopes;
+    }
+
+    private function resolveAgentId(?string $code): ?int
+    {
+        if ($code === null || $code === '') {
+            return null;
+        }
+        try {
+            return $this->agents->resolveAgentId($code);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function resolveCustomerCodeAgentId(?string $code): ?int
+    {
+        if ($code === null || preg_match('/^(.+)-\d{4}$/', $code, $matches) !== 1) {
+            return null;
+        }
+
+        return $this->resolveAgentId($matches[1]);
+    }
+
+    private function orderScope(?int $agentId, mixed $date): ?string
+    {
+        if ($agentId === null || $agentId < 1 || ! is_string($date) || trim($date) === '') {
+            return null;
+        }
+        try {
+            return SettlementPeriodLock::forDate($agentId, $date);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** @return list<string> */
+    private function periodScopesForRange(int $agentId, mixed $start, mixed $end): array
+    {
+        if (! is_string($start) || ! is_string($end) || trim($start) === '' || trim($end) === '') {
+            return [];
+        }
+        try {
+            $from = CarbonImmutable::parse($start, 'Asia/Shanghai')->startOfMonth();
+            $to = CarbonImmutable::parse($end, 'Asia/Shanghai')->startOfMonth();
+        } catch (\Throwable) {
+            return [];
+        }
+        if ($from->gt($to)) {
+            return [];
+        }
+
+        $scopes = [];
+        for ($month = $from; $month->lte($to); $month = $month->addMonthNoOverflow()) {
+            $scopes[] = SettlementPeriodLock::agentMonth($agentId, $month->format('Y-m'));
+        }
+
+        return $scopes;
     }
 
     private function agentIdFromCustomerCode(string $code): int

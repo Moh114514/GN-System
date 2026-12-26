@@ -14,5 +14,8 @@ final readonly class ReminderOrderSourceData
         public ?int $ownerId,
         public string $sourceType,
         public ?int $visitId = null,
+        public bool $visitConflict = false,
+        public bool $legacyDateFallback = false,
+        public bool $dateMismatch = false,
     ) {}
 }

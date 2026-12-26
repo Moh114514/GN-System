@@ -15,6 +15,13 @@ use Livewire\Component;
 #[Layout('layouts.app')]
 class ReportSearchPage extends Component
 {
+    public string $dateField = 'occurred_on';
+
+    public string $dateFrom = '';
+
+    public string $dateTo = '';
+
+    /** Legacy URL parameters: mapped to completed_at/first-registration mode on mount. */
     public string $completedFrom = '';
 
     public string $completedTo = '';
@@ -22,6 +29,8 @@ class ReportSearchPage extends Component
     public string $timeFrom = '';
 
     public string $timeTo = '';
+
+    public bool $legacyDateMode = false;
 
     public string $customerId = '';
 
@@ -39,7 +48,7 @@ class ReportSearchPage extends Component
 
     public string $passport = '';
 
-    public string $sortField = 'completed_at';
+    public string $sortField = 'occurred_on';
 
     public string $sortDirection = 'desc';
 
@@ -52,6 +61,9 @@ class ReportSearchPage extends Component
 
     /** @var array<string, array<string, mixed>> */
     protected array $queryString = [
+        'dateField' => ['except' => 'occurred_on'],
+        'dateFrom' => ['except' => ''],
+        'dateTo' => ['except' => ''],
         'completedFrom' => ['except' => ''],
         'completedTo' => ['except' => ''],
         'timeFrom' => ['except' => ''],
@@ -63,7 +75,7 @@ class ReportSearchPage extends Component
         'translatorName' => ['except' => ''],
         'amountMin' => ['except' => ''],
         'amountMax' => ['except' => ''],
-        'sortField' => ['except' => 'completed_at'],
+        'sortField' => ['except' => 'occurred_on'],
         'sortDirection' => ['except' => 'desc'],
         'page' => ['except' => 1],
     ];
@@ -72,23 +84,49 @@ class ReportSearchPage extends Component
     {
         $this->options = $search->options();
         $this->perPage = $search->defaultPerPage();
+
+        $query = request()->query();
+        $hasExplicitDateField = array_key_exists('dateField', $query);
+        $hasLegacyDate = array_key_exists('completedFrom', $query) || array_key_exists('completedTo', $query);
+        $hasLegacyTime = array_key_exists('timeFrom', $query) || array_key_exists('timeTo', $query);
+        if (! $hasExplicitDateField && ($hasLegacyDate || $hasLegacyTime)) {
+            $this->dateField = 'completed_at';
+            $this->dateFrom = $this->completedFrom !== '' ? $this->completedFrom : $this->dateFrom;
+            $this->dateTo = $this->completedTo !== '' ? $this->completedTo : $this->dateTo;
+            $this->completedFrom = '';
+            $this->completedTo = '';
+            $this->legacyDateMode = true;
+            if (! array_key_exists('sortField', $query)) {
+                $this->sortField = 'completed_at';
+            }
+        }
     }
 
     public function updated(string $property): void
     {
-        if ($property !== 'page') {
-            $this->page = 1;
+        if ($property === 'page') {
+            return;
+        }
+        $this->page = 1;
+        if ($property === 'dateField') {
+            $this->timeFrom = '';
+            $this->timeTo = '';
+            $this->completedFrom = '';
+            $this->completedTo = '';
+            $this->legacyDateMode = false;
         }
     }
 
     public function clearFilters(): void
     {
         $this->reset([
-            'completedFrom', 'completedTo', 'timeFrom', 'timeTo', 'customerId',
+            'dateFrom', 'dateTo', 'completedFrom', 'completedTo', 'timeFrom', 'timeTo', 'customerId',
             'agentId', 'projectName', 'institutionId', 'translatorName',
             'amountMin', 'amountMax', 'passport',
         ]);
-        $this->sortField = 'completed_at';
+        $this->dateField = 'occurred_on';
+        $this->legacyDateMode = false;
+        $this->sortField = 'occurred_on';
         $this->sortDirection = 'desc';
         $this->page = 1;
     }
@@ -152,8 +190,9 @@ class ReportSearchPage extends Component
     private function criteria(): array
     {
         return [
-            'completed_from' => $this->completedFrom,
-            'completed_to' => $this->completedTo,
+            'date_field' => $this->dateField,
+            'date_from' => $this->dateFrom,
+            'date_to' => $this->dateTo,
             'time_from' => $this->timeFrom,
             'time_to' => $this->timeTo,
             'customer_id' => $this->customerId,

@@ -1,4 +1,13 @@
 <div>
+    @php
+        $reminderStatusLabels = [
+            'pending' => __('reminders.statuses.pending'),
+            'completed' => __('reminders.statuses.completed'),
+            'cancelled' => __('reminders.statuses.cancelled'),
+            'snoozed' => __('reminders.statuses.snoozed'),
+            'transferred' => __('reminders.statuses.transferred'),
+        ];
+    @endphp
     <section class="crm-section-header">
         <div><h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('reminders.titles.center') }}</h2><p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('reminders.center.description') }}</p></div>
         <div class="flex gap-2"><flux:button :href="route('reminders.history')" variant="ghost" wire:navigate>{{ __('reminders.center.history') }}</flux:button><flux:button :href="route('reminders.create')" icon="plus" variant="primary" wire:navigate>{{ __('reminders.center.create') }}</flux:button></div>
@@ -18,12 +27,26 @@
 
         <section data-test="reminder-list" class="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
             @forelse ($reminders as $reminder)
+                @php
+                    $cardStatus = (string) $reminder->status;
+                    if ($cardStatus === 'pending') {
+                        $cardOverdue = $reminder->due_at->lt($businessNow);
+                        $cardStatusLabel = $cardOverdue ? __('reminders.statuses.overdue') : __('reminders.statuses.pending');
+                        $cardStatusTone = $cardOverdue ? 'tone-red' : 'tone-amber';
+                    } elseif (in_array($cardStatus, ['snoozed', 'transferred'], true)) {
+                        $cardStatusLabel = $reminderStatusLabels[$cardStatus] ?? __('reminders.statuses.unknown');
+                        $cardStatusTone = $cardStatus === 'transferred' ? 'tone-blue' : 'tone-amber';
+                    } else {
+                        $cardStatusLabel = $reminderStatusLabels[$cardStatus] ?? __('reminders.statuses.unknown');
+                        $cardStatusTone = 'tone-amber';
+                    }
+                @endphp
                 <article wire:key="reminder-{{ $reminder->id }}" data-test="reminder-card" class="flex h-auto self-start flex-col rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm transition-colors hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-zinc-600">
                     <div class="flex-none">
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                                 <h3 class="text-base font-semibold leading-6">{{ $reminder->title }}</h3>
-                                <span class="crm-pill {{ $reminder->due_at->lt($businessNow) ? 'tone-red' : 'tone-amber' }}">{{ $reminder->due_at->lt($businessNow) ? __('reminders.center.due') : __('reminders.center.pending') }}</span>
+                                <span class="crm-pill {{ $cardStatusTone }}">{{ $cardStatusLabel }}</span>
                             </div>
                             <p class="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-zinc-600 dark:text-zinc-300">
                                 @if (isset($customerNames[$reminder->customer_id]))

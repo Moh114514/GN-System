@@ -14,6 +14,7 @@ final class DatabaseOrderReminderReader implements OrderReminderReader
         return Reminder::query()
             ->where('order_id', $orderId)
             ->orderBy('due_at')
+            ->orderBy('id')
             ->get(['id', 'title', 'due_at', 'status', 'assigned_to', 'notes', 'suggestion', 'localized_content'])
             ->map(function (Reminder $reminder): array {
                 $content = $this->contentPresenter->reminder($reminder);

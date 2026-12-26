@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Application\Services;
 
+use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Agent\Application\Contracts\AgentBusinessAttributionReader;
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
@@ -100,9 +101,19 @@ final readonly class CompletedOrderRegistrar
 
         $storedPaths = [];
         try {
-            return DB::transaction(function () use ($data, $customer, $sourceType, $items, $totalAmount, $idempotencyKey, $fingerprint, &$storedPaths): int {
+            $orderId = DB::transaction(function () use ($data, $customer, $sourceType, $items, $totalAmount, $idempotencyKey, $fingerprint, &$storedPaths): int {
                 $occurredOn = $data->occurredOn->startOfDay();
                 $completedAt = $this->clock->now();
+                // Serialize with settlement generation/refresh and other order
+                // writes for the same agent + consumption month before taking
+                // any row lock, then serialize per-visit completion effects.
+                OrderPeriodLock::lockForAgentDate(
+                    $sourceType === 'agent' ? ($data->agentId === null ? null : (int) $data->agentId) : null,
+                    $occurredOn,
+                );
+                if ($data->appointmentId !== null) {
+                    $this->appointments->lockedAppointmentForOrder($data->appointmentId);
+                }
                 if ($data->requireArrived) {
                     $visit = $data->appointmentId === null
                         ? null
@@ -111,8 +122,6 @@ final readonly class CompletedOrderRegistrar
                         throw new DomainException(__('orders.errors.customer_not_arrived'));
                     }
                 }
-                $firstOrderForVisit = $data->appointmentId === null
-                    || ! Order::query()->where('appointment_id', $data->appointmentId)->exists();
                 $agent = $sourceType === 'agent' && $data->agentId !== null
                     ? $this->agents->agentById($data->agentId)
                     : null;
@@ -208,32 +217,19 @@ final readonly class CompletedOrderRegistrar
                         ipAddress: $data->ipAddress,
                     ));
                 }
-                if ($firstOrderForVisit) {
-                    $this->customerCompletion->completeFromOrder(
-                        customerId: $data->customerId,
-                        occurredOn: $occurredOn,
-                        actorId: $data->actorId,
-                        ipAddress: $data->ipAddress,
-                    );
-                    $appointmentId = $this->appointments->completeAppointmentForCustomer(
-                        $data->customerId,
-                        $data->institutionId,
-                        $data->appointmentId,
-                    );
-                    if ($appointmentId !== null) {
-                        $this->appointmentReminders->cancelForAppointment($appointmentId, $data->actorId, 'completed_order_registered');
-                    }
-                    $this->reminders->schedule(new CompletedTreatmentData(
-                        orderId: (int) $order->id,
-                        customerId: $data->customerId,
-                        projectName: $items[0]->projectName,
-                        completedOn: $occurredOn,
-                        ownerId: $order->owner_id === null ? null : (int) $order->owner_id,
-                        actorId: $data->actorId,
-                        sourceType: $sourceType,
-                        visitId: $data->appointmentId,
-                    ));
-                }
+                $this->applyCompletionEffects(
+                    orderId: (int) $order->id,
+                    customerId: $data->customerId,
+                    institutionId: $data->institutionId,
+                    appointmentId: $data->appointmentId,
+                    projectName: $items[0]->projectName,
+                    occurredOn: $occurredOn,
+                    ownerId: $order->owner_id === null ? null : (int) $order->owner_id,
+                    actorId: $data->actorId,
+                    ipAddress: $data->ipAddress,
+                    sourceType: $sourceType,
+                    rescheduleReminders: false,
+                );
                 if ($data->draftId !== null) {
                     $this->drafts->complete($data->draftId, $data->customerId, (int) $order->id, $data->appointmentId);
                 }
@@ -256,6 +252,9 @@ final readonly class CompletedOrderRegistrar
 
                 return (int) $order->id;
             }, 3);
+            ReportDataVersion::bumpAfterCommit();
+
+            return $orderId;
         } catch (QueryException $exception) {
             foreach ($storedPaths as $path) {
                 $this->evidenceStorage->delete($path);
@@ -277,6 +276,96 @@ final readonly class CompletedOrderRegistrar
 
             throw $exception;
         }
+    }
+
+    /**
+     * Apply visit/customer/reminder effects for an order that is already stored
+     * as completed. Shared by formal registration and completion restoration.
+     *
+     * - 0 -> 1 effective completed orders for the visit: complete the customer
+     *   status and appointment, cancel appointment reminders, and schedule one
+     *   set of post-treatment reminders for the visit.
+     * - Other effective orders already exist: never re-complete the customer or
+     *   appointment. When $rescheduleReminders is true, re-anchor the single set
+     *   of reminders on the earliest effective direct order (used by restore and
+     *   reconfirm after a rollback cancelled them).
+     */
+    public function applyCompletionEffects(
+        int $orderId,
+        int $customerId,
+        int $institutionId,
+        ?int $appointmentId,
+        string $projectName,
+        CarbonImmutable $occurredOn,
+        ?int $ownerId,
+        int $actorId,
+        ?string $ipAddress,
+        string $sourceType,
+        bool $rescheduleReminders = false,
+    ): void {
+        if ($appointmentId !== null) {
+            // Lock the visit row before deciding 0->1, 1->many or many->1 so
+            // concurrent registration/restore/rollback cannot both observe the
+            // old set of effective orders.
+            $this->appointments->lockedAppointmentForOrder($appointmentId);
+        }
+        $others = $appointmentId === null
+            ? []
+            : $this->appointments->validCompletedOrdersForAppointment($appointmentId, $orderId);
+        if ($others === []) {
+            $this->customerCompletion->completeFromOrder(
+                customerId: $customerId,
+                occurredOn: $occurredOn,
+                actorId: $actorId,
+                ipAddress: $ipAddress,
+            );
+            $completedAppointmentId = $this->appointments->completeAppointmentForCustomer(
+                $customerId,
+                $institutionId,
+                $appointmentId,
+            );
+            if ($completedAppointmentId !== null) {
+                $this->appointmentReminders->cancelForAppointment($completedAppointmentId, $actorId, 'completed_order_registered');
+            }
+            $this->reminders->schedule(new CompletedTreatmentData(
+                orderId: $orderId,
+                customerId: $customerId,
+                projectName: $projectName,
+                completedOn: $occurredOn,
+                ownerId: $ownerId,
+                actorId: $actorId,
+                sourceType: $sourceType,
+                visitId: $appointmentId,
+            ));
+
+            return;
+        }
+
+        if (! $rescheduleReminders) {
+            return;
+        }
+        $valid = $this->appointments->validCompletedOrdersForAppointment($appointmentId);
+        foreach ($valid as $row) {
+            if ($row['source_type'] !== 'direct' || $row['occurred_on'] === null) {
+                continue;
+            }
+            $this->reminders->schedule(new CompletedTreatmentData(
+                orderId: (int) $row['id'],
+                customerId: $customerId,
+                projectName: (string) $row['project_name'],
+                completedOn: CarbonImmutable::parse((string) $row['occurred_on']),
+                ownerId: $row['owner_id'] === null ? null : (int) $row['owner_id'],
+                actorId: $actorId,
+                sourceType: 'direct',
+                visitId: $appointmentId,
+            ));
+            break;
+        }
+    }
+
+    public function assertAgentEligible(?int $agentId, int $customerAgentId, CarbonImmutable $occurredOn): void
+    {
+        $this->assertAgent($agentId, $customerAgentId, $occurredOn);
     }
 
     /**
