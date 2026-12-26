@@ -51,6 +51,7 @@ foreach ($directories as $directory) {
             static function (SplFileInfo $file): bool {
                 return ! in_array($file->getFilename(), [
                     '.git',
+                    '.local-artifacts',
                     'node_modules',
                     'vendor',
                     'storage',

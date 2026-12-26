@@ -26,6 +26,7 @@ use App\Modules\Order\Application\Services\DatabaseReportOrderReader;
 use App\Modules\Order\Application\Services\DatabaseSettlementOrderReader;
 use App\Modules\Order\Console\BackfillAppointmentArrivalCommand;
 use App\Modules\Order\Console\BackfillOrderAttributionSnapshotsCommand;
+use App\Modules\Order\Console\InspectOrderRecoveryCommand;
 use App\Modules\Order\Presentation\Http\InstitutionReturnFileController;
 use App\Modules\Order\Presentation\Http\OrderEvidenceFileController;
 use App\Modules\Order\Presentation\Livewire\CustomerOrders;
@@ -57,7 +58,11 @@ class OrderServiceProvider extends ServiceProvider
     public function boot(): void
     {
         if ($this->app->runningInConsole()) {
-            $this->commands([BackfillOrderAttributionSnapshotsCommand::class, BackfillAppointmentArrivalCommand::class]);
+            $this->commands([
+                BackfillOrderAttributionSnapshotsCommand::class,
+                BackfillAppointmentArrivalCommand::class,
+                InspectOrderRecoveryCommand::class,
+            ]);
         }
 
         Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])

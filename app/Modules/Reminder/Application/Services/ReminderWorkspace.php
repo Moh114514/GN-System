@@ -213,11 +213,20 @@ final readonly class ReminderWorkspace
             throw new DomainException(__('reminders.errors.cancel_reason_required'));
         }
         $reminder = $this->findVisible($id, $actor, 'cancel');
+        $previousStatus = (string) $reminder->status;
+        $notificationStatusBefore = (string) $reminder->notification_status;
         if ($reminder->assigned_to !== null) {
             $this->notifications->markReminderNotificationReadForUser((int) $reminder->id, (int) $reminder->assigned_to);
         }
+        // Keep notification_status untouched so an already-sent fact is not
+        // erased by a manual close (and is shown/preserved in history).
         $reminder->update(['status' => 'cancelled']);
-        $this->event($reminder, 'cancelled', (int) $actor->id, ['reason' => trim($reason)]);
+        $this->event($reminder, 'cancelled', (int) $actor->id, [
+            'reason' => trim($reason),
+            'source' => 'manual',
+            'previous_status' => $previousStatus,
+            'notification_status_before' => $notificationStatusBefore,
+        ]);
     }
 
     /** @return array<string, int> */

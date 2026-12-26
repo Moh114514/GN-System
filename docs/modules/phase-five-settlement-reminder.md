@@ -1,5 +1,56 @@
 # Phase 5 月结、结算单与主动提醒
 
+## 2026-12-23 未结算状态自由更正下的财务守卫（第四轮，本机分支，未发布）
+
+本节是 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 对月结/结算侧的影响；既有月结状态机、已付款更正差额、
+并发锁与提醒规则不变。第四轮本机实现与完整门禁已通过（详见[项目状态](../project-status.md)顶部）；UAT/Production 未部署、未验收。
+
+- **严格未结算守卫覆盖全部六方向**：任意状态 `settlement_items` 引用（含 `draft` 月结草稿/待审核等全部结算状态）、
+  任意 `settlement_adjustments` 引用（以订单或订单提成为来源）、BD `reviewed/confirmed` 明细或已有 BD 调整，
+  都会阻断 `pending/completed/cancelled` 之间的六个方向以及删除/恢复，返回 `order_in_settlement`/`bd_locked`，超级管理员不能绕过。
+  原先只在回退/作废/删除/恢复上的财务锁定，现扩展到 `cancel`、`reopen`、`complete_existing`、`restore_completion` 与待完成/已取消删除恢复；
+  不能通过“先取消/重开再改状态”绕过月结引用。
+- **草稿月结明细也锁**：`settlement_items` 只要存在即视为已进入结算引用，不看账单是否已审核/已结清/已付款；要变更订单必须先按既有月结流程
+  处理该引用（刷新/更正草稿或人工核对），不得直接删明细/差额或改表解除。系统不会因状态更正自动解绑月结或冲销已生成账单。
+- **已付款更正保持原样**：已付款/已对账/已结清账单的订单更正仍只追加差额，并同时要求 `settlements.paid_orders.correct` 与超级管理员；
+  差额读取/幂等/唯一冲突、月结生成/刷新/审批/结清/状态更正/驳回/恢复的并发互斥与失败关闭不变（ADR-0014）。
+- **回退/作废前可恢复性校验**：直客提成必须恰好一条 `active` 且负责人/费率/金额/规则一致；代理订单 `order_commissions` 必须存在且费率/金额/规则自洽；
+  缺失/不一致以 `commission_snapshot_invalid`/`duplicate_active_commission` 阻断，不写快照、不改订单/提成；快照写后旧直客提成置 `voided` 留存、
+  恢复新增 `active`，不删除提成历史。
+- **直客付款锁定缺口仍在**：直客提成不进入 `settlement_items`，没有付款/退款/对账事实；本轮只能以快照/`voided`/`active`/高风险权限/
+  原因/审计/UI 提示/只读盘点做最小保护，不能判断提成是否已线下发放。完整付款状态机、直客结算/对账与自动追回不在本轮，另立 ADR；
+  上线前财务必须按[上线手册](../operations/order-lifecycle-date-rollout.md)第四轮盘点核对直客提成发放台账。
+- **运维只读**：`app:business-anomalies` 的月结/BD 占用、直客重复 `active`、缺消费日、回退无快照等只读项继续使用；
+  第四轮新增上线前只读盘点 SQL 见上线手册第 10 节；不自动修复或清洗引用。关闭恢复/组合开关只停止新动作，不关闭财务守卫。
+
+## 2026-12-22 财务锁定、恢复与提醒状态（本机，未发布）
+
+本节补充 2026-12-22 生命周期恢复改造对月结、提成和提醒的约束；完整动作/快照规则见
+[订单生命周期动作、快照与原单恢复](order-lifecycle-recovery.md)。
+
+- **财务锁定**：任意状态 `settlement_items` 引用、`settlement_adjustments` 引用、BD 季度 `reviewed/confirmed` 明细或已有 BD 调整，
+  都会在服务端阻断订单回退、作废、删除和恢复，超级管理员不能绕过。待审核月结不自动重建；已生成账单、已付款/已对账事实保持原样。
+- **已付款更正**：仍只追加带幂等键和前后值快照的差额，并同时要求 `settlements.paid_orders.correct` 与超级管理员身份；
+  锁结算后重读同键差额，唯一冲突后按同结果返回或 409，不产生重复差额。
+- **直客提成**：新记录统一 `HALF_UP`；部分唯一索引 `direct_order_commissions_active_order_unique (order_id) WHERE status='active'`
+  在只读盘点无重复后创建，迁移遇到重复 `active` 时阻断；恢复保留原负责人/首次登记墙钟/原费率快照并新增 active、保留旧 voided，
+  原快照缺失或不一致时阻断。代理恢复在消费日改变时按新消费日匹配当前有效规则，仅金额变化时沿用原确认费率。
+- **提醒生命周期**：人工取消（`source=manual`）不再被调度器复活；仅因订单回退/作废/删除取消且仍未来到期的提醒可在原单恢复后重新激活；
+  `sent` 事实保留且不重复推送，`completed` 不重开，已过期不补发，`snoozed` 不自动重排，`transferred` 保留状态与负责人。
+  有到院保持到院键，无到院改为按订单键去重并兼容旧日期键；同到院有效订单消费日冲突或旧键多候选时跳过并记录警告，不自动合并/翻转。
+- **展示**：提醒中心、历史和订单详情按真实状态显示 `pending/completed/cancelled/snoozed/transferred/unknown`；订单详情使用
+  `reminders.statuses.*` 文案（含新增 `snoozed/transferred/unknown`）。取消原因与回退备注保持可见。
+- **写入后缓存**：直客/代理提成、已付款差额、结算审核/结清/状态更正/刷新、实际生成结算成功后递增共享报表数据版本，使看板 v14 快照失效；
+  版本递增改为 `ReportDataVersion::bumpAfterCommit()`：只在最外层事务提交后执行，回滚/嵌套 savepoint 回滚不失效，Redis 异常只记录日志不阻断提交；历史导入提交与回滚同样递增版本。
+- **并发互斥（2026-12-22 第三轮）**：月结生成、刷新、审批、结清、状态更正、驳回和恢复先获取
+  `SettlementPeriodLock` 的代理商 + 消费月 advisory lock（跨期按排序键），再获取 run/member/settlement/adjustment/commission 行锁并重读状态；
+  订单登记、更正、回退、恢复、作废、删除、导入与导入回滚使用同一组键。跨月更正/恢复同时锁旧月与新月；
+  同一到院的回退/恢复/追加/首次完成在判定有效完成订单前统一锁到院记录行。详见
+  [ADR-0014](../adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)。
+- **残余限制**：应用层 advisory lock 依赖同一 PostgreSQL 实例；BD 跨季度更正仍只做失败关闭与人工核对；直客仍无付款/结算锁定模型；
+  历史导入回滚的已付款/已对账账单缺口已由 FIX-02 阻断，但已有历史引用需人工解除。
+- **只读核查**：`app:business-anomalies` 新增已进入月结/BD 锁定占用、直客重复 active、历史回退无快照等只读项；存量恢复不自动执行。
+
 ## 2026-10-30 v0.8.0-rc.2 UAT 部署与验收状态
 
 RC2 包含历史导入月结草稿新增订单后的明细刷新和审计修复，并明确拒绝未知结算状态；该 RC 已离线部署，用户于 2026-10-30 22:28（+08:00）确认 UAT 验收通过。

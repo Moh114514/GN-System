@@ -3,6 +3,7 @@
 - 状态：Accepted
 - 日期：2026-08-24
 - 替代：更新 ADR-0006 和 ADR-0007 中以“订单完成”概括正式业务事实的表述；其同步 Application Contract、单库事务和外部通知不扩大事务的约束继续有效。
+- 补充：第 1 条“`pending -> completed` 只由完整回传触发”的入口边界已由 [ADR-0013](0013-order-date-contract-lifecycle-snapshot-and-recovery.md) 扩展（允许带完整凭证/到院校验和权限的原单确认与恢复）；其余决策继续有效。
 
 ## 背景
 

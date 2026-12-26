@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
 use App\Modules\Agent\Application\Contracts\SettlementAgentGateway;
 use App\Modules\Agent\Application\Data\SettlementAgentData;
 use App\Modules\Order\Application\Contracts\SettlementOrderReader;
@@ -39,9 +40,74 @@ final readonly class SettlementCalculationService
         return $ids;
     }
 
+    /**
+     * Advisory lock keys protecting one settlement period for an agent.
+     *
+     * Every consumption month overlapped by the period is included, plus the
+     * following month: a negative balance creates or updates a carry-forward
+     * adjustment that belongs to the next period and is read there. Callers
+     * must acquire these keys through SettlementPeriodLock::lockScopes() so
+     * multi-month scopes are always sorted before taking row locks.
+     *
+     * @return list<string>
+     */
+    public function lockScopesForPeriod(int $agentId, CarbonImmutable $periodStart, CarbonImmutable $periodEnd): array
+    {
+        $cursor = $periodStart->setTimezone('Asia/Shanghai')->startOfMonth();
+        $last = $periodEnd->setTimezone('Asia/Shanghai')->startOfMonth();
+        $scopes = [];
+        while ($cursor->lessThanOrEqualTo($last)) {
+            $scopes[] = SettlementPeriodLock::agentMonth($agentId, $cursor->format('Y-m'));
+            $cursor = $cursor->addMonthNoOverflow();
+        }
+        $scopes[] = SettlementPeriodLock::agentMonth($agentId, $last->addMonthNoOverflow()->format('Y-m'));
+
+        return array_values(array_unique($scopes));
+    }
+
+    /**
+     * Acquire the agent + settlement-period advisory locks in sorted order
+     * inside the current transaction. Re-acquiring a key already held by the
+     * same transaction is a no-op in PostgreSQL.
+     *
+     * @return list<string> the normalized lock keys acquired
+     */
+    public function lockPeriod(int $agentId, CarbonImmutable $periodStart, CarbonImmutable $periodEnd): array
+    {
+        return SettlementPeriodLock::lockScopes($this->lockScopesForPeriod($agentId, $periodStart, $periodEnd));
+    }
+
+    /**
+     * Defensive re-check used after a row lock revealed a period different from
+     * the non-locking pre-read that selected the initial lock keys. Missing
+     * keys are acquired in sorted order; callers must have already locked the
+     * superset discovered before taking row locks so this never runs in the
+     * normal path.
+     *
+     * @param  list<string>  $locked
+     * @return list<string>
+     */
+    public function ensurePeriodLocked(int $agentId, CarbonImmutable $periodStart, CarbonImmutable $periodEnd, array $locked): array
+    {
+        $missing = array_values(array_diff($this->lockScopesForPeriod($agentId, $periodStart, $periodEnd), $locked));
+        if ($missing === []) {
+            return $locked;
+        }
+
+        return SettlementPeriodLock::lockScopes([...$locked, ...$missing]);
+    }
+
     /** @return array{agent: SettlementAgentData, orders: array<int, SettlementOrderData>, commissions: array<int, OrderCommission>, adjustments: Collection<int, SettlementAdjustment>, total_consumption_krw: int, total_commission_krw: int, item_count: int} */
     public function calculate(int $agentId, CarbonImmutable $periodStart, CarbonImmutable $periodEnd, bool $lockAdjustments = false): array
     {
+        if ($lockAdjustments) {
+            // Write-side calculations must at least hold the agent + period
+            // mutex shared with order and import writers. Re-acquiring it here
+            // is re-entrant when the caller already locked the period before
+            // taking run/member/settlement row locks, and keeps the invariant
+            // for any new write caller. Read-only previews never lock.
+            $this->lockPeriod($agentId, $periodStart, $periodEnd);
+        }
         $agent = $this->agents->forMonth($agentId, $periodEnd);
         $orders = $this->orders->completedForAgent($agentId, $periodStart, $periodEnd);
         $orderIds = array_map(static fn ($order): int => $order->orderId, $orders);

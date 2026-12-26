@@ -89,6 +89,55 @@ Artisan::command('app:business-anomalies', function (BusinessClock $clock, Missi
             ->where('total_commission_krw', '<', 0)
             ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('settlement_adjustments as sa')
                 ->whereRaw("sa.adjustment_key = CONCAT('carry:settlement:', settlements.id)")),
+        '已完成有效订单缺少消费日期' => DB::table('orders')
+            ->where('status', 'completed')
+            ->where('record_status', 'active')
+            ->whereNull('deleted_at')
+            ->whereNull('occurred_on'),
+        '历史回退缺少生命周期快照' => DB::table('activity_log as a')
+            ->select('a.subject_id as id')
+            ->where('a.log_name', 'order')
+            ->where('a.event', 'completion_rolled_back')
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('order_lifecycle_snapshots as s')
+                ->whereColumn('s.order_id', 'a.subject_id')
+                ->whereNotNull('s.snapshot')
+                ->whereIn('s.action', ['rollback_completed', 'void_completed', 'delete_with_effects']))
+            ->distinct(),
+        '直客存在多条有效提成' => DB::table('direct_order_commissions as d')
+            ->select('d.id')
+            ->where('d.status', 'active')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('direct_order_commissions as d2')
+                ->whereColumn('d2.order_id', 'd.order_id')
+                ->where('d2.status', 'active')
+                ->whereColumn('d2.id', '<', 'd.id')),
+        '同一到院存在多个生效消费日' => DB::table('orders as o')
+            ->select('o.id')
+            ->where('o.status', 'completed')
+            ->where('o.record_status', 'active')
+            ->whereNull('o.deleted_at')
+            ->whereNotNull('o.appointment_id')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('orders as o2')
+                ->whereColumn('o2.appointment_id', 'o.appointment_id')
+                ->where('o2.status', 'completed')
+                ->where('o2.record_status', 'active')
+                ->whereNull('o2.deleted_at')
+                ->whereRaw('COALESCE(o2.occurred_on, o2.completed_on) <> COALESCE(o.occurred_on, o.completed_on)')
+                ->whereColumn('o2.id', '<', 'o.id')),
+        '已完成订单已进入月结（回退/作废/删除将被阻断）' => DB::table('orders as o')
+            ->where('o.status', 'completed')
+            ->where('o.record_status', 'active')
+            ->whereNull('o.deleted_at')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('settlement_items as si')
+                ->join('order_commissions as oc', 'oc.id', '=', 'si.order_commission_id')
+                ->whereColumn('oc.order_id', 'o.id')),
+        '已完成订单被已审核/确认 BD 季度占用（回退/作废/删除将被阻断）' => DB::table('orders as o')
+            ->where('o.status', 'completed')
+            ->where('o.record_status', 'active')
+            ->whereNull('o.deleted_at')
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('bd_quarterly_commission_items as bi')
+                ->join('bd_quarterly_commissions as bq', 'bq.id', '=', 'bi.quarterly_commission_id')
+                ->whereColumn('bi.order_id', 'o.id')
+                ->whereIn('bq.status', ['reviewed', 'confirmed'])),
     ];
     $rows = [];
     foreach ($queries as $label => $query) {

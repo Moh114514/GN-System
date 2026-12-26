@@ -105,6 +105,7 @@ return [
         'status_legend' => '상태 안내',
         'updated_at' => '데이터 업데이트 시각',
         'no_tasks' => '오늘 예정된 할 일이 없습니다.',
+        'missing_occurred_on' => '소비 날짜가 없는 완료 주문이 :orders건(금액 합계 ₩ :amount) 있습니다. 경영 통계에서 제외되었으니 주문 관리에서 확인하세요.',
     ],
     'statuses' => [
         'repeat' => '재구매',

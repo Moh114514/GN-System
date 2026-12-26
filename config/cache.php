@@ -1,5 +1,8 @@
 <?php
 
+use App\Modules\Report\Application\Data\DashboardRangeData;
+use App\Modules\Report\Application\Data\DashboardSnapshotData;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Str;
 
 return [
@@ -131,6 +134,10 @@ return [
     |
     */
 
-    'serializable_classes' => false,
+    'serializable_classes' => [
+        DashboardSnapshotData::class,
+        DashboardRangeData::class,
+        CarbonImmutable::class,
+    ],
 
 ];

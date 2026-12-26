@@ -5,6 +5,13 @@
 
 ## 当前事实
 
+> 当前阶段（2026-12-26）：第七轮“订单操作异常重试与财务预览一致性修复”在本机 `feature/order-lifecycle-date-consistency`
+> 分支完成：旧页面删除/状态重试直达网关幂等重放并新增状态变化刷新提示；`changeStatus()` 校验历史请求目标状态并优先识别已记录操作；
+> `OrderEdit` 删除收费明细后刷新直客/代理商财务预览；合法重放不再额外失效报表缓存版本。本轮为缺陷修复，无新增 ADR、migration、
+> 环境变量、权限键或依赖；R7-06 手动标准原因文本摘要歧义记录为已知限制暂不修改。详细门禁、提交/CI 与环境状态见
+> [项目状态](project-status.md)顶部；决策补充见 [ADR-0017（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
+> 第五轮及更早历史记录保留在项目状态与 ADR-0016/0017，未删除。尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
+
 | 文档 | 用途 | 权威程度与维护责任 |
 |---|---|---|
 | [根目录 README](../README.md) | 启动、运维、质量门禁和项目概览 | 必须与可运行仓库保持一致；相关实现变更时更新 |
@@ -13,6 +20,8 @@
 | [模块边界](architecture/module-boundaries.md) | 当前模块隔离规则及自动化保障 | 必须与边界测试一致 |
 
 ## 架构决策
+
+当前共 17 份 Accepted ADR（`0001`–`0017`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
 
 - [ADR 目录与模板](adr/README.md)
 - [ADR-0001：Laravel 13 基础](adr/0001-laravel-13-foundation.md)
@@ -27,6 +36,11 @@
 - [ADR-0010：正式订单事实、业务日期与 BD 季度提成历史快照](adr/0010-formal-order-facts-and-bd-commission-history.md)
 - [ADR-0011：订单登记与月结差额闭环](adr/0011-order-registration-and-monthly-settlement-closure.md)
 - [ADR-0012：范围权限与系统执行（Accepted）](adr/0012-scoped-rbac-and-system-execution.md)
+- [ADR-0013：经营日期合同、订单生命周期快照与原单恢复（Accepted）](adr/0013-order-date-contract-lifecycle-snapshot-and-recovery.md)
+- [ADR-0014：月结与订单并发互斥、更正/回滚失败关闭与报表缓存一致性（Accepted）](adr/0014-settlement-order-concurrency-and-fail-closed-guards.md)
+- [ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界（Accepted）](adr/0015-unsettled-order-status-transition.md)
+- [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
+- [ADR-0017：订单生命周期第六轮兼容性、幂等与直客提示一致性（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)
 
 ## 模块实现
 
@@ -37,6 +51,8 @@
 - [Phase 6 多维查询、数据看板与配置中心](modules/phase-six-reporting-configuration.md)
 - [Phase 6 BD 季度提成](modules/phase-six-bd-quarterly-commission.md)
 - [订单中心](modules/order-management.md)
+- [订单经营日期字段字典与查询口径](modules/order-date-field-dictionary.md)
+- [订单生命周期动作、快照与原单恢复](modules/order-lifecycle-recovery.md)
 - [Auth 与权限](modules/auth-permissions.md)
 - [权限与业务归属 V2.0 · S0 核验基线](modules/auth-assignment-baseline.md)
 
@@ -64,6 +80,7 @@ Accepted ADR 记录已经生效的长期决策。若 ADR 与代码不一致，�
 - [GN-System 小白运维指南](operations/beginner-operations-guide.md)
 - [GN-System 完整运维手册](operations/operations-manual.md)
 - [UAT 测试版本与正式发布流程](operations/release-management.md)
+- [订单日期口径与生命周期恢复上线手册（UAT/Production）](operations/order-lifecycle-date-rollout.md)
 - [PR7 UAT 迁移与发布收尾手册](operations/pr7-uat-migration-runbook.md)
 - [局域网离线镜像部署](operations/offline-deployment.md)
 - [Phase 5 UAT 验收手册](operations/phase-five-uat-acceptance.md)

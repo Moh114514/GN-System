@@ -9,6 +9,7 @@ final readonly class DashboardSnapshotData
      * @param  array<string, array<int, array<string, int|float|string>>>  $charts
      * @param  array<string, mixed>  $panels
      * @param  array<string, bool>  $visibility
+     * @param  array<string, mixed>  $diagnostics
      */
     public function __construct(
         public DashboardRangeData $range,
@@ -17,6 +18,8 @@ final readonly class DashboardSnapshotData
         public array $panels,
         public array $visibility,
         public string $generatedAt,
+        public array $diagnostics = [],
+        public int $dataVersion = 1,
     ) {}
 
     /** @return array<string, mixed> */
@@ -33,6 +36,8 @@ final readonly class DashboardSnapshotData
             'panels' => $this->panels,
             'visibility' => $this->visibility,
             'generated_at' => $this->generatedAt,
+            'diagnostics' => $this->diagnostics,
+            'data_version' => $this->dataVersion,
         ];
     }
 }

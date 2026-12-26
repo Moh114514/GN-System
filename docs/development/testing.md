@@ -6,9 +6,11 @@
 - `.env.testing`：本地测试进程的显式配置，必须连接独立测试数据库
   `gn_system_test` 或名称以 `_test` / `_testing` 结尾的数据库。该文件包含本地凭据，
   被 Git 忽略。
-- `.env.testing.example`：可提交的测试环境模板，不包含真实密码。
+- `.env.testing.example`：可提交的测试环境模板，不包含真实密码；包含两个订单生命周期开关 `ORDER_LIFECYCLE_RECOVERY_ENABLED=false` 与 `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED=false`。
 - `phpunit.xml`：PHPUnit 测试进程的补充配置。普通 `php artisan ...` 命令不会读取它，
   因此不能把 `--env=testing` 当作数据库隔离机制。
+
+测试不依赖开发机 `.env` 的订单生命周期开关：`compose.yaml` 会把本地 `.env` 注入容器环境，若 `.env.testing` 未显式写出两个开关，本地测试可能继承 `true` 而 CI 为 `false`。生命周期测试必须在用例内用 `config(['order_lifecycle.recovery_enabled' => ..., 'order_lifecycle.combined_actions_enabled' => ...])` 显式指定阶段（覆盖 false/false、true/false、true/true 与非标准 false/true），不得统一开启开关来掩盖默认配置回归。
 
 Laravel 在指定 `--env=testing` 但找不到 `.env.testing` 时，可能继续使用 `.env` 或容器
 进程已有的环境变量。项目禁止这种静默回退。

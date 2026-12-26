@@ -154,6 +154,143 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
         return $dates;
     }
 
+    public function lifecycleLockFacts(int $orderId): array
+    {
+        $orderCommission = OrderCommission::query()->where('order_id', $orderId)->first();
+        $orderCommissionId = $orderCommission === null ? null : (int) $orderCommission->id;
+
+        $settlementRefs = DB::table('order_commissions as commission')
+            ->join('settlement_items as item', 'item.order_commission_id', '=', 'commission.id')
+            ->join('settlements as settlement', 'settlement.id', '=', 'item.settlement_id')
+            ->where('commission.order_id', $orderId)
+            ->orderBy('settlement.id')
+            ->orderBy('item.id')
+            ->get([
+                'settlement.id as settlement_id',
+                'item.id as item_id',
+                'settlement.status',
+                'settlement.period_start',
+                'settlement.period_end',
+            ])
+            ->map(static fn (object $row): array => [
+                'settlement_id' => (int) $row->settlement_id,
+                'item_id' => (int) $row->item_id,
+                'status' => (string) $row->status,
+                'period_start' => CarbonImmutable::parse((string) $row->period_start)->toDateString(),
+                'period_end' => CarbonImmutable::parse((string) $row->period_end)->toDateString(),
+            ])
+            ->all();
+
+        $settlementAdjustments = SettlementAdjustment::query()
+            ->where(function ($query) use ($orderId, $orderCommissionId): void {
+                $query->where('source_order_id', $orderId);
+                if ($orderCommissionId !== null) {
+                    $query->orWhere('order_commission_id', $orderCommissionId);
+                }
+            })
+            ->orderBy('id')
+            ->get()
+            ->map(static fn (SettlementAdjustment $adjustment): array => [
+                'id' => (int) $adjustment->id,
+                'adjustment_key' => (string) $adjustment->adjustment_key,
+                'target_settlement_id' => $adjustment->target_settlement_id === null ? null : (int) $adjustment->target_settlement_id,
+                'eligible_period_start' => $adjustment->eligible_period_start->toDateString(),
+                'commission_delta_krw' => (int) $adjustment->commission_delta_krw,
+            ])
+            ->all();
+
+        $bdItems = DB::table('bd_quarterly_commission_items as item')
+            ->join('bd_quarterly_commissions as period', 'period.id', '=', 'item.quarterly_commission_id')
+            ->where('item.order_id', $orderId)
+            ->orderBy('item.id')
+            ->get([
+                'item.id',
+                'item.quarterly_commission_id',
+                'period.quarter_start',
+                'period.status',
+                'item.commission_krw',
+                'item.bd_user_id',
+            ])
+            ->map(static fn (object $row): array => [
+                'id' => (int) $row->id,
+                'quarterly_commission_id' => (int) $row->quarterly_commission_id,
+                'quarter_start' => CarbonImmutable::parse((string) $row->quarter_start)->toDateString(),
+                'status' => (string) $row->status,
+                'commission_krw' => (int) $row->commission_krw,
+                'bd_user_id' => $row->bd_user_id === null ? null : (int) $row->bd_user_id,
+            ])
+            ->all();
+
+        $bdAdjustments = DB::table('bd_commission_adjustments')
+            ->where('source_order_id', $orderId)
+            ->orderBy('id')
+            ->get(['id', 'quarterly_commission_id', 'source_order_id', 'amount_krw'])
+            ->map(static fn (object $row): array => [
+                'id' => (int) $row->id,
+                'quarterly_commission_id' => (int) $row->quarterly_commission_id,
+                'source_order_id' => $row->source_order_id === null ? null : (int) $row->source_order_id,
+                'amount_krw' => (int) $row->amount_krw,
+            ])
+            ->all();
+
+        $bdLocked = collect($bdItems)->contains(static fn (array $item): bool => in_array($item['status'], ['reviewed', 'confirmed'], true))
+            || $bdAdjustments !== [];
+
+        $directCommissions = DirectOrderCommission::query()
+            ->where('order_id', $orderId)
+            ->orderBy('id')
+            ->get();
+        $directActive = $directCommissions
+            ->where('status', 'active')
+            ->values()
+            ->map(static fn (DirectOrderCommission $commission): array => [
+                'id' => (int) $commission->id,
+                'owner_id' => (int) ($commission->owner_id ?? 0),
+                'rate_bps' => (int) $commission->rate_bps,
+                'order_amount_krw' => (int) $commission->order_amount_krw,
+                'commission_amount_krw' => (int) $commission->commission_amount_krw,
+                'completed_at' => $commission->completed_at->toIso8601String(),
+                'rule_snapshot' => is_array($commission->getAttribute('rule_snapshot')) ? $commission->getAttribute('rule_snapshot') : null,
+            ])
+            ->all();
+        $directVoided = $directCommissions
+            ->where('status', 'voided')
+            ->values()
+            ->map(static fn (DirectOrderCommission $commission): array => [
+                'id' => (int) $commission->id,
+                'owner_id' => (int) ($commission->owner_id ?? 0),
+                'rate_bps' => (int) $commission->rate_bps,
+                'order_amount_krw' => (int) $commission->order_amount_krw,
+                'commission_amount_krw' => (int) $commission->commission_amount_krw,
+                'completed_at' => $commission->completed_at->toIso8601String(),
+                'rule_snapshot' => is_array($commission->getAttribute('rule_snapshot')) ? $commission->getAttribute('rule_snapshot') : null,
+                'void_reason' => $commission->void_reason === null ? null : (string) $commission->void_reason,
+            ])
+            ->all();
+
+        return [
+            'settlement_refs' => $settlementRefs,
+            'settlement_adjustments' => $settlementAdjustments,
+            'bd_locked' => $bdLocked,
+            'bd_items' => $bdItems,
+            'bd_adjustments' => $bdAdjustments,
+            'direct_commission' => [
+                'active' => $directActive,
+                'voided' => $directVoided,
+            ],
+            'order_commission' => $orderCommission === null ? null : [
+                'id' => (int) $orderCommission->id,
+                'agent_id' => (int) $orderCommission->agent_id,
+                'rate_bps' => (int) $orderCommission->rate_bps,
+                'amount_krw' => (int) $orderCommission->amount_krw,
+                'rule_snapshot' => is_array($orderCommission->getAttribute('rule_snapshot')) ? $orderCommission->getAttribute('rule_snapshot') : null,
+                'override_reason' => $orderCommission->getAttribute('override_reason') === null
+                    ? null
+                    : (string) $orderCommission->getAttribute('override_reason'),
+            ],
+        ];
+    }
+
     /**
      * @param  array<string, mixed>|null  $ruleSnapshot
      * @param  Collection<int, SettlementAdjustment>  $corrections

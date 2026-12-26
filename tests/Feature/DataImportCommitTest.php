@@ -191,6 +191,79 @@ class DataImportCommitTest extends TestCase
         $this->assertSame(1, $settlement->fresh()->item_count);
     }
 
+    public function test_rollback_is_blocked_after_commit_when_historical_settlement_is_imported_as_paid(): void
+    {
+        $this->assertCommittedHistoricalSettlementBlocksRollback('paid');
+    }
+
+    public function test_rollback_is_blocked_after_commit_when_historical_settlement_is_imported_as_reconciled(): void
+    {
+        $this->assertCommittedHistoricalSettlementBlocksRollback('reconciled');
+    }
+
+    public function test_rollback_removes_unmodified_historical_draft_settlement(): void
+    {
+        [$user, $batch] = $this->committedHistoricalSummary('draft');
+
+        $settlement = Settlement::query()->where('import_batch_id', $batch->id)->firstOrFail();
+        $this->assertSame('draft', $settlement->status);
+        $this->assertDatabaseCount('settlement_items', 1);
+
+        app(ImportBatchRollback::class)->rollback($batch->fresh(), $user->id);
+
+        $this->assertSame(ImportBatchStatus::RolledBack, $batch->fresh()->status);
+        $this->assertDatabaseCount('settlements', 0);
+        $this->assertDatabaseCount('settlement_items', 0);
+        $this->assertDatabaseCount('order_commissions', 0);
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('agents', 0);
+        $this->assertDatabaseCount('customers', 0);
+        $this->assertDatabaseHas('activity_log', ['description' => '回滚历史数据导入']);
+    }
+
+    private function assertCommittedHistoricalSettlementBlocksRollback(string $status): void
+    {
+        [$user, $batch] = $this->committedHistoricalSummary($status);
+
+        $settlement = Settlement::query()->where('import_batch_id', $batch->id)->firstOrFail();
+        $this->assertSame($status, $settlement->status);
+        $this->assertSame('not_applicable', $settlement->generation_status);
+        $this->assertDatabaseCount('settlement_items', 1);
+
+        try {
+            app(ImportBatchRollback::class)->rollback($batch->fresh(), $user->id);
+            $this->fail('An imported '.$status.' settlement must block rollback.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('禁止回滚', $exception->getMessage());
+            $this->assertStringContainsString('settlements:'.$settlement->id.':status:'.$status, $exception->getMessage());
+        }
+
+        $this->assertSame(ImportBatchStatus::Completed, $batch->fresh()->status);
+        $this->assertSame($status, $settlement->fresh()->status);
+        $this->assertDatabaseHas('settlements', ['id' => $settlement->id]);
+        $this->assertDatabaseHas('settlement_items', ['settlement_id' => $settlement->id]);
+        $this->assertDatabaseHas('order_commissions', ['import_batch_id' => $batch->id]);
+        $this->assertDatabaseHas('orders', ['import_batch_id' => $batch->id]);
+        $this->assertDatabaseHas('agents', ['code' => 'SZ-JG']);
+        $this->assertDatabaseHas('customers', ['code' => 'SZ-JG-0001']);
+    }
+
+    /** @return array{User, ImportBatch} */
+    private function committedHistoricalSummary(string $status): array
+    {
+        [$user, $batch, $file] = $this->batch();
+        $batch->update(['total_rows' => 3, 'valid_rows' => 3]);
+        $this->agentRow($batch, $file);
+        $this->detailRow($batch, $file, 'SZ-JG');
+        $this->summaryRow($batch, $file, $status);
+
+        $committer = app(ImportBatchCommitter::class);
+        $committer->dryRun($batch);
+        $committer->commit($batch);
+
+        return [$user, $batch->fresh()];
+    }
+
     public function test_commit_rejects_a_validated_batch_without_a_passed_dry_run(): void
     {
         [, $batch] = $this->batch();
@@ -305,7 +378,7 @@ class DataImportCommitTest extends TestCase
         ]);
     }
 
-    private function summaryRow(ImportBatch $batch, ImportFile $file): void
+    private function summaryRow(ImportBatch $batch, ImportFile $file, string $status = 'reconciled'): void
     {
         ImportRow::query()->create([
             'import_batch_id' => $batch->id,
@@ -322,7 +395,7 @@ class DataImportCommitTest extends TestCase
                 'consumption_krw' => 12000000,
                 'commission_krw' => 1350000,
                 'payout_cny_fen' => 7105263,
-                'status' => 'reconciled',
+                'status' => $status,
             ],
         ]);
     }

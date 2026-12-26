@@ -34,10 +34,14 @@ final class DashboardExportGenerator
             throw new DomainException(__('dashboard.errors.export_format'));
         }
         $locale = SupportedLocale::fromCandidate($snapshot['locale'] ?? app()->getLocale()) ?? SupportedLocale::default();
+        $dataVersion = (int) ($snapshot['data_version'] ?? 1);
         $snapshot = [...$snapshot, 'locale' => $locale->value, '_permission_fingerprint' => $context->fingerprint, '_authorization_manifest' => [
             'orders' => app(ReportOrderReader::class)->visibleOrderIds(),
             'customers' => app(ReportCustomerReader::class)->visibleCustomerIds(),
         ]];
+        if (! array_key_exists('data_version', $snapshot)) {
+            $snapshot['data_version'] = $dataVersion;
+        }
         $previousLocale = app()->getLocale();
         app()->setLocale($locale->value);
         try {
@@ -59,7 +63,7 @@ final class DashboardExportGenerator
             'kind' => 'dashboard',
             'format' => $format,
             'status' => 'generating',
-            'criteria_snapshot' => [...($snapshot['range'] ?? []), 'locale' => $locale->value, '_access' => $context->toSnapshot()],
+            'criteria_snapshot' => [...($snapshot['range'] ?? []), 'locale' => $locale->value, '_access' => $context->toSnapshot(), '_data_version' => $dataVersion],
             'data_snapshot' => $snapshot,
             'expires_at' => now()->addHours(24),
         ]);

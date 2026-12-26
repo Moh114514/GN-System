@@ -33,14 +33,15 @@ final readonly class SavedQueryManager
         if ($scope === 'team') {
             $this->access->forUser($user)->authorize('reports.saved_queries.shared.manage');
         }
+        $query = $this->search->queryData($criteria);
 
         return SavedQuery::query()->create([
             'created_by' => $user->id,
             'name' => trim($name),
             'scope' => $scope === 'team' ? 'team' : 'personal',
-            'criteria' => [...$this->search->queryData($criteria)->toArray(), '_access' => $this->access->current()->toSnapshot()],
-            'sort_field' => $criteria['sort_field'] ?? 'completed_at',
-            'sort_direction' => ($criteria['sort_direction'] ?? null) === 'asc' ? 'asc' : 'desc',
+            'criteria' => [...$query->toArray(), '_access' => $this->access->current()->toSnapshot()],
+            'sort_field' => $query->sortField,
+            'sort_direction' => $query->sortDirection,
         ]);
     }
 
@@ -53,12 +54,13 @@ final readonly class SavedQueryManager
         if ($scope === 'team' || $saved->scope === 'team') {
             $this->access->forUser($user)->authorize('reports.saved_queries.shared.manage');
         }
+        $query = $this->search->queryData($criteria);
         $saved->update([
             'name' => trim($name),
             'scope' => $scope === 'team' ? 'team' : 'personal',
-            'criteria' => [...$this->search->queryData($criteria)->toArray(), '_access' => $this->access->current()->toSnapshot()],
-            'sort_field' => $criteria['sort_field'] ?? 'completed_at',
-            'sort_direction' => ($criteria['sort_direction'] ?? null) === 'asc' ? 'asc' : 'desc',
+            'criteria' => [...$query->toArray(), '_access' => $this->access->current()->toSnapshot()],
+            'sort_field' => $query->sortField,
+            'sort_direction' => $query->sortDirection,
         ]);
     }
 

@@ -22,5 +22,7 @@ final readonly class OrderUpdateData
         public array $items = [],
         public ?string $reason = null,
         public ?string $expectedUpdatedAt = null,
+        public ?string $requestId = null,
+        public ?string $reasonCode = null,
     ) {}
 }
