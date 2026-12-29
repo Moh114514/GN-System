@@ -6,6 +6,7 @@ use App\Modules\Settlement\Application\Services\SettlementLateService;
 use DomainException;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -43,15 +44,27 @@ class SettlementLateDetail extends Component
 
     public string $postReason = '';
 
+    public int $expectedRevision = 0;
+
     public string $newConsumption = '';
 
     public string $newCommission = '';
 
     public string $revisionReason = '';
 
+    /** @var array<string, mixed>|null */
+    public ?array $revisionPreview = null;
+
+    public ?string $revisionRequestId = null;
+
     public string $reverseReason = '';
 
     public bool $reverseConfirmed = false;
+
+    /** @var array<string, mixed>|null */
+    public ?array $reversalPreview = null;
+
+    public ?string $reversalRequestId = null;
 
     public function mount(int $lateCase, SettlementLateService $late): void
     {
@@ -131,33 +144,142 @@ class SettlementLateDetail extends Component
         }, __('settlements.late.audit.late_case_posted'), $late);
     }
 
-    public function revise(SettlementLateService $late): void
+    public function previewRevise(SettlementLateService $late): void
     {
-        if (! is_numeric($this->newConsumption) || ! is_numeric($this->newCommission)) {
+        $consumption = $this->strictNonNegativeInteger($this->newConsumption);
+        $commission = $this->strictNonNegativeInteger($this->newCommission);
+        if ($consumption === null || $commission === null) {
             Flux::toast(variant: 'danger', text: __('settlements.late.errors.amounts_non_negative'));
 
             return;
         }
-        $consumption = (int) $this->newConsumption;
-        $commission = (int) $this->newCommission;
-        $this->runAction(function () use ($late, $consumption, $commission): void {
-            $late->revisePosted($this->caseId, $consumption, $commission, $this->revisionReason);
-            $this->revisionReason = '';
-        }, __('settlements.late.audit.late_case_revised'), $late);
+        try {
+            $this->revisionPreview = $late->previewRevision($this->caseId, $consumption, $commission, $this->expectedRevision);
+            $this->revisionRequestId = (string) Str::uuid();
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+            $this->clearRevisionPreview();
+        }
     }
 
-    public function reverse(SettlementLateService $late): void
+    public function confirmRevise(SettlementLateService $late): void
+    {
+        if ($this->revisionPreview === null || $this->revisionRequestId === null) {
+            return;
+        }
+        $consumption = $this->strictNonNegativeInteger($this->newConsumption);
+        $commission = $this->strictNonNegativeInteger($this->newCommission);
+        if ($consumption === null || $commission === null) {
+            Flux::toast(variant: 'danger', text: __('settlements.late.errors.amounts_non_negative'));
+
+            return;
+        }
+        if (trim($this->revisionReason) === '') {
+            Flux::toast(variant: 'danger', text: __('settlements.refresh.errors.reason_required'));
+
+            return;
+        }
+        try {
+            $late->revisePosted(
+                $this->caseId,
+                $consumption,
+                $commission,
+                $this->revisionReason,
+                $this->expectedRevision,
+                $this->revisionRequestId,
+                (string) $this->revisionPreview['preview_token'],
+            );
+            Flux::toast(variant: 'success', text: __('settlements.late.audit.late_case_revised'));
+            $this->revisionReason = '';
+            $this->clearRevisionPreview();
+            $this->fillAmounts($late->caseDetail($this->caseId));
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+            if ($this->isStaleFailure($exception->getMessage())) {
+                $this->clearRevisionPreview();
+            }
+        }
+    }
+
+    public function cancelRevisionPreview(): void
+    {
+        $this->clearRevisionPreview();
+    }
+
+    public function previewReverse(SettlementLateService $late): void
+    {
+        try {
+            $this->reversalPreview = $late->previewReversal($this->caseId, $this->expectedRevision);
+            $this->reversalRequestId = (string) Str::uuid();
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+            $this->clearReversalPreview();
+        }
+    }
+
+    public function confirmReverse(SettlementLateService $late): void
     {
         if (! $this->reverseConfirmed) {
             Flux::toast(variant: 'danger', text: __('settlements.reconciliation.errors.confirmation_required'));
 
             return;
         }
-        $this->runAction(function () use ($late): void {
-            $late->reversePosted($this->caseId, $this->reverseReason);
+        if ($this->reversalPreview === null || $this->reversalRequestId === null) {
+            return;
+        }
+        if (trim($this->reverseReason) === '') {
+            Flux::toast(variant: 'danger', text: __('settlements.refresh.errors.reason_required'));
+
+            return;
+        }
+        try {
+            $late->reversePosted(
+                $this->caseId,
+                $this->reverseReason,
+                $this->expectedRevision,
+                $this->reversalRequestId,
+                (string) $this->reversalPreview['preview_token'],
+            );
+            Flux::toast(variant: 'success', text: __('settlements.late.audit.late_case_reversed'));
             $this->reverseReason = '';
             $this->reverseConfirmed = false;
-        }, __('settlements.late.audit.late_case_reversed'), $late);
+            $this->clearReversalPreview();
+            $this->fillAmounts($late->caseDetail($this->caseId));
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+            if ($this->isStaleFailure($exception->getMessage())) {
+                $this->clearReversalPreview();
+            }
+        }
+    }
+
+    public function cancelReversalPreview(): void
+    {
+        $this->clearReversalPreview();
+    }
+
+    public function updatedNewConsumption(): void
+    {
+        $this->clearRevisionPreview();
+    }
+
+    public function updatedNewCommission(): void
+    {
+        $this->clearRevisionPreview();
+    }
+
+    public function updatedRevisionReason(): void
+    {
+        if ($this->revisionPreview !== null) {
+            $this->revisionRequestId = (string) Str::uuid();
+        }
+    }
+
+    public function updatedReverseReason(): void
+    {
+        if ($this->reversalPreview !== null) {
+            $this->reversalRequestId = (string) Str::uuid();
+        }
     }
 
     public function render(SettlementLateService $late): View
@@ -171,6 +293,45 @@ class SettlementLateDetail extends Component
             'case' => $case,
             'backUrl' => route('settlements.late.index', ['selectedPeriodEnd' => $periodEnd]),
         ])->title(__('settlements.late.detail.title'));
+    }
+
+    private function strictNonNegativeInteger(string $value): ?int
+    {
+        $trimmed = trim($value);
+        if (preg_match('/^\d+$/', $trimmed) !== 1) {
+            return null;
+        }
+
+        return (int) $trimmed;
+    }
+
+    private function clearRevisionPreview(): void
+    {
+        $this->revisionPreview = null;
+        $this->revisionRequestId = null;
+    }
+
+    private function clearReversalPreview(): void
+    {
+        $this->reversalPreview = null;
+        $this->reversalRequestId = null;
+    }
+
+    private function isStaleFailure(string $message): bool
+    {
+        return in_array($message, [
+            __('settlements.late.errors.revision_stale'),
+            __('settlements.late.errors.preview_stale'),
+            __('settlements.late.errors.revision_conflict'),
+            __('settlements.late.errors.target_has_pending_changes'),
+            __('settlements.late.errors.target_not_available'),
+            __('settlements.late.errors.target_requires_rollback'),
+            __('settlements.late.errors.target_downstream_carry_locked'),
+            __('settlements.late.errors.case_needs_review'),
+            __('settlements.reconciliation.errors.preview_invalid'),
+            __('settlements.reconciliation.errors.preview_used'),
+            __('settlements.reconciliation.errors.preview_expired'),
+        ], true);
     }
 
     private function runAction(\Closure $action, string $message, SettlementLateService $late): void
@@ -190,5 +351,8 @@ class SettlementLateDetail extends Component
         $case = $detail['case'];
         $this->newConsumption = (string) $case['confirmed_consumption_krw'];
         $this->newCommission = (string) $case['confirmed_commission_krw'];
+        $this->expectedRevision = (int) $case['revision'];
+        $this->clearRevisionPreview();
+        $this->clearReversalPreview();
     }
 }

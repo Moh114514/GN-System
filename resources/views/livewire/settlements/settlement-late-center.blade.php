@@ -26,6 +26,9 @@
                 @endforeach
             </flux:select>
             <flux:button type="button" variant="primary" wire:click="inspect" wire:loading.attr="disabled" data-test="late-inspect-button">{{ __('settlements.late.inspect') }}</flux:button>
+            @if ($canExport)
+                <a class="inline-flex items-center rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-600 dark:text-zinc-200 dark:hover:bg-zinc-800" href="{{ route('settlements.late.export', array_filter(['period_end' => $selectedPeriodEnd, 'classification' => $classificationFilter !== 'all' ? $classificationFilter : null])) }}" data-test="late-export-link">{{ __('settlements.late.actions.export') }}</a>
+            @endif
         </div>
 
         @if ($inspection !== [])
@@ -94,7 +97,15 @@
                             </td>
                             <td>
                                 @if ($row['case'] !== null)
-                                    <a class="font-semibold text-teal-700 hover:underline" href="{{ route('settlements.late.show', ['lateCase' => $row['case']['id']]) }}" wire:navigate data-test="late-case-link-{{ $row['order_id'] }}">#{{ $row['case']['id'] }} · {{ __('settlements.late.statuses.'.$row['case']['derived_status']) }}</a>
+                                    @php($caseProgress = $row['case']['posting_progress'] ?? null)
+                                    <a class="font-semibold text-teal-700 hover:underline" href="{{ route('settlements.late.show', ['lateCase' => $row['case']['id']]) }}" wire:navigate data-test="late-case-link-{{ $row['order_id'] }}"><span data-test="late-case-progress-{{ $row['order_id'] }}">#{{ $row['case']['id'] }} · {{ $caseProgress !== null ? __($caseProgress['label_key']) : __('settlements.late.statuses.'.$row['case']['derived_status']) }}</span></a>
+                                    @if ($caseProgress !== null && count($caseProgress['targets']) > 1)
+                                        <div class="text-xs text-zinc-500" data-test="late-case-targets-{{ $row['order_id'] }}">
+                                            @foreach ($caseProgress['targets'] as $progressTarget)
+                                                #{{ $progressTarget['settlement_id'] }} {{ $progressTarget['period_start'] }} ~ {{ $progressTarget['period_end'] }}@if (! $loop->last) · @endif
+                                            @endforeach
+                                        </div>
+                                    @endif
                                 @else
                                     <span class="text-xs text-zinc-400">—</span>
                                 @endif

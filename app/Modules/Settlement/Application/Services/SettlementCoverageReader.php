@@ -29,6 +29,7 @@ final readonly class SettlementCoverageReader
         private AccessContextResolver $access,
         private SettlementAgentGateway $agents,
         private AgentReferenceReader $agentReferences,
+        private SettlementLateProgressService $progress,
     ) {}
 
     /**
@@ -143,6 +144,24 @@ final readonly class SettlementCoverageReader
             }
         }
 
+        $progressByCaseId = [];
+        $caseTargetStatuses = [];
+        if ($casesByOrder !== []) {
+            $uniqueCases = array_values($casesByOrder);
+            $progressByCaseId = $this->progress->forCases($uniqueCases);
+            $caseTargetIds = [];
+            foreach ($uniqueCases as $case) {
+                if ($case->target_settlement_id !== null) {
+                    $caseTargetIds[(int) $case->target_settlement_id] = true;
+                }
+            }
+            if ($caseTargetIds !== []) {
+                foreach (Settlement::query()->whereIn('id', array_keys($caseTargetIds))->get(['id', 'status']) as $caseTarget) {
+                    $caseTargetStatuses[(int) $caseTarget->id] = (string) $caseTarget->status;
+                }
+            }
+        }
+
         $billIssues = [];
         foreach ($terminalByAgent as $agentId => $settlement) {
             $billIssues[$agentId] = $this->billIssues($settlement, $terminalItems[(int) $settlement->id] ?? [], $adjustmentsByOrder);
@@ -163,6 +182,7 @@ final readonly class SettlementCoverageReader
                 $order->orderId, $agentId, $start, $end, $terminalByAgent[$agentId], $factsById,
                 $commissionsByOrder, $itemsByOrder, $adjustmentsByOrder, $casesByOrder, $lateAdjustmentsByCase,
                 $billIssues[$agentId] ?? [], $terminalItems, $agentsById,
+                $progressByCaseId, $caseTargetStatuses,
             );
             $assessedOrderIds[$order->orderId] = true;
         }
@@ -179,6 +199,7 @@ final readonly class SettlementCoverageReader
                     $orderId, $agentId, $start, $end, $settlement, $factsById,
                     $commissionsByOrder, $itemsByOrder, $adjustmentsByOrder, $casesByOrder, $lateAdjustmentsByCase,
                     $billIssues[$agentId] ?? [], $terminalItems, $agentsById,
+                    $progressByCaseId, $caseTargetStatuses,
                 );
             }
         }
@@ -271,6 +292,8 @@ final readonly class SettlementCoverageReader
      * @param  array<string, mixed>  $billIssues
      * @param  array<int, list<object>>  $terminalItems
      * @param  array<int, array{id: int, code: string, name: string}>  $agentsById
+     * @param  array<int, array<string, mixed>|null>  $progressByCaseId
+     * @param  array<int, string>  $caseTargetStatuses
      * @return array<string, mixed>
      */
     private function assessOrder(
@@ -288,6 +311,8 @@ final readonly class SettlementCoverageReader
         array $billIssues,
         array $terminalItems,
         array &$agentsById,
+        array $progressByCaseId,
+        array $caseTargetStatuses,
     ): array {
         $fact = $factsById[$orderId] ?? null;
         $fact = $fact instanceof SettlementPeriodOrderFactData ? $fact : null;
@@ -344,7 +369,7 @@ final readonly class SettlementCoverageReader
             'rate_bps' => $commission?->rate_bps === null ? null : (int) $commission->rate_bps,
             'source_settlement_id' => (int) $terminal->id,
             'evidence' => $evidence,
-            'case' => $case === null ? null : $this->caseSummary($case, $lateAdjustmentsByCase),
+            'case' => $case === null ? null : $this->caseSummary($case, $lateAdjustmentsByCase, $progressByCaseId, $caseTargetStatuses),
             'issues' => [],
             'delta_consumption_krw' => null,
             'delta_commission_krw' => null,
@@ -561,14 +586,15 @@ final readonly class SettlementCoverageReader
 
     /**
      * @param  array<int, list<SettlementAdjustment>>  $lateAdjustmentsByCase
+     * @param  array<int, array<string, mixed>|null>  $progressByCaseId
+     * @param  array<int, string>  $caseTargetStatuses
      * @return array<string, mixed>
      */
-    private function caseSummary(SettlementLateCase $case, array $lateAdjustmentsByCase): array
+    private function caseSummary(SettlementLateCase $case, array $lateAdjustmentsByCase, array $progressByCaseId, array $caseTargetStatuses): array
     {
-        $targetStatus = null;
-        if ($case->target_settlement_id !== null) {
-            $targetStatus = Settlement::query()->whereKey($case->target_settlement_id)->value('status');
-        }
+        $targetStatus = $case->target_settlement_id === null
+            ? null
+            : ($caseTargetStatuses[(int) $case->target_settlement_id] ?? null);
         $derived = match ((string) $case->status) {
             'pending_review' => 'submitted',
             'returned' => 'returned',
@@ -586,6 +612,7 @@ final readonly class SettlementCoverageReader
             'id' => (int) $case->id,
             'status' => (string) $case->status,
             'derived_status' => $derived,
+            'posting_progress' => $progressByCaseId[(int) $case->id] ?? null,
             'revision' => (int) $case->revision,
             'target_settlement_id' => $case->target_settlement_id === null ? null : (int) $case->target_settlement_id,
             'target_status' => $targetStatus,

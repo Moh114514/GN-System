@@ -198,7 +198,7 @@
                                     @foreach ($financial['late_cases'] as $lateCase)
                                         <li data-test="late-case-item">
                                             <a class="font-semibold underline" href="{{ route('settlements.late.show', $lateCase['id']) }}" wire:navigate>#{{ $lateCase['id'] }}</a>
-                                            · {{ __('settlements.late.statuses.'.$lateCase['derived_status']) }}
+                                            · <span data-test="late-case-progress">{{ ($lateCase['posting_progress'] ?? null) !== null ? __($lateCase['posting_progress']['label_key']) : __('settlements.late.statuses.'.$lateCase['derived_status']) }}</span>
                                             · ₩{{ number_format((int) $lateCase['confirmed_commission_krw']) }}
                                         </li>
                                     @endforeach

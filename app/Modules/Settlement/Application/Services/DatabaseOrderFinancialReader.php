@@ -22,6 +22,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
     public function __construct(
         private readonly AccessContextResolver $access,
         private readonly CustomerOrderReferenceReader $customers,
+        private readonly SettlementLateProgressService $progress,
     ) {}
 
     public function forOrder(int $orderId, int $customerId, ?int $currentOrderAmountKrw = null): array
@@ -45,6 +46,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
             ->orderBy('id')
             ->get();
         $lateLocked = $lateCases->contains(static fn (SettlementLateCase $case): bool => in_array((string) $case->status, ['awaiting_target', 'posted', 'offline_paid'], true));
+        $lateProgress = $this->progress->forCases($lateCases);
         $lateTargetStatuses = $lateCases->pluck('target_settlement_id')->filter()->unique()->values()->all();
         $targetStatuses = $lateTargetStatuses === [] ? [] : DB::table('settlements')->whereIn('id', $lateTargetStatuses)->pluck('status', 'id')->all();
         $correction = $corrections->last();
@@ -124,7 +126,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'after' => data_get($adjustment->snapshot, 'after', []),
             ])->all(),
             'late_locked' => $lateLocked,
-            'late_cases' => $lateCases->map(static function (SettlementLateCase $case) use ($targetStatuses): array {
+            'late_cases' => $lateCases->map(static function (SettlementLateCase $case) use ($targetStatuses, $lateProgress): array {
                 $targetStatus = $case->target_settlement_id === null ? null : ($targetStatuses[(int) $case->target_settlement_id] ?? null);
                 $derived = match ((string) $case->status) {
                     'pending_review' => 'submitted',
@@ -143,6 +145,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                     'id' => (int) $case->id,
                     'status' => (string) $case->status,
                     'derived_status' => $derived,
+                    'posting_progress' => $lateProgress[(int) $case->id] ?? null,
                     'revision' => (int) $case->revision,
                     'source_period_start' => $case->source_period_start->toDateString(),
                     'source_period_end' => $case->source_period_end->toDateString(),
@@ -241,7 +244,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'commission_delta_krw' => (int) $adjustment->commission_delta_krw,
             ])
             ->all();
-        $lateCases = SettlementLateCase::query()
+        $lifecycleLateCases = SettlementLateCase::query()
             ->where(function ($query) use ($orderId, $orderCommissionId): void {
                 $query->where('source_order_id', $orderId);
                 if ($orderCommissionId !== null) {
@@ -249,7 +252,9 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 }
             })
             ->orderBy('id')
-            ->get()
+            ->get();
+        $lifecycleLateProgress = $this->progress->forCases($lifecycleLateCases);
+        $lateCases = $lifecycleLateCases
             ->map(static fn (SettlementLateCase $case): array => [
                 'id' => (int) $case->id,
                 'status' => (string) $case->status,
@@ -257,6 +262,7 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'target_settlement_id' => $case->target_settlement_id === null ? null : (int) $case->target_settlement_id,
                 'confirmed_consumption_krw' => (int) $case->confirmed_consumption_krw,
                 'confirmed_commission_krw' => (int) $case->confirmed_commission_krw,
+                'posting_progress' => $lifecycleLateProgress[(int) $case->id] ?? null,
             ])
             ->all();
         $lateLocked = collect($lateCases)->contains(static fn (array $case): bool => in_array($case['status'], ['awaiting_target', 'posted', 'offline_paid'], true));

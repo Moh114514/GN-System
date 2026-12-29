@@ -20,6 +20,7 @@ use App\Modules\Settlement\Application\Contracts\PaidOrderCorrectionGateway;
 use App\Modules\Settlement\Application\Data\PaidOrderCorrectionData;
 use App\Modules\Settlement\Application\Services\SettlementCoverageReader;
 use App\Modules\Settlement\Application\Services\SettlementGenerator;
+use App\Modules\Settlement\Application\Services\SettlementLateProgressService;
 use App\Modules\Settlement\Application\Services\SettlementLateService;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
@@ -39,6 +40,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -298,9 +300,11 @@ class SettlementLateSettlementTest extends TestCase
         }
 
         // Revision 120,000/12,000 then 90,000/9,000: append deltas, cumulative equals latest confirmed.
-        $rev1 = $late->revisePosted($case->id, 600_000, 60_000, '订单金额更正为60万');
+        $preview1 = $late->previewRevision($case->id, 600_000, 60_000, 1);
+        $rev1 = $late->revisePosted($case->id, 600_000, 60_000, '订单金额更正为60万', 1, (string) Str::uuid(), $preview1['preview_token']);
         $this->assertSame(2, $rev1->revision);
-        $rev2 = $late->revisePosted($case->id, 450_000, 45_000, '订单金额更正为45万');
+        $preview2 = $late->previewRevision($case->id, 450_000, 45_000, 2);
+        $rev2 = $late->revisePosted($case->id, 450_000, 45_000, '订单金额更正为45万', 2, (string) Str::uuid(), $preview2['preview_token']);
         $this->assertSame(3, $rev2->revision);
         $adjustments = SettlementAdjustment::query()->where('late_case_id', $case->id)->orderBy('id')->get();
         $this->assertCount(3, $adjustments);
@@ -315,16 +319,18 @@ class SettlementLateSettlementTest extends TestCase
         $target->refresh();
         $this->assertSame($originalTargetConsumption + 450_000, (int) $target->total_consumption_krw);
         $this->assertSame($originalTargetCommission + 45_000, (int) $target->total_commission_krw);
-        // Idempotent same revision amount adds nothing.
+        // Zero-delta revision stores a request without adding a version or event.
         $eventsBefore = SettlementLateCaseEvent::query()->where('late_case_id', $case->id)->count();
-        $same = $late->revisePosted($case->id, 450_000, 45_000, '重复修订');
+        $samePreview = $late->previewRevision($case->id, 450_000, 45_000, 3);
+        $this->assertTrue($samePreview['no_change']);
+        $same = $late->revisePosted($case->id, 450_000, 45_000, '重复修订', 3, (string) Str::uuid(), $samePreview['preview_token']);
         $this->assertSame(3, $same->revision);
         $this->assertSame($eventsBefore, SettlementLateCaseEvent::query()->where('late_case_id', $case->id)->count());
 
         // Approved target blocks reversal until controlled rollback; reservation survives rollback.
         $workflow->approve($target->id, '200', $this->reviewer->id, null);
         try {
-            $late->reversePosted($case->id, '冲正');
+            $late->previewReversal($case->id, 3);
             $this->fail('Approved target requires controlled rollback before reversal.');
         } catch (DomainException $exception) {
             $this->assertSame(__('settlements.late.errors.target_requires_rollback'), $exception->getMessage());
@@ -338,16 +344,32 @@ class SettlementLateSettlementTest extends TestCase
         $this->assertSame($originalTargetCommission + 45_000, (int) $target->total_commission_krw);
         $this->assertSame($target->id, SettlementAdjustment::query()->where('late_case_id', $case->id)->first()->target_settlement_id);
 
-        $reversed = $late->reversePosted($case->id, '确认冲正');
+        $reversePreview = $late->previewReversal($case->id, 3);
+        $reverseRequest = (string) Str::uuid();
+        $reversed = $late->reversePosted($case->id, '确认冲正', 3, $reverseRequest, $reversePreview['preview_token']);
         $this->assertSame('reversed', $reversed->status);
         $this->assertSame(0, (int) SettlementAdjustment::query()->where('late_case_id', $case->id)->sum('commission_delta_krw'));
         $this->assertSame(0, (int) SettlementAdjustment::query()->where('late_case_id', $case->id)->sum('consumption_delta_krw'));
         $target->refresh();
         $this->assertSame($originalTargetConsumption, (int) $target->total_consumption_krw);
         $this->assertSame($originalTargetCommission, (int) $target->total_commission_krw);
+        $progress = app(SettlementLateProgressService::class)->forCase(SettlementLateCase::query()->findOrFail($case->id));
+        $this->assertNotNull($progress);
+        $this->assertTrue($progress['is_reversed']);
+        $this->assertSame('posted_pending_settlement', $progress['state']);
+        $this->assertSame('settlements.late.posting_progress.reversal.posted_pending_settlement', $progress['label_key']);
+        $this->assertSame([], $progress['anomalies']);
         $eventsAfterReverse = SettlementLateCaseEvent::query()->where('late_case_id', $case->id)->count();
-        $late->reversePosted($case->id, '重复冲正');
+        $replayed = $late->reversePosted($case->id, '确认冲正', 3, $reverseRequest, $reversePreview['preview_token']);
+        $this->assertSame('reversed', $replayed->status);
+        $this->assertSame(4, (int) $replayed->revision);
         $this->assertSame($eventsAfterReverse, SettlementLateCaseEvent::query()->where('late_case_id', $case->id)->count());
+        try {
+            $late->previewReversal($case->id, 4);
+            $this->fail('A new reversal request on a reversed case must be rejected.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.late.errors.reverse_only_posted'), $exception->getMessage());
+        }
         $this->assertSame(4, SettlementLateCase::query()->findOrFail($case->id)->revision);
     }
 
@@ -374,7 +396,8 @@ class SettlementLateSettlementTest extends TestCase
         $this->assertSame('settled', $target->fresh()->status);
         $settledTotals = $target->fresh()->only(['total_consumption_krw', 'total_commission_krw', 'item_count']);
 
-        $revised = $late->revisePosted($case->id, 600_000, 60_000, '结清后追加更正');
+        $settledPreview = $late->previewRevision($case->id, 600_000, 60_000, 1);
+        $revised = $late->revisePosted($case->id, 600_000, 60_000, '结清后追加更正', 1, (string) Str::uuid(), $settledPreview['preview_token']);
         $this->assertSame(2, $revised->revision);
         $this->assertSame($settledTotals, $target->fresh()->only(['total_consumption_krw', 'total_commission_krw', 'item_count']));
         $revisionAdjustment = SettlementAdjustment::query()->where('adjustment_key', 'late:case:'.$case->id.':revision:2')->sole();
@@ -384,7 +407,8 @@ class SettlementLateSettlementTest extends TestCase
         $this->assertSame(10_000, (int) $revisionAdjustment->commission_delta_krw);
         $this->assertSame('late_order', $revisionAdjustment->kind);
 
-        $reversed = $late->reversePosted($case->id, '结清目标只追加后续反向');
+        $settledReversePreview = $late->previewReversal($case->id, 2);
+        $reversed = $late->reversePosted($case->id, '结清目标只追加后续反向', 2, (string) Str::uuid(), $settledReversePreview['preview_token']);
         $this->assertSame('reversed', $reversed->status);
         $this->assertSame($settledTotals, $target->fresh()->only(['total_consumption_krw', 'total_commission_krw', 'item_count']));
         $reversalAdjustment = SettlementAdjustment::query()->where('adjustment_key', 'late:case:'.$case->id.':revision:3')->sole();
@@ -394,6 +418,9 @@ class SettlementLateSettlementTest extends TestCase
         $this->assertSame(-60_000, (int) $reversalAdjustment->commission_delta_krw);
         $this->assertSame(0, (int) SettlementAdjustment::query()->where('late_case_id', $case->id)->sum('consumption_delta_krw'));
         $this->assertSame(0, (int) SettlementAdjustment::query()->where('late_case_id', $case->id)->sum('commission_delta_krw'));
+        $progressBeforeClaim = app(SettlementLateProgressService::class)->forCase(SettlementLateCase::query()->findOrFail($case->id));
+        $this->assertSame('pending_posting', $progressBeforeClaim['state']);
+        $this->assertSame('settlements.late.posting_progress.reversal.pending_posting', $progressBeforeClaim['label_key']);
 
         // Future bill picks up unassigned late adjustments once and net zero.
         CarbonImmutable::setTestNow('2026-10-05 09:00:00');
@@ -406,6 +433,11 @@ class SettlementLateSettlementTest extends TestCase
         $this->assertSame((int) $sept->id, (int) $revisionAdjustment->fresh()->target_settlement_id);
         $this->assertSame((int) $sept->id, (int) $reversalAdjustment->fresh()->target_settlement_id);
         $this->assertSame(3, (int) $sept->item_count);
+        $progressAfterClaim = app(SettlementLateProgressService::class)->forCase(SettlementLateCase::query()->findOrFail($case->id));
+        $this->assertSame('posted_pending_settlement', $progressAfterClaim['state']);
+        $this->assertSame('settlements.late.posting_progress.reversal.posted_pending_settlement', $progressAfterClaim['label_key']);
+        $this->assertSame((int) $sept->id, collect($progressAfterClaim['items'])->firstWhere('revision', 3)['target_settlement_id']);
+        $this->assertSame('posted_pending_settlement', collect($progressAfterClaim['targets'])->firstWhere('settlement_id', $sept->id)['state']);
     }
 
     public function test_paid_order_correction_is_covered_corrected_and_separate_from_late_order(): void

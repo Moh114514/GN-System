@@ -131,6 +131,9 @@ class SettlementLateCenter extends Component
             'periodOptions' => $periodOptions,
             'lateEnabled' => $lateEnabled,
             'canSubmit' => $canSubmit,
+            'canExport' => $access->allows('settlements.reconciliation.export'),
+            'selectedPeriodEnd' => $this->selectedPeriodEnd,
+            'classificationFilter' => $this->classificationFilter,
             'classificationOptions' => [
                 'all' => __('settlements.reconciliation.all'),
                 'uncovered_candidate' => __('settlements.late.classification.uncovered_candidate'),

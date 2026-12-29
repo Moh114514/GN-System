@@ -28,6 +28,7 @@ use App\Modules\Settlement\Application\Services\DatabaseReportSettlementReader;
 use App\Modules\Settlement\Application\Services\DatabaseSettlementImportGateway;
 use App\Modules\Settlement\Presentation\Http\BdQuarterlyCommissionDocumentController;
 use App\Modules\Settlement\Presentation\Http\SettlementDocumentController;
+use App\Modules\Settlement\Presentation\Http\SettlementLateExportController;
 use App\Modules\Settlement\Presentation\Http\SettlementReconciliationExportController;
 use App\Modules\Settlement\Presentation\Http\SettlementRunFailureController;
 use App\Modules\Settlement\Presentation\Livewire\BdQuarterlyCommissionCenter;
@@ -72,6 +73,7 @@ class SettlementServiceProvider extends ServiceProvider
             Route::get('/settlements', SettlementCenter::class)->name('settlements.index')->middleware('permission:settlements.view');
             Route::get('/settlements/reconciliation/export', SettlementReconciliationExportController::class)->name('settlements.reconciliation.export')->middleware('permission:settlements.view');
             Route::get('/settlements/late', SettlementLateCenter::class)->name('settlements.late.index')->middleware('permission:settlements.view');
+            Route::get('/settlements/late/export', SettlementLateExportController::class)->name('settlements.late.export')->middleware('permission:settlements.view');
             Route::get('/settlements/late/{lateCase}', SettlementLateDetail::class)->whereNumber('lateCase')->name('settlements.late.show')->middleware('permission:settlements.detail.view');
             Route::get('/settlements/{settlement}', SettlementDetail::class)->whereNumber('settlement')->name('settlements.show')->middleware('permission:settlements.detail.view');
             Route::get('/settlement-documents/{document}', [SettlementDocumentController::class, 'document'])

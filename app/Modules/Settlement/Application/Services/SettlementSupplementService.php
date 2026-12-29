@@ -5,13 +5,11 @@ namespace App\Modules\Settlement\Application\Services;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
-use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Create a missing agent bill inside an existing completed run, or link an
@@ -25,6 +23,7 @@ final readonly class SettlementSupplementService
         private SettlementWriteSupport $support,
         private SettlementRunSummaryUpdater $summary,
         private AuditRecorder $audit,
+        private SettlementHeaderConsistency $headers,
     ) {}
 
     /**
@@ -276,19 +275,7 @@ final readonly class SettlementSupplementService
 
     private function headerMatchesItems(Settlement $settlement): bool
     {
-        $items = DB::table('settlement_items')->where('settlement_id', $settlement->id)->get();
-        $adjustments = SettlementAdjustmentEligibility::assignedTo(
-            SettlementAdjustment::query(),
-            (int) $settlement->id,
-        )->get();
-        if (count($items) + $adjustments->count() !== (int) $settlement->item_count) {
-            return false;
-        }
-        $consumption = (int) $items->sum('consumption_krw') + (int) $adjustments->sum('consumption_delta_krw');
-        $commission = (int) $items->sum('commission_krw') + (int) $adjustments->sum('commission_delta_krw');
-
-        return $consumption === (int) $settlement->total_consumption_krw
-            && $commission === (int) $settlement->total_commission_krw;
+        return $this->headers->check($settlement)['matches'];
     }
 
     private function isUniqueViolation(QueryException $exception): bool

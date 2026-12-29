@@ -1,5 +1,36 @@
 # GN-System 项目状态
 
+## 2026-12-29 月结修复方案 R01–R16（本机分支，未发布）
+
+- 基线：本分支基于 `0a5fbab`，修复前工作区与方案基线一致；按第一阶段（A/B/C）与第二阶段（D/E/F）分开实施、分开验收。
+  **当前仅完成本机实现与自动化验收，未提交/推送、未合并、未创建 RC、未操作 UAT/Production。**
+- 第一阶段：`SettlementRowInspector::FINGERPRINT_VERSION=2` 批次指纹白名单与旧预览失效；`SettlementHeaderConsistency`
+  共享主表一致性；`SettlementWorkflow::assertReadyForFinalization` 与排序上游期间锁覆盖审核/结算/纠正结算；
+  操作结果/重放/重试/提交按当前范围整批拒绝并清理 Livewire 状态；`retryFailedItems` 服务端映射与旧单项兼容校验。
+- 第二阶段：`previewRevision`/`previewReversal` 与 `preview_version=2`；`SettlementRefreshService::captureLateRefreshFacts` /
+  `refreshLockedForLateAdjustment` 逐项差异守卫（兼容旧目标仅 target 的预留补全）；`settlement_late_requests` 请求幂等与
+  结果快照重放；`SettlementLateProgressService` 批量进度/负余额结转证明/多目标与退回处理；只读 `settlements/late/export` CSV。
+- **数据库迁移**：新增 `2026_12_29_000100_create_settlement_late_requests_table.php`（`down()` 在存在请求行时拒绝回滚）；
+  不修改旧迁移、不自动修账；三套环境迁移语义一致，UAT/Production 未执行。`SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认。
+- **定向验证（2026-12-29）**：`SettlementFixPhaseOneTest`（15 tests）、`SettlementFixPhaseTwoTest`（41 tests）、
+  `SettlementLateSettlementTest`（8 tests）、既有 `SettlementReconciliationTest`、`SettlementOrderConcurrencyTest`（含 R06/R08/R09
+  真实 PostgreSQL 并发）、`OrderSettlementConcurrencyTest`、`PhaseFiveSettlementTest`、`OrderDetail*`/`OrderLifecycleFinanceTest`、
+  `LocalizationCompletenessTest`、`ModuleBoundaryTest`、`PermissionCatalogTest` 通过；Pint/PHPStan/docs 检查通过。
+- **完整门禁（2026-12-29）**：`docker compose exec -T app composer ci:check` → **exit 0**（日志 `.local-artifacts/fix-ci-final3.log`，本地忽略）：
+  测试数据库配置检查通过；docs `Documentation checks passed (61 Markdown files, 18 ADRs)`；Pint **789 files PASS**；PHPStan
+  **[OK] No errors**；ModuleBoundary **1 passed (1 assertion)**；全量 PHPUnit **1075 passed / 19,995 assertions**（992.66s，
+  无失败/跳过）。`docker compose exec -T vite npm run build` → **exit 0**（597 modules transformed，`✓ built in 1m 14s`，
+  保留既有 >500 kB 提示）；`git diff --check` exit 0。因新增回归用例使累计测试进程内存超过原 `512M`，`phpunit.xml`
+  测试 CLI 内存上限调整为 `1024M`（Web/PHP-FPM 仍为 `docker/php/php.ini` 的 `256M`，同步更新
+  `UploadLimitConfigurationTest` 与 `docs/development/testing.md`）；不放宽任何断言或跳过测试。
+- **R01–R16 覆盖**：R01–R06、R11–R12（含 R15 旧预览）见 `tests/Feature/SettlementFixPhaseOneTest.php`（15 tests）与
+  `SettlementOrderConcurrencyTest.php` 上游锁并发用例；R07–R10、R13–R16（含修订/冲正预览、请求幂等与真实双进程并发、
+  失败回滚、目标保护、进度及导出）见 `tests/Feature/SettlementFixPhaseTwoTest.php`（41 tests）；既有
+  `SettlementReconciliationTest`（11）、`SettlementLateSettlementTest`（8）继续通过。新增/调整用例未删除或弱化原断言。
+- **本机环境**：本机 `gn_system` 已应用 2026-12-29 迁移；UAT/Production 未连接、未操作；第二期写入默认关闭；
+  上线前须按操作手册在 UAT 完成两阶段业务验收及旧 worker 排空/迁移顺序确认。
+
+
 ## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
 
 - 本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `main` / `fdaabe4`；**本机实现与本机自动化/浏览器验收已完成，尚未合入 `develop`/`main`、未创建 RC、未部署 UAT/Production，也未完成目标环境验收**。

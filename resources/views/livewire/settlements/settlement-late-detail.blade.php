@@ -1,4 +1,5 @@
 <div>
+    @php($postingProgress = $case['posting_progress'] ?? null)
     <x-page-back :href="$backUrl" :label="__('settlements.late.detail.back')" class="mb-4" />
 
     @if (! $detail['late_write_enabled'])
@@ -15,7 +16,7 @@
                 <p class="mt-2 text-sm text-zinc-500">{{ __('settlements.late.detail.source_order') }}：<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.show', $case['source_order_id']) }}" wire:navigate>#{{ $case['source_order_id'] }}</a> · {{ __('settlements.late.detail.source_period') }}：{{ $case['source_period_start'] }} ~ {{ $case['source_period_end'] }}</p>
             </div>
             <div class="flex flex-col items-end gap-1">
-                <span class="crm-pill tone-blue" data-test="late-case-status">{{ __('settlements.late.statuses.'.$case['derived_status']) }}</span>
+                <span class="crm-pill tone-blue" data-test="late-case-progress">{{ $postingProgress !== null ? __($postingProgress['label_key']) : __('settlements.late.statuses.'.$case['derived_status']) }}</span>
                 <span class="text-xs text-zinc-500">{{ __('settlements.late.detail.revision') }}：{{ $case['revision'] }}</span>
             </div>
         </div>
@@ -25,6 +26,18 @@
             <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.source_bill') }}</dt><dd class="font-semibold">{{ $case['source_settlement_id'] ? '#'.$case['source_settlement_id'] : '—' }}</dd></div>
             <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.target') }}</dt><dd class="font-semibold">{{ $detail['target'] ? '#'.$detail['target']['id'].' · '.$detail['target']['period_start'].' ~ '.$detail['target']['period_end'] : '—' }}</dd></div>
         </dl>
+        @if ($postingProgress !== null)
+            <dl class="mt-4 grid gap-3 rounded-xl border border-zinc-200 p-3 text-sm sm:grid-cols-3 dark:border-zinc-700" data-test="late-progress-summary">
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.pending_net') }}</dt><dd class="font-semibold tabular-nums">₩{{ number_format($postingProgress['pending_net']['consumption_krw']) }} / ₩{{ number_format($postingProgress['pending_net']['commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.posted_unsettled_net') }}</dt><dd class="font-semibold tabular-nums">₩{{ number_format($postingProgress['posted_unsettled_net']['consumption_krw']) }} / ₩{{ number_format($postingProgress['posted_unsettled_net']['commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.settled_net') }}</dt><dd class="font-semibold tabular-nums">₩{{ number_format($postingProgress['settled_net']['consumption_krw']) }} / ₩{{ number_format($postingProgress['settled_net']['commission_krw']) }}</dd></div>
+            </dl>
+            @if ($postingProgress['anomalies'] !== [])
+                <div class="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/30 dark:text-red-200" data-test="late-progress-anomalies">
+                    <strong>{{ __('settlements.late.detail.anomalies') }}</strong>：{{ implode('、', array_map(static fn (array $a): string => __($a['message_key']), $postingProgress['anomalies'])) }}
+                </div>
+            @endif
+        @endif
         @if ($case['evidence_reference'])
             <p class="mt-4 text-sm text-zinc-600 dark:text-zinc-300" data-test="late-evidence">{{ __('settlements.late.detail.evidence') }}：{{ $case['evidence_reference'] }}</p>
         @endif
@@ -144,23 +157,83 @@
 
     @if ($detail['late_write_enabled'] && in_array($case['derived_status'], ['posted_awaiting_review', 'posted_awaiting_payment', 'target_settled'], true) && $detail['can']['reverse'])
         <section class="mt-6 grid gap-5 lg:grid-cols-2" data-test="late-revision-panel">
-            <form wire:submit="revise" class="rounded-2xl border border-amber-200 bg-amber-50 p-5 dark:border-amber-900 dark:bg-amber-950/30">
+            <div class="rounded-2xl border border-amber-200 bg-amber-50 p-5 dark:border-amber-900 dark:bg-amber-950/30">
                 <h3 class="font-semibold">{{ __('settlements.late.detail.revision_form') }}</h3>
                 <p class="mt-1 text-xs text-zinc-500">{{ __('settlements.late.detail.target_locked_hint') }}</p>
                 <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                    <flux:input wire:model="newConsumption" type="number" min="0" step="1" :label="__('settlements.late.detail.new_consumption')" required />
-                    <flux:input wire:model="newCommission" type="number" min="0" step="1" :label="__('settlements.late.detail.new_commission')" required />
+                    <flux:input wire:model.live="newConsumption" type="text" inputmode="numeric" :label="__('settlements.late.detail.new_consumption')" data-test="late-new-consumption" />
+                    <flux:input wire:model.live="newCommission" type="text" inputmode="numeric" :label="__('settlements.late.detail.new_commission')" data-test="late-new-commission" />
                 </div>
-                <flux:textarea wire:model="revisionReason" :label="__('settlements.late.detail.reason')" rows="2" required class="mt-3" />
-                <flux:button type="submit" variant="primary" class="mt-3" wire:loading.attr="disabled" data-test="late-revise-button">{{ __('settlements.late.actions.revise') }}</flux:button>
-            </form>
-            <form wire:submit="reverse" class="rounded-2xl border border-red-200 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950/30">
+                <flux:button type="button" variant="primary" class="mt-3" wire:click="previewRevise" wire:loading.attr="disabled" data-test="late-preview-revise-button">{{ __('settlements.late.detail.preview_revise') }}</flux:button>
+            </div>
+            <div class="rounded-2xl border border-red-200 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950/30">
                 <h3 class="font-semibold">{{ __('settlements.late.actions.reverse') }}</h3>
                 <p class="mt-1 text-xs text-zinc-500">{{ __('settlements.late.detail.target_locked_hint') }}</p>
-                <flux:textarea wire:model="reverseReason" :label="__('settlements.late.detail.reason')" rows="2" required class="mt-3" />
                 <label class="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" wire:model="reverseConfirmed" class="mt-1 rounded border-zinc-300"><span>{{ __('settlements.reconciliation.confirm.explicit_confirm') }}</span></label>
-                <flux:button type="submit" variant="danger" class="mt-3" wire:loading.attr="disabled" data-test="late-reverse-button">{{ __('settlements.late.actions.reverse') }}</flux:button>
-            </form>
+                <flux:button type="button" variant="danger" class="mt-3" wire:loading.attr="disabled" wire:click="previewReverse" data-test="late-preview-reverse-button">{{ __('settlements.late.detail.preview_reverse') }}</flux:button>
+            </div>
+        </section>
+    @endif
+
+    @if ($revisionPreview !== null)
+        <section class="mt-6 space-y-4 rounded-2xl border border-amber-300 bg-amber-50 p-5 dark:border-amber-800 dark:bg-amber-950/30" data-test="late-revision-preview">
+            <h3 class="font-semibold">{{ __('settlements.late.detail.preview_revision_title') }}</h3>
+            <p class="text-xs text-zinc-500">{{ __('settlements.late.detail.expires_at', ['time' => \Carbon\CarbonImmutable::parse($revisionPreview['expires_at'])->format('Y-m-d H:i:s')]) }}</p>
+            <dl class="grid gap-3 text-sm sm:grid-cols-3">
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.source_month') }}</dt><dd>{{ $revisionPreview['source_period_start'] }} ~ {{ $revisionPreview['source_period_end'] }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.target_month') }}</dt><dd>{{ $revisionPreview['target']['period_start'] }} ~ {{ $revisionPreview['target']['period_end'] }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.handling_mode') }}</dt><dd>{{ __('settlements.late.detail.mode.'.$revisionPreview['target']['mode']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.current_net') }}</dt><dd class="tabular-nums">₩{{ number_format($revisionPreview['before']['recorded_net_consumption_krw']) }} / ₩{{ number_format($revisionPreview['before']['recorded_net_commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.after_net') }}</dt><dd class="tabular-nums">₩{{ number_format($revisionPreview['after']['net_consumption_krw']) }} / ₩{{ number_format($revisionPreview['after']['net_commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.delta') }}</dt><dd class="tabular-nums">₩{{ number_format($revisionPreview['delta']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['delta']['commission_krw']) }}</dd></div>
+            </dl>
+            <div class="rounded-lg bg-white/70 p-3 text-sm dark:bg-zinc-900/40" data-test="late-revision-preview-pending">
+                <div class="font-semibold">{{ __('settlements.late.detail.pending_title') }}</div>
+                <p>{{ __('settlements.late.detail.eligible_period') }}：{{ $revisionPreview['pending']['eligible_period_start'] ?? '—' }}</p>
+                <p>{{ __('settlements.late.detail.new_delta') }}：₩{{ number_format($revisionPreview['pending']['new_delta']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['pending']['new_delta']['commission_krw']) }} @if ($revisionPreview['pending']['new_adjustment_key']) · {{ $revisionPreview['pending']['new_adjustment_key'] }} @endif</p>
+                <p>{{ __('settlements.late.detail.existing_unposted') }}：{{ count($revisionPreview['pending']['existing_unposted']) }} · ₩{{ number_format($revisionPreview['pending']['existing_unposted_net']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['pending']['existing_unposted_net']['commission_krw']) }}</p>
+                <p>{{ __('settlements.late.detail.total_pending_after') }}：₩{{ number_format($revisionPreview['pending']['total_pending_after']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['pending']['total_pending_after']['commission_krw']) }}</p>
+            </div>
+            <div class="grid gap-3 text-sm sm:grid-cols-2">
+                <div class="rounded-lg bg-white/70 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.late.detail.target_before') }}</strong><br>₩{{ number_format($revisionPreview['target_before']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['target_before']['commission_krw']) }} · {{ $revisionPreview['target_before']['item_count'] }} / {{ $revisionPreview['target_before']['adjustment_count'] }}</div>
+                <div class="rounded-lg bg-white/70 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.late.detail.target_after') }}</strong><br>₩{{ number_format($revisionPreview['target_after']['consumption_krw']) }} / ₩{{ number_format($revisionPreview['target_after']['commission_krw']) }} · {{ $revisionPreview['target_after']['item_count'] }} / {{ $revisionPreview['target_after']['adjustment_count'] }}</div>
+            </div>
+            <flux:textarea wire:model.live="revisionReason" :label="__('settlements.late.detail.reason')" rows="2" required data-test="late-revision-reason" />
+            <div class="flex gap-2">
+                <flux:button type="button" variant="primary" wire:click="confirmRevise" wire:loading.attr="disabled" data-test="late-confirm-revise">{{ __('settlements.late.detail.confirm_revision') }}</flux:button>
+                <flux:button type="button" variant="ghost" wire:click="cancelRevisionPreview" data-test="late-cancel-revise">{{ __('settlements.late.detail.cancel_preview') }}</flux:button>
+            </div>
+        </section>
+    @endif
+
+    @if ($reversalPreview !== null)
+        <section class="mt-6 space-y-4 rounded-2xl border border-red-300 bg-red-50 p-5 dark:border-red-800 dark:bg-red-950/30" data-test="late-reversal-preview">
+            <h3 class="font-semibold">{{ __('settlements.late.detail.preview_reversal_title') }}</h3>
+            <p class="text-xs text-zinc-500">{{ __('settlements.late.detail.expires_at', ['time' => \Carbon\CarbonImmutable::parse($reversalPreview['expires_at'])->format('Y-m-d H:i:s')]) }}</p>
+            <dl class="grid gap-3 text-sm sm:grid-cols-3">
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.source_month') }}</dt><dd>{{ $reversalPreview['source_period_start'] }} ~ {{ $reversalPreview['source_period_end'] }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.target_month') }}</dt><dd>{{ $reversalPreview['target']['period_start'] }} ~ {{ $reversalPreview['target']['period_end'] }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.handling_mode') }}</dt><dd>{{ __('settlements.late.detail.mode.'.$reversalPreview['target']['mode']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.current_net') }}</dt><dd class="tabular-nums">₩{{ number_format($reversalPreview['before']['recorded_net_consumption_krw']) }} / ₩{{ number_format($reversalPreview['before']['recorded_net_commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.after_net') }}</dt><dd class="tabular-nums">₩{{ number_format($reversalPreview['after']['net_consumption_krw']) }} / ₩{{ number_format($reversalPreview['after']['net_commission_krw']) }}</dd></div>
+                <div><dt class="text-xs text-zinc-500">{{ __('settlements.late.detail.delta') }}</dt><dd class="tabular-nums">₩{{ number_format($reversalPreview['delta']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['delta']['commission_krw']) }}</dd></div>
+            </dl>
+            <div class="rounded-lg bg-white/70 p-3 text-sm dark:bg-zinc-900/40" data-test="late-reversal-preview-pending">
+                <div class="font-semibold">{{ __('settlements.late.detail.pending_title') }}</div>
+                <p>{{ __('settlements.late.detail.eligible_period') }}：{{ $reversalPreview['pending']['eligible_period_start'] ?? '—' }}</p>
+                <p>{{ __('settlements.late.detail.new_delta') }}：₩{{ number_format($reversalPreview['pending']['new_delta']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['pending']['new_delta']['commission_krw']) }} @if ($reversalPreview['pending']['new_adjustment_key']) · {{ $reversalPreview['pending']['new_adjustment_key'] }} @endif</p>
+                <p>{{ __('settlements.late.detail.existing_unposted') }}：{{ count($reversalPreview['pending']['existing_unposted']) }} · ₩{{ number_format($reversalPreview['pending']['existing_unposted_net']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['pending']['existing_unposted_net']['commission_krw']) }}</p>
+                <p>{{ __('settlements.late.detail.total_pending_after') }}：₩{{ number_format($reversalPreview['pending']['total_pending_after']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['pending']['total_pending_after']['commission_krw']) }}</p>
+            </div>
+            <div class="grid gap-3 text-sm sm:grid-cols-2">
+                <div class="rounded-lg bg-white/70 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.late.detail.target_before') }}</strong><br>₩{{ number_format($reversalPreview['target_before']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['target_before']['commission_krw']) }} · {{ $reversalPreview['target_before']['item_count'] }} / {{ $reversalPreview['target_before']['adjustment_count'] }}</div>
+                <div class="rounded-lg bg-white/70 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.late.detail.target_after') }}</strong><br>₩{{ number_format($reversalPreview['target_after']['consumption_krw']) }} / ₩{{ number_format($reversalPreview['target_after']['commission_krw']) }} · {{ $reversalPreview['target_after']['item_count'] }} / {{ $reversalPreview['target_after']['adjustment_count'] }}</div>
+            </div>
+            <flux:textarea wire:model.live="reverseReason" :label="__('settlements.late.detail.reason')" rows="2" required data-test="late-reverse-reason" />
+            <div class="flex gap-2">
+                <flux:button type="button" variant="danger" wire:click="confirmReverse" wire:loading.attr="disabled" data-test="late-confirm-reverse">{{ __('settlements.late.detail.confirm_reversal') }}</flux:button>
+                <flux:button type="button" variant="ghost" wire:click="cancelReversalPreview" data-test="late-cancel-reverse">{{ __('settlements.late.detail.cancel_preview') }}</flux:button>
+            </div>
         </section>
     @endif
 
@@ -178,7 +251,13 @@
                         <td class="text-xs">{{ $adjustment['key'] }}</td>
                         <td>{{ $adjustment['kind'] }}</td>
                         <td>{{ $adjustment['revision'] }}</td>
-                        <td>{{ $adjustment['target_settlement_id'] ? '#'.$adjustment['target_settlement_id'] : '—' }}<div class="text-xs text-zinc-500">{{ $adjustment['eligible_period_start'] }}</div></td>
+                        <td>
+                            {{ $adjustment['target_settlement_id'] ? '#'.$adjustment['target_settlement_id'] : '—' }} @if (! $adjustment['target_settlement_id'] && $adjustment['reserved_target_settlement_id']) / #{{ $adjustment['reserved_target_settlement_id'] }} @endif
+                            <div class="text-xs text-zinc-500">{{ $adjustment['target_period_start'] ?? $adjustment['eligible_period_start'] }} @if ($adjustment['target_period_end']) ~ {{ $adjustment['target_period_end'] }} @endif @if ($adjustment['target_status']) · {{ __('settlements.settlement_statuses.'.$adjustment['target_status']) }} @endif</div>
+                            @if ($adjustment['posting_state'] !== null)
+                                <div class="text-xs" data-test="late-adjustment-progress-{{ $adjustment['id'] }}">{{ __('settlements.late.posting_progress.'.(($postingProgress['is_reversed'] ?? false) ? 'reversal' : 'revision').'.'.$adjustment['posting_state']) }} @if ($adjustment['progress_reason_code']) · {{ __('settlements.late.posting_progress.reason_codes.'.$adjustment['progress_reason_code']) }} @endif</div>
+                            @endif
+                        </td>
                         <td class="tabular-nums">₩{{ number_format($adjustment['consumption_delta_krw']) }} / ₩{{ number_format($adjustment['commission_delta_krw']) }}</td>
                         <td>{{ $adjustment['reason'] }}</td>
                     </tr>

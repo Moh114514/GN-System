@@ -4,6 +4,7 @@ namespace App\Modules\Settlement\Application\Services;
 
 use App\Modules\Agent\Application\Contracts\AgentReferenceReader;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
+use App\Modules\Auth\Application\Data\AccessContext;
 use App\Modules\Settlement\Infrastructure\Models\SettlementUpdateItem;
 use App\Modules\Settlement\Infrastructure\Models\SettlementUpdateOperation;
 use App\Modules\Settlement\Infrastructure\Models\SettlementUpdatePreview;
@@ -12,6 +13,7 @@ use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -36,7 +38,9 @@ final readonly class SettlementUpdateOperationService
         ?int $retryOfItemId = null,
     ): array {
         $context = $this->access->current();
-        $context->authorize('settlements.view');
+        if (! $context->allows('settlements.view')) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+        }
         $userId = $context->userId;
         if ($userId === null) {
             throw new AuthorizationException('A manual settlement operation requires an employee.');
@@ -52,11 +56,21 @@ final readonly class SettlementUpdateOperationService
         if (mb_strlen($reason) > 2000) {
             throw new DomainException(__('settlements.refresh.errors.reason_too_long'));
         }
-        $tokens = array_values(array_unique(array_filter(array_map(
-            static fn (string $token): string => trim($token),
-            $tokens,
-        ), static fn (string $token): bool => $token !== '')));
-        sort($tokens);
+        $normalizedTokens = [];
+        $seenTokens = [];
+        foreach ($tokens as $token) {
+            $trimmed = trim($token);
+            if ($trimmed === '') {
+                continue;
+            }
+            if (isset($seenTokens[$trimmed])) {
+                throw new DomainException(__('settlements.reconciliation.errors.duplicate_preview'));
+            }
+            $seenTokens[$trimmed] = true;
+            $normalizedTokens[] = $trimmed;
+        }
+        sort($normalizedTokens);
+        $tokens = $normalizedTokens;
         if ($tokens === []) {
             throw new DomainException(__('settlements.reconciliation.errors.selection_empty'));
         }
@@ -69,7 +83,7 @@ final readonly class SettlementUpdateOperationService
         ]);
         $existing = SettlementUpdateOperation::query()->where('request_id', $requestId)->first();
         if ($existing !== null) {
-            return $this->replay($existing, $userId, $requestHash);
+            return $this->replay($existing, $userId, $requestHash, $context);
         }
 
         $previews = SettlementUpdatePreview::query()->whereIn('token', $tokens)->get()->keyBy('token');
@@ -83,6 +97,7 @@ final readonly class SettlementUpdateOperationService
             if ((int) $preview->actor_id !== $userId) {
                 throw new AuthorizationException('Preview credentials belong to another actor.');
             }
+            $this->assertPreviewVersion($preview);
             if ($preview->consumed_at !== null || $preview->consumed_by_operation_id !== null) {
                 throw new DomainException(__('settlements.reconciliation.errors.preview_used'));
             }
@@ -105,97 +120,256 @@ final readonly class SettlementUpdateOperationService
                 $requiresConfirmation = true;
             }
         }
+        if ($first === null) {
+            throw new DomainException(__('settlements.reconciliation.errors.selection_empty'));
+        }
+        foreach ($previews as $preview) {
+            $this->assertActionScope($context, (string) $preview->action, count($tokens), (int) $preview->agent_id);
+        }
         if ($requiresConfirmation && ! $confirmed) {
             throw new DomainException(__('settlements.reconciliation.errors.confirmation_required'));
         }
-        $retryOf = null;
+        $retryOfByAgent = [];
         if ($retryOfItemId !== null) {
             $original = SettlementUpdateItem::query()->find($retryOfItemId);
             if ($original === null || ! in_array($original->status, ['failed', 'stale'], true)
-                || $original->action !== $first->action || count($tokens) !== 1) {
+                || $original->action !== $first->action || count($tokens) !== 1
+                || (int) $original->agent_id !== (int) $first->agent_id) {
                 throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
             }
-            $retryOf = (int) $original->id;
-        }
-
-        $created = false;
-        $operation = null;
-        $itemIds = [];
-        try {
-            DB::transaction(function () use (&$operation, &$itemIds, &$created, $requestId, $requestHash, $reason, $userId, $previews, $retryOf, $first): void {
-                $operation = SettlementUpdateOperation::query()->create([
-                    'period_start' => $first->period_start,
-                    'period_end' => $first->period_end,
-                    'settlement_run_id' => $first->settlement_run_id,
-                    'action' => $first->action,
-                    'actor_id' => $userId,
-                    'request_id' => $requestId,
-                    'request_hash' => $requestHash,
-                    'reason' => $reason,
-                    'status' => 'pending',
-                    'total_items' => $previews->count(),
-                    'queued_at' => now(),
-                ]);
-                foreach ($previews->sortBy(static fn (SettlementUpdatePreview $p): int => (int) $p->agent_id) as $preview) {
-                    $row = is_array($preview->payload['row'] ?? null) ? $preview->payload['row'] : [];
-                    $item = SettlementUpdateItem::query()->create([
-                        'operation_id' => $operation->id,
-                        'agent_id' => (int) $preview->agent_id,
-                        'action' => $preview->action,
-                        'target_settlement_id' => $preview->settlement_id,
-                        'preview_token' => $preview->token,
-                        'before_hash' => $preview->before_hash,
-                        'after_hash' => $preview->after_hash,
-                        'before_facts' => is_array($row['before'] ?? null) ? $row['before'] : null,
-                        'after_facts' => is_array($row['after'] ?? null) ? $row['after'] : null,
-                        'diff' => is_array($row['changes'] ?? null) ? [
-                            'changes' => $row['changes'],
-                            'delta' => $row['delta'] ?? null,
-                            'issues' => $row['issues'] ?? [],
-                        ] : null,
-                        'status' => 'pending',
-                        'created_by' => $userId,
-                        'retry_of_item_id' => $retryOf !== null && count($previews) === 1 ? $retryOf : null,
-                    ]);
-                    $itemIds[] = (int) $item->id;
-                    $preview->update([
-                        'consumed_at' => now(),
-                        'consumed_by_operation_id' => $operation->id,
-                    ]);
-                }
-                $created = true;
-            }, 3);
-        } catch (QueryException $exception) {
-            if ($this->isUniqueViolation($exception)) {
-                $existing = SettlementUpdateOperation::query()->where('request_id', $requestId)->first();
-                if ($existing !== null) {
-                    return $this->replay($existing, $userId, $requestHash);
-                }
+            $originalOperation = SettlementUpdateOperation::query()->find($original->operation_id);
+            if ($originalOperation === null) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
             }
-            throw $exception;
-        }
-        if ($created && $operation !== null) {
-            foreach ($itemIds as $itemId) {
-                ExecuteSettlementUpdateItem::dispatch($itemId);
+            $originalItems = SettlementUpdateItem::query()
+                ->where('operation_id', $originalOperation->id)
+                ->orderBy('agent_id')
+                ->get();
+            $this->assertOperationReadable($context, $originalOperation, $originalItems);
+            if ((string) $originalOperation->action !== (string) $first->action
+                || $originalOperation->period_start->toDateString() !== $first->period_start->toDateString()
+                || $originalOperation->period_end->toDateString() !== $first->period_end->toDateString()
+                || ($originalOperation->settlement_run_id === null ? '' : (string) $originalOperation->settlement_run_id)
+                    !== ($first->settlement_run_id === null ? '' : (string) $first->settlement_run_id)) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
             }
-
-            return $this->resultsForOperation($operation->refresh());
+            $retryOfByAgent[(int) $first->agent_id] = (int) $original->id;
         }
 
-        throw new DomainException(__('settlements.reconciliation.errors.submit_failed'));
+        return $this->createAndDispatchOperation(
+            $requestId,
+            $requestHash,
+            $reason,
+            $userId,
+            $previews,
+            $retryOfByAgent,
+            $context,
+        );
+    }
+
+    /**
+     * Retry a selected subset of failed/stale items from an existing operation.
+     * Each new item keeps its own retry_of_item_id; original items are immutable.
+     *
+     * @param  array<int, mixed>  $itemIds
+     * @param  array<int, mixed>  $tokens
+     * @return array<string, mixed>
+     */
+    public function retryFailedItems(
+        string $requestId,
+        int $originalOperationId,
+        array $itemIds,
+        array $tokens,
+        string $reason,
+        bool $confirmed = false,
+    ): array {
+        $context = $this->access->current();
+        if (! $context->allows('settlements.view')) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+        }
+        $userId = $context->userId;
+        if ($userId === null) {
+            throw new AuthorizationException('A manual settlement operation requires an employee.');
+        }
+        $requestId = trim($requestId);
+        if ($requestId === '' || strlen($requestId) > 64) {
+            throw new DomainException(__('settlements.reconciliation.errors.request_id_required'));
+        }
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new DomainException(__('settlements.refresh.errors.reason_required'));
+        }
+        if (mb_strlen($reason) > 2000) {
+            throw new DomainException(__('settlements.refresh.errors.reason_too_long'));
+        }
+        if ($itemIds === [] || $tokens === []) {
+            throw new DomainException(__('settlements.reconciliation.errors.selection_empty'));
+        }
+        $tokenList = [];
+        $seenTokens = [];
+        foreach ($tokens as $token) {
+            if (! is_string($token)) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $trimmed = trim($token);
+            if ($trimmed === '') {
+                continue;
+            }
+            if (isset($seenTokens[$trimmed])) {
+                throw new DomainException(__('settlements.reconciliation.errors.duplicate_preview'));
+            }
+            $seenTokens[$trimmed] = true;
+            $tokenList[] = $trimmed;
+        }
+        sort($tokenList);
+        if ($tokenList === []) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+        $normalizedIds = [];
+        foreach ($itemIds as $rawId) {
+            if (is_int($rawId)) {
+                $id = $rawId;
+            } elseif (is_string($rawId) && ctype_digit($rawId)) {
+                $id = (int) $rawId;
+            } else {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            if ($id <= 0) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $normalizedIds[] = $id;
+        }
+        if (count($normalizedIds) !== count(array_unique($normalizedIds))
+            || count($normalizedIds) !== count($tokenList)) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+
+        $originalOperation = SettlementUpdateOperation::query()->find($originalOperationId);
+        if ($originalOperation === null) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+        $allOriginalItems = SettlementUpdateItem::query()
+            ->where('operation_id', $originalOperation->id)
+            ->orderBy('agent_id')
+            ->get();
+        $this->assertOperationReadable($context, $originalOperation, $allOriginalItems);
+
+        $requestedItemsById = SettlementUpdateItem::query()->whereIn('id', $normalizedIds)->get()
+            ->keyBy(static fn (SettlementUpdateItem $item): int => (int) $item->id);
+        $retryMap = [];
+        foreach ($normalizedIds as $id) {
+            $item = $requestedItemsById->get($id);
+            if (! $item instanceof SettlementUpdateItem) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $retryMap[(int) $item->agent_id] = $id;
+        }
+        if (count($retryMap) !== count($normalizedIds)) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+        ksort($retryMap);
+        $requestHash = SettlementFactHasher::hash([
+            'actor_id' => $userId,
+            'original_operation_id' => (int) $originalOperation->id,
+            'tokens' => $tokenList,
+            'reason' => $reason,
+            'confirmed' => $confirmed,
+            'retry_of_item_id' => null,
+            'retry_map' => $retryMap,
+        ]);
+        $existing = SettlementUpdateOperation::query()->where('request_id', $requestId)->first();
+        if ($existing !== null) {
+            return $this->replay($existing, $userId, $requestHash, $context);
+        }
+
+        $previews = SettlementUpdatePreview::query()->whereIn('token', $tokenList)->get()->keyBy('token');
+        if ($previews->count() !== count($tokenList)) {
+            throw new DomainException(__('settlements.reconciliation.errors.preview_invalid'));
+        }
+        $previewByAgent = [];
+        $requiresConfirmation = false;
+        foreach ($previews as $preview) {
+            if ((int) $preview->actor_id !== $userId) {
+                throw new AuthorizationException('Preview credentials belong to another actor.');
+            }
+            $this->assertPreviewVersion($preview);
+            if ($preview->consumed_at !== null || $preview->consumed_by_operation_id !== null) {
+                throw new DomainException(__('settlements.reconciliation.errors.preview_used'));
+            }
+            if ($preview->expires_at->isPast()) {
+                throw new DomainException(__('settlements.reconciliation.errors.preview_expired'));
+            }
+            if ((string) $preview->action !== (string) $originalOperation->action
+                || $preview->period_start->toDateString() !== $originalOperation->period_start->toDateString()
+                || $preview->period_end->toDateString() !== $originalOperation->period_end->toDateString()
+                || ($preview->settlement_run_id === null ? '' : (string) $preview->settlement_run_id)
+                    !== ($originalOperation->settlement_run_id === null ? '' : (string) $originalOperation->settlement_run_id)) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            if (isset($previewByAgent[(int) $preview->agent_id])) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $previewByAgent[(int) $preview->agent_id] = $preview;
+            if (($preview->payload['requires_confirmation'] ?? false) === true) {
+                $requiresConfirmation = true;
+            }
+        }
+        $selectedOriginalItems = [];
+        foreach ($requestedItemsById as $id => $item) {
+            if ((int) $item->operation_id !== (int) $originalOperation->id
+                || (string) $item->action !== (string) $originalOperation->action
+                || ! in_array((string) $item->status, ['failed', 'stale'], true)) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $selectedOriginalItems[(int) $item->agent_id] = $item;
+        }
+        if (count($selectedOriginalItems) !== count($normalizedIds)) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+        $previewAgents = array_keys($previewByAgent);
+        $selectedAgents = array_keys($selectedOriginalItems);
+        sort($previewAgents);
+        sort($selectedAgents);
+        if ($previewAgents !== $selectedAgents) {
+            throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+        }
+        foreach ($previewByAgent as $agentId => $preview) {
+            $item = $selectedOriginalItems[$agentId] ?? null;
+            if ($item === null
+                || (int) $preview->agent_id !== $agentId
+                || (string) $preview->action !== (string) $item->action) {
+                throw new DomainException(__('settlements.reconciliation.errors.retry_link_invalid'));
+            }
+            $this->assertActionScope($context, (string) $preview->action, count($normalizedIds), $agentId);
+        }
+        if ($requiresConfirmation && ! $confirmed) {
+            throw new DomainException(__('settlements.reconciliation.errors.confirmation_required'));
+        }
+
+        return $this->createAndDispatchOperation(
+            $requestId,
+            $requestHash,
+            $reason,
+            $userId,
+            $previews,
+            $retryMap,
+            $context,
+        );
     }
 
     /** @return array<string, mixed> */
     public function results(int $operationId): array
     {
         $context = $this->access->current();
-        $context->authorize('settlements.view');
-        $operation = SettlementUpdateOperation::query()->findOrFail($operationId);
-        if (! $context->isSuperAdmin() && $context->userId !== $operation->actor_id) {
-            throw new AuthorizationException('Operation results belong to another actor.');
+        if (! $context->allows('settlements.view')) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+        }
+        $operation = SettlementUpdateOperation::query()->find($operationId);
+        if ($operation === null) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
         }
 
-        return $this->resultsForOperation($operation);
+        return $this->resultsForOperation($operation, $context);
     }
 
     /** @return array<string, int> */
@@ -247,20 +421,111 @@ final readonly class SettlementUpdateOperationService
         return $result;
     }
 
+    /**
+     * @param  Collection<string, SettlementUpdatePreview>  $previews
+     * @param  array<int, int>  $retryOfByAgent
+     * @return array<string, mixed>
+     */
+    private function createAndDispatchOperation(
+        string $requestId,
+        string $requestHash,
+        string $reason,
+        int $userId,
+        Collection $previews,
+        array $retryOfByAgent,
+        AccessContext $context,
+    ): array {
+        $first = $previews->first();
+        if (! $first instanceof SettlementUpdatePreview) {
+            throw new DomainException(__('settlements.reconciliation.errors.selection_empty'));
+        }
+        $created = false;
+        $operation = null;
+        $itemIds = [];
+        try {
+            DB::transaction(function () use (&$operation, &$itemIds, &$created, $requestId, $requestHash, $reason, $userId, $previews, $retryOfByAgent, $first): void {
+                $operation = SettlementUpdateOperation::query()->create([
+                    'period_start' => $first->period_start,
+                    'period_end' => $first->period_end,
+                    'settlement_run_id' => $first->settlement_run_id,
+                    'action' => $first->action,
+                    'actor_id' => $userId,
+                    'request_id' => $requestId,
+                    'request_hash' => $requestHash,
+                    'reason' => $reason,
+                    'status' => 'pending',
+                    'total_items' => $previews->count(),
+                    'queued_at' => now(),
+                ]);
+                foreach ($previews->sortBy(static fn (SettlementUpdatePreview $p): int => (int) $p->agent_id) as $preview) {
+                    $row = is_array($preview->payload['row'] ?? null) ? $preview->payload['row'] : [];
+                    $item = SettlementUpdateItem::query()->create([
+                        'operation_id' => $operation->id,
+                        'agent_id' => (int) $preview->agent_id,
+                        'action' => $preview->action,
+                        'target_settlement_id' => $preview->settlement_id,
+                        'preview_token' => $preview->token,
+                        'before_hash' => $preview->before_hash,
+                        'after_hash' => $preview->after_hash,
+                        'before_facts' => is_array($row['before'] ?? null) ? $row['before'] : null,
+                        'after_facts' => is_array($row['after'] ?? null) ? $row['after'] : null,
+                        'diff' => is_array($row['changes'] ?? null) ? [
+                            'changes' => $row['changes'],
+                            'delta' => $row['delta'] ?? null,
+                            'issues' => $row['issues'] ?? [],
+                        ] : null,
+                        'status' => 'pending',
+                        'created_by' => $userId,
+                        'retry_of_item_id' => $retryOfByAgent[(int) $preview->agent_id] ?? null,
+                    ]);
+                    $itemIds[] = (int) $item->id;
+                    $preview->update([
+                        'consumed_at' => now(),
+                        'consumed_by_operation_id' => $operation->id,
+                    ]);
+                }
+                $created = true;
+            }, 3);
+        } catch (QueryException $exception) {
+            if ($this->isUniqueViolation($exception)) {
+                $existing = SettlementUpdateOperation::query()->where('request_id', $requestId)->first();
+                if ($existing !== null) {
+                    return $this->replay($existing, $userId, $requestHash, $context);
+                }
+            }
+            throw $exception;
+        }
+        if ($created && $operation !== null) {
+            foreach ($itemIds as $itemId) {
+                ExecuteSettlementUpdateItem::dispatch($itemId);
+            }
+
+            return $this->resultsForOperation($operation->refresh(), $context);
+        }
+
+        throw new DomainException(__('settlements.reconciliation.errors.submit_failed'));
+    }
+
     /** @return array<string, mixed> */
-    private function replay(SettlementUpdateOperation $existing, int $userId, string $requestHash): array
-    {
+    private function replay(
+        SettlementUpdateOperation $existing,
+        int $userId,
+        string $requestHash,
+        ?AccessContext $context = null,
+    ): array {
         if ((int) $existing->actor_id !== $userId || ! hash_equals((string) $existing->request_hash, $requestHash)) {
             throw new DomainException(__('settlements.reconciliation.errors.idempotency_conflict'));
         }
 
-        return [...$this->resultsForOperation($existing), 'replayed' => true];
+        return [...$this->resultsForOperation($existing, $context), 'replayed' => true];
     }
 
     /** @return array<string, mixed> */
-    private function resultsForOperation(SettlementUpdateOperation $operation): array
+    private function resultsForOperation(SettlementUpdateOperation $operation, ?AccessContext $context = null): array
     {
+        $context ??= $this->access->current();
         $items = SettlementUpdateItem::query()->where('operation_id', $operation->id)->orderBy('agent_id')->get();
+        $this->assertOperationReadable($context, $operation, $items);
         $agentIds = $items->pluck('agent_id')->map(static fn ($id): int => (int) $id)->unique()->values()->all();
         $agents = $agentIds === [] ? [] : $this->agentReferences->agentsByIds($agentIds);
 
@@ -306,6 +571,52 @@ final readonly class SettlementUpdateOperationService
                 'processed_at' => $item->processed_at?->toIso8601String(),
             ])->all(),
         ];
+    }
+
+    /**
+     * @param  Collection<int, SettlementUpdateItem>  $items
+     */
+    private function assertOperationReadable(AccessContext $context, SettlementUpdateOperation $operation, Collection $items): void
+    {
+        if (! $context->isSuperAdmin()
+            && ($context->userId === null || (int) $context->userId !== (int) $operation->actor_id)) {
+            throw new AuthorizationException('Operation results belong to another actor.');
+        }
+        if (! $context->allows('settlements.view')) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+        }
+        $action = (string) $operation->action;
+        $itemCount = max(1, (int) $operation->total_items, $items->count());
+        foreach ($items as $item) {
+            $this->assertActionScope($context, $action, $itemCount, (int) $item->agent_id);
+        }
+    }
+
+    private function assertActionScope(AccessContext $context, string $action, int $itemCount, int $agentId): void
+    {
+        if (! $context->canAccess('settlements.view', agentId: $agentId)) {
+            throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+        }
+        $permissions = match ($action) {
+            'refresh' => $itemCount > 1
+                ? ['settlements.refresh', 'settlements.refresh.batch']
+                : ['settlements.refresh'],
+            'supplement', 'link' => ['settlements.runs.supplement'],
+            default => [],
+        };
+        foreach ($permissions as $permission) {
+            if (! $context->canAccess($permission, agentId: $agentId)) {
+                throw new DomainException(__('settlements.reconciliation.errors.scope_changed'));
+            }
+        }
+    }
+
+    private function assertPreviewVersion(SettlementUpdatePreview $preview): void
+    {
+        $version = $preview->payload['fingerprint_version'] ?? null;
+        if ($version !== SettlementRowInspector::FINGERPRINT_VERSION) {
+            throw new DomainException(__('settlements.reconciliation.errors.preview_version_outdated'));
+        }
     }
 
     private function refreshOperationStatus(SettlementUpdateOperation $operation): void

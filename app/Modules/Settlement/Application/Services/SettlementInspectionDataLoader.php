@@ -151,6 +151,10 @@ final readonly class SettlementInspectionDataLoader
             'late_cases_by_order' => $lateCasesByOrder,
             'late_adjustments_by_order' => $lateAdjustmentsByOrder,
             'external_items_by_commission' => $externalItemsByCommission,
+            'run_has_unfinished_members' => $run !== null && SettlementRunMember::query()
+                ->where('settlement_run_id', $run->id)
+                ->whereIn('outcome', ['pending', 'failed'])
+                ->exists(),
         ];
     }
 }

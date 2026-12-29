@@ -68,6 +68,11 @@ final readonly class SettlementUpdateOperationExecutor
 
                     return ['status' => $status, 'bump' => false];
                 }
+                if (($preview->payload['fingerprint_version'] ?? null) !== SettlementRowInspector::FINGERPRINT_VERSION) {
+                    $status = $this->finishItem($operation, $item, 'stale', 'preview_version_outdated');
+
+                    return ['status' => $status, 'bump' => false];
+                }
                 $actorId = $operation->actor_id;
                 if ($actorId === null) {
                     $status = $this->finishItem($operation, $item, 'failed', 'permission_revoked', 'permissions.task_revoked');

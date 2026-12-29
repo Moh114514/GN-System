@@ -293,6 +293,12 @@
                     <h3 class="text-lg font-semibold">{{ __('settlements.reconciliation.execute.results_title', ['id' => $operationResult['operation']['id']]) }}</h3>
                     <p class="mt-1 text-sm" data-test="operation-status">{{ __('settlements.reconciliation.execute.overall_status', ['status' => __('settlements.reconciliation.operation_statuses.'.$operationResult['operation']['status'])]) }}</p>
                     <p class="mt-1 text-xs text-zinc-500">{{ __('settlements.reconciliation.execute.note') }}</p>
+                    <div class="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4" data-test="operation-counts">
+                        <div class="rounded-lg bg-white/70 px-2 py-1 dark:bg-zinc-900/40" data-test="operation-count-succeeded">{{ __('settlements.reconciliation.result_statuses.succeeded') }}: {{ (int) ($operationResult['operation']['counts']['succeeded'] ?? 0) }}</div>
+                        <div class="rounded-lg bg-white/70 px-2 py-1 dark:bg-zinc-900/40" data-test="operation-count-unchanged">{{ __('settlements.reconciliation.result_statuses.unchanged') }}: {{ (int) ($operationResult['operation']['counts']['unchanged'] ?? 0) }}</div>
+                        <div class="rounded-lg bg-white/70 px-2 py-1 dark:bg-zinc-900/40" data-test="operation-count-stale">{{ __('settlements.reconciliation.result_statuses.stale') }}: {{ (int) ($operationResult['operation']['counts']['stale'] ?? 0) }}</div>
+                        <div class="rounded-lg bg-white/70 px-2 py-1 dark:bg-zinc-900/40" data-test="operation-count-failed">{{ __('settlements.reconciliation.result_statuses.failed') }}: {{ (int) ($operationResult['operation']['counts']['failed'] ?? 0) }}</div>
+                    </div>
                 </div>
                 <div class="flex flex-wrap gap-2">
                     <flux:button type="button" size="sm" variant="ghost" wire:click="refreshOperationResult" data-test="refresh-operation-result">{{ __('settlements.reconciliation.execute.refresh_results') }}</flux:button>

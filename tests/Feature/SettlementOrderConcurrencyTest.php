@@ -16,6 +16,7 @@ use App\Modules\Settlement\Application\Services\SettlementUpdatePreviewService;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
+use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Carbon\CarbonImmutable;
@@ -626,6 +627,77 @@ final class SettlementOrderConcurrencyTest extends TestCase
                 'subject_id' => $fixture['settlement']->id,
                 'event' => 'refreshed',
             ]);
+        } finally {
+            $this->stopWriter($writer);
+        }
+    }
+
+    public function test_approve_waits_for_upstream_period_lock_and_rejects_rolled_back_upstream(): void
+    {
+        $upstreamId = $this->fetchId(
+            "INSERT INTO settlements (agent_id, period_start, period_end, status, generation_status, item_count, total_consumption_krw, total_commission_krw, payout_amount_cny_fen, snapshot, created_at, updated_at) VALUES (?, '2026-07-01', '2026-07-31', 'approved', 'generated', 0, 0, 0, 0, '{}'::jsonb, now(), now()) RETURNING id",
+            [$this->agentId],
+        );
+        $downstream = Settlement::query()->create([
+            'agent_id' => $this->agentId,
+            'period_start' => '2026-08-01',
+            'period_end' => '2026-08-31',
+            'status' => 'pending_review',
+            'generation_status' => 'generated',
+            'generated_at' => now(),
+            'payment_due_on' => '2026-09-10',
+            'total_consumption_krw' => 0,
+            'total_commission_krw' => -100,
+            'payout_amount_cny_fen' => 0,
+            'item_count' => 1,
+            'snapshot' => ['source' => 'phase_five_generation', 'adjustment_count' => 1, 'adjustments' => []],
+        ]);
+        $adjustment = SettlementAdjustment::query()->create([
+            'agent_id' => $this->agentId,
+            'original_settlement_id' => $upstreamId,
+            'target_settlement_id' => $downstream->id,
+            'reserved_target_settlement_id' => $downstream->id,
+            'adjustment_key' => 'test:concurrency-upstream-carry',
+            'kind' => 'negative_balance_carry',
+            'eligible_period_start' => '2026-08-01',
+            'consumption_delta_krw' => 0,
+            'commission_delta_krw' => -100,
+            'reason' => '上游负余额结转',
+            'snapshot' => [],
+        ]);
+        $downstream->update(['snapshot' => [
+            'source' => 'phase_five_generation',
+            'adjustment_count' => 1,
+            'adjustments' => [[
+                'id' => (int) $adjustment->id,
+                'key' => 'test:concurrency-upstream-carry',
+                'consumption_delta_krw' => 0,
+                'commission_delta_krw' => -100,
+                'reason' => '上游负余额结转',
+            ]],
+        ]]);
+        $writer = $this->startLockHolder(
+            [SettlementPeriodLock::forDate($this->agentId, '2026-07-15')],
+            [[
+                "UPDATE settlements SET status = 'rejected', updated_at = now() WHERE id = ?",
+                [$upstreamId],
+            ]],
+        );
+        try {
+            $caught = null;
+            try {
+                app(SettlementWorkflow::class)->approve($downstream->id, '', (int) $this->adminId, null, 'KRW');
+            } catch (DomainException $exception) {
+                $caught = $exception;
+            }
+            $this->assertWriterCommitted($writer);
+            $this->assertInstanceOf(DomainException::class, $caught, 'Downstream approval must wait for and re-check the upstream period lock.');
+            $this->assertSame(
+                __('settlements.errors.upstream_settlement_pending', ['id' => $upstreamId, 'settlement_id' => $upstreamId]),
+                $caught->getMessage(),
+            );
+            $this->assertSame('pending_review', $downstream->fresh()->status);
+            $this->assertSame('rejected', DB::table('settlements')->where('id', $upstreamId)->value('status'));
         } finally {
             $this->stopWriter($writer);
         }

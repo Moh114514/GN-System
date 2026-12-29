@@ -23,6 +23,8 @@ use Illuminate\Support\Collection;
  */
 final readonly class SettlementRowInspector
 {
+    public const FINGERPRINT_VERSION = 2;
+
     public function __construct(
         private SettlementAgentGateway $agents,
         private AgentReferenceReader $agentReferences,
@@ -30,6 +32,7 @@ final readonly class SettlementRowInspector
         private SettlementPeriodCalculator $periods,
         private BusinessClock $clock,
         private AccessContextResolver $access,
+        private SettlementHeaderConsistency $headers,
     ) {}
 
     /**
@@ -95,53 +98,15 @@ final readonly class SettlementRowInspector
             fn (SettlementAdjustment $adjustment): array => $this->adjustmentEntry($adjustment, $settlement),
             $beforeAssigned,
         );
-        $headerAdjustmentDeltas = array_map(static fn (array $a): array => [
-            'consumption_delta_krw' => (int) $a['consumption_delta_krw'],
-            'commission_delta_krw' => (int) $a['commission_delta_krw'],
-        ], $beforeAdjustmentEntries);
-        if ($storedSnapshotAdjs !== null) {
-            $snapshotDeltas = [];
-            $snapshotValid = true;
-            foreach ($storedSnapshotAdjs['adjustments'] as $snapshotAdjustment) {
-                if (! is_array($snapshotAdjustment)
-                    || ! array_key_exists('consumption_delta_krw', $snapshotAdjustment)
-                    || ! array_key_exists('commission_delta_krw', $snapshotAdjustment)) {
-                    $snapshotValid = false;
-                    break;
-                }
-                $snapshotDeltas[] = [
-                    'consumption_delta_krw' => (int) $snapshotAdjustment['consumption_delta_krw'],
-                    'commission_delta_krw' => (int) $snapshotAdjustment['commission_delta_krw'],
-                ];
-            }
-            if ($snapshotValid) {
-                $headerAdjustmentDeltas = $snapshotDeltas;
-            }
-        }
         $beforeConsumptionSum = array_sum(array_map(static fn (array $o): int => (int) $o['consumption_krw'], $beforeOrders))
             + array_sum(array_map(static fn (array $a): int => (int) $a['consumption_delta_krw'], $beforeAdjustmentEntries));
         $beforeCommissionSum = array_sum(array_map(static fn (array $o): int => (int) $o['commission_krw'], $beforeOrders))
             + array_sum(array_map(static fn (array $a): int => (int) $a['commission_delta_krw'], $beforeAdjustmentEntries));
         $beforeCount = count($beforeOrders) + count($beforeAdjustmentEntries);
-        $headerConsumptionSum = array_sum(array_map(static fn (array $o): int => (int) $o['consumption_krw'], $beforeOrders))
-            + array_sum(array_map(static fn (array $a): int => (int) $a['consumption_delta_krw'], $headerAdjustmentDeltas));
-        $headerCommissionSum = array_sum(array_map(static fn (array $o): int => (int) $o['commission_krw'], $beforeOrders))
-            + array_sum(array_map(static fn (array $a): int => (int) $a['commission_delta_krw'], $headerAdjustmentDeltas));
-        $headerCount = count($beforeOrders) + count($headerAdjustmentDeltas);
         if ($settlement !== null) {
-            $headerMatches = (int) $settlement->total_consumption_krw === $headerConsumptionSum
-                && (int) $settlement->total_commission_krw === $headerCommissionSum
-                && (int) $settlement->item_count === $headerCount;
-            if (! $headerMatches) {
-                $addIssue('header_items_mismatch', [
-                    'settlement_id' => (int) $settlement->id,
-                    'header_consumption_krw' => (int) $settlement->total_consumption_krw,
-                    'computed_consumption_krw' => $headerConsumptionSum,
-                    'header_commission_krw' => (int) $settlement->total_commission_krw,
-                    'computed_commission_krw' => $headerCommissionSum,
-                    'header_item_count' => (int) $settlement->item_count,
-                    'computed_item_count' => $headerCount,
-                ]);
+            $headerCheck = $this->headers->evaluate($settlement, array_values($beforeOrders), $beforeAdjustmentEntries);
+            if (! $headerCheck['matches']) {
+                $addIssue('header_items_mismatch', $headerCheck['issue_parameters']);
             }
             if ($beforeOrders === [] && $beforeAdjustmentEntries === [] && $beforeCount === 0
                 && ((int) $settlement->total_consumption_krw !== 0 || (int) $settlement->total_commission_krw !== 0 || (int) $settlement->item_count !== 0)) {
@@ -366,6 +331,7 @@ final readonly class SettlementRowInspector
         if ($runProjection !== null) {
             sort($runProjection['existing_agent_ids']);
         }
+        $runFingerprint = $this->runFingerprint($run, $data);
         $memberCanonical = [
             'exists' => $member !== null,
             'outcome' => $member?->outcome,
@@ -522,6 +488,7 @@ final readonly class SettlementRowInspector
                 'notification_status' => (string) $run->notification_status,
             ],
             'run_projection' => $runProjection,
+            'run_fingerprint' => $runFingerprint,
             'run_anomalous' => $run !== null && $member?->outcome === 'pending' ? $this->reconciler->isAnomalous($run) : false,
             'settlement' => $settlementSummary,
             'settlement_run_relation' => $settlementRunRelation,
@@ -1067,6 +1034,34 @@ final readonly class SettlementRowInspector
         };
     }
 
+    /**
+     * Hash-only run whitelist. Global totals, processed/existing/failed
+     * counters, existing agent lists, notification state and timestamps are
+     * display data and must not invalidate sibling previews.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{id: string, period_start: string, period_end: string, action_operable: bool}|null
+     */
+    private function runFingerprint(?SettlementRun $run, array $data): ?array
+    {
+        if ($run === null) {
+            return null;
+        }
+        $unfinished = array_key_exists('run_has_unfinished_members', $data)
+            ? (bool) $data['run_has_unfinished_members']
+            : SettlementRunMember::query()
+                ->where('settlement_run_id', $run->id)
+                ->whereIn('outcome', ['pending', 'failed'])
+                ->exists();
+
+        return [
+            'id' => (string) $run->id,
+            'period_start' => $run->period_start->toDateString(),
+            'period_end' => $run->period_end->toDateString(),
+            'action_operable' => $run->status === 'completed' && ! $unfinished,
+        ];
+    }
+
     /** @param array<string, mixed> $row */
     private function outcomeHash(array $row, ?string $projectedCategory): string
     {
@@ -1091,7 +1086,7 @@ final readonly class SettlementRowInspector
         }
         $carry = $row['carry']['outcome_current'];
         $member = $row['member_canonical'];
-        $run = $row['run_projection'];
+        $run = $row['run_fingerprint'];
         if ($projectedCategory !== null) {
             $afterOrders = array_map(fn (array $o): array => $this->orderOutcomeFields($o), $row['after']['orders']);
             usort($afterOrders, static fn (array $a, array $b): int => $a['order_id'] <=> $b['order_id']);
@@ -1100,7 +1095,9 @@ final readonly class SettlementRowInspector
                 $afterAdjustments[$entry['id']] = $this->adjustmentOutcomeFields($entry);
             }
             ksort($afterAdjustments);
-            $carry = $row['carry']['outcome_projected'];
+            if ($projectedCategory !== 'link') {
+                $carry = $row['carry']['outcome_projected'];
+            }
             if ($projectedCategory === 'refresh') {
                 if ($settlement !== null) {
                     $settlementOutcome = [
@@ -1128,33 +1125,14 @@ final readonly class SettlementRowInspector
                     'adjustments' => array_values(array_map(fn (array $a): array => $this->adjustmentOutcomeFields($a), $row['after']['adjustments'])),
                 ];
                 $member = ['exists' => true, 'outcome' => 'generated', 'linked_self' => true];
-                if ($run !== null) {
-                    $run = [
-                        ...$run,
-                        'total_agents' => $run['total_agents'] + 1,
-                        'processed_agents' => $run['processed_agents'] + 1,
-                    ];
-                }
             } elseif ($projectedCategory === 'link') {
                 $outcome = (string) ($row['link_outcome'] ?? 'existing');
                 $member = ['exists' => true, 'outcome' => $outcome, 'linked_self' => true];
-                if ($run !== null) {
-                    $run = [
-                        ...$run,
-                        'total_agents' => $run['total_agents'] + 1,
-                        'processed_agents' => $run['processed_agents'] + ($outcome === 'generated' ? 1 : 0),
-                        'existing_agents' => $run['existing_agents'] + ($outcome === 'existing' ? 1 : 0),
-                    ];
-                    if ($outcome === 'existing') {
-                        $ids = [...$run['existing_agent_ids'], (int) $row['agent_id']];
-                        sort($ids);
-                        $run['existing_agent_ids'] = array_values(array_unique($ids));
-                    }
-                }
             }
         }
 
         return SettlementFactHasher::hash([
+            'fingerprint_version' => self::FINGERPRINT_VERSION,
             'settlement' => $settlementOutcome,
             'carry' => $carry,
             'member' => $member,
@@ -1180,6 +1158,7 @@ final readonly class SettlementRowInspector
         }, $row['after']['adjustments']);
         $currentSettlement = $row['settlement'] === null ? ['exists' => false] : [
             'exists' => true,
+            'id' => (int) $row['settlement']['id'],
             'status' => $row['settlement']['status'],
             'generation_status' => $row['settlement']['generation_status'],
             'run_relation' => $row['settlement_run_relation'],
@@ -1194,6 +1173,7 @@ final readonly class SettlementRowInspector
         ];
 
         return SettlementFactHasher::hash([
+            'fingerprint_version' => self::FINGERPRINT_VERSION,
             'agent_id' => $row['agent_id'],
             'period_start' => $row['period_start'],
             'period_end' => $row['period_end'],
@@ -1211,7 +1191,7 @@ final readonly class SettlementRowInspector
             'issues' => $issues,
             'carry' => $row['carry'],
             'member' => $row['member_canonical'],
-            'run' => $row['run_projection'],
+            'run' => $row['run_fingerprint'],
         ]);
     }
 }

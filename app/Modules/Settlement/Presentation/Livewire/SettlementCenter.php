@@ -76,6 +76,11 @@ class SettlementCenter extends Component
 
     public ?int $operationRetryOfItemId = null;
 
+    public ?int $operationRetryOriginalOperationId = null;
+
+    /** @var array<int, int> */
+    public array $operationRetryItemIds = [];
+
     public ?int $detailAgentId = null;
 
     /** @var array<string, array<string, string>> */
@@ -129,8 +134,8 @@ class SettlementCenter extends Component
             $this->operationResult = [];
             $this->operationId = null;
             $this->detailAgentId = null;
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        } catch (DomainException|AuthorizationException $exception) {
+            $this->flashOperationFailure($exception);
         }
     }
 
@@ -172,9 +177,11 @@ class SettlementCenter extends Component
             $this->operationReason = '';
             $this->operationConfirmed = false;
             $this->operationRetryOfItemId = null;
+            $this->operationRetryOriginalOperationId = null;
+            $this->operationRetryItemIds = [];
             $this->detailAgentId = null;
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        } catch (DomainException|AuthorizationException $exception) {
+            $this->flashOperationFailure($exception);
         }
     }
 
@@ -185,6 +192,9 @@ class SettlementCenter extends Component
         $this->pendingRequestId = '';
         $this->operationReason = '';
         $this->operationConfirmed = false;
+        $this->operationRetryOfItemId = null;
+        $this->operationRetryOriginalOperationId = null;
+        $this->operationRetryItemIds = [];
     }
 
     public function confirmSubmit(SettlementUpdateOperationService $operations): void
@@ -199,13 +209,24 @@ class SettlementCenter extends Component
             }
         }
         try {
-            $result = $operations->submit(
-                $this->pendingRequestId,
-                $tokens,
-                $this->operationReason,
-                $this->operationConfirmed,
-                $this->operationRetryOfItemId,
-            );
+            if ($this->operationRetryOriginalOperationId !== null && $this->operationRetryItemIds !== []) {
+                $result = $operations->retryFailedItems(
+                    $this->pendingRequestId,
+                    $this->operationRetryOriginalOperationId,
+                    $this->operationRetryItemIds,
+                    $tokens,
+                    $this->operationReason,
+                    $this->operationConfirmed,
+                );
+            } else {
+                $result = $operations->submit(
+                    $this->pendingRequestId,
+                    $tokens,
+                    $this->operationReason,
+                    $this->operationConfirmed,
+                    $this->operationRetryOfItemId,
+                );
+            }
             $this->operationId = (int) $result['operation']['id'];
             $this->operationResult = $result;
             $this->pendingAction = null;
@@ -214,13 +235,15 @@ class SettlementCenter extends Component
             $this->operationReason = '';
             $this->operationConfirmed = false;
             $this->operationRetryOfItemId = null;
+            $this->operationRetryOriginalOperationId = null;
+            $this->operationRetryItemIds = [];
             $this->selectedAgents = [];
             Flux::toast(variant: 'success', text: __('settlements.reconciliation.execute.submitted', [
                 'count' => (int) $result['operation']['counts']['total'],
                 'id' => $result['operation']['id'],
             ]));
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        } catch (DomainException|AuthorizationException $exception) {
+            $this->flashOperationFailure($exception);
         }
     }
 
@@ -231,8 +254,8 @@ class SettlementCenter extends Component
         }
         try {
             $this->operationResult = $operations->results($this->operationId);
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        } catch (DomainException|AuthorizationException $exception) {
+            $this->flashOperationFailure($exception);
         }
     }
 
@@ -240,6 +263,9 @@ class SettlementCenter extends Component
     {
         $this->operationId = null;
         $this->operationResult = [];
+        $this->operationRetryOfItemId = null;
+        $this->operationRetryOriginalOperationId = null;
+        $this->operationRetryItemIds = [];
     }
 
     public function retryFailedItems(
@@ -265,6 +291,29 @@ class SettlementCenter extends Component
             $runId = $result['operation']['settlement_run_id'];
             $this->selectedPeriodEnd = $periodEnd;
             $this->inspection = $reconciliation->inspectPeriod($periodEnd, is_string($runId) ? $runId : null);
+            $rowsByAgent = [];
+            foreach ($this->inspection['rows'] as $inspectionRow) {
+                $rowsByAgent[(int) $inspectionRow['agent_id']] = $inspectionRow;
+            }
+            $action = (string) $result['operation']['action'];
+            $expectedActions = match ($action) {
+                'refresh' => ['refresh', 'historical_refresh'],
+                'supplement' => ['supplement'],
+                'link' => ['link'],
+                default => [],
+            };
+            $failed = array_values(array_filter($failed, static function (array $item) use ($rowsByAgent, $expectedActions): bool {
+                $row = $rowsByAgent[(int) $item['agent_id']] ?? null;
+
+                return $row !== null
+                    && in_array($row['action'] ?? null, $expectedActions, true)
+                    && ($row['can_execute'] ?? false) === true;
+            }));
+            if ($failed === []) {
+                Flux::toast(variant: 'warning', text: __('settlements.reconciliation.errors.selection_empty'));
+
+                return;
+            }
             $agentIds = array_values(array_unique(array_map(static fn (array $item): int => (int) $item['agent_id'], $failed)));
             $preview = $previews->previewSelection($periodEnd, is_string($runId) ? $runId : null, $agentIds, (string) $result['operation']['action']);
             $this->pendingAction = (string) $result['operation']['action'];
@@ -272,12 +321,14 @@ class SettlementCenter extends Component
             $this->pendingRequestId = (string) Str::uuid();
             $this->operationReason = '';
             $this->operationConfirmed = false;
-            $this->operationRetryOfItemId = count($failed) === 1 ? (int) $failed[0]['id'] : null;
+            $this->operationRetryOfItemId = null;
+            $this->operationRetryOriginalOperationId = (int) $result['operation']['id'];
+            $this->operationRetryItemIds = array_map(static fn (array $item): int => (int) $item['id'], $failed);
             $this->operationId = null;
             $this->operationResult = [];
             $this->selectedAgents = [];
-        } catch (DomainException $exception) {
-            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        } catch (DomainException|AuthorizationException $exception) {
+            $this->flashOperationFailure($exception);
         }
     }
 
@@ -325,6 +376,46 @@ class SettlementCenter extends Component
         $this->operationId = null;
         $this->operationResult = [];
         $this->operationRetryOfItemId = null;
+        $this->operationRetryOriginalOperationId = null;
+        $this->operationRetryItemIds = [];
+        $this->detailAgentId = null;
+    }
+
+    private function isPermissionFailure(Throwable $exception): bool
+    {
+        return $exception instanceof AuthorizationException
+            || ($exception instanceof DomainException
+                && $exception->getMessage() === __('settlements.reconciliation.errors.scope_changed'));
+    }
+
+    private function flashOperationFailure(Throwable $exception): void
+    {
+        if ($this->isPermissionFailure($exception)) {
+            $this->clearPermissionSensitiveState();
+            Flux::toast(variant: 'danger', text: __('settlements.reconciliation.errors.scope_changed'));
+
+            return;
+        }
+        if ($exception instanceof DomainException) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    private function clearPermissionSensitiveState(): void
+    {
+        $this->inspection = [];
+        $this->previewResults = [];
+        $this->selectedAgents = [];
+        $this->pendingAction = null;
+        $this->pendingPreview = null;
+        $this->pendingRequestId = '';
+        $this->operationReason = '';
+        $this->operationConfirmed = false;
+        $this->operationId = null;
+        $this->operationResult = [];
+        $this->operationRetryOfItemId = null;
+        $this->operationRetryOriginalOperationId = null;
+        $this->operationRetryItemIds = [];
         $this->detailAgentId = null;
     }
 

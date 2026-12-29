@@ -95,6 +95,7 @@ final readonly class SettlementUpdatePreviewService
         foreach ($selected as $row) {
             $token = bin2hex(random_bytes(32));
             $payload = [
+                'fingerprint_version' => SettlementRowInspector::FINGERPRINT_VERSION,
                 'row' => $row,
                 'requires_confirmation' => (bool) $row['requires_confirm'],
                 'confirm_reasons' => $row['confirm_reasons'],
@@ -162,6 +163,7 @@ final readonly class SettlementUpdatePreviewService
             'period_end' => $inspection['period_end'],
             'run_id' => $inspection['run_id'],
             'action' => $action,
+            'fingerprint_version' => SettlementRowInspector::FINGERPRINT_VERSION,
             'actor_id' => (int) $context->userId,
             'expires_at' => $expiresAt->toIso8601String(),
             'requires_confirmation' => $reasons !== [],
