@@ -9,10 +9,12 @@ use App\Modules\Settlement\Application\Services\SettlementGenerator;
 use App\Modules\Settlement\Application\Services\SettlementOrderLinkReader;
 use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use App\Modules\Settlement\Application\Services\SettlementReadScope;
+use App\Modules\Settlement\Application\Services\SettlementReconciliationService;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
+use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use DomainException;
 use Flux\Flux;
@@ -171,7 +173,7 @@ class SettlementDetail extends Component
         );
     }
 
-    public function render(SettlementDisplayReader $display, SettlementFreshnessChecker $freshnessChecker, SettlementOrderLinkReader $orders, SettlementReadScope $scope): View
+    public function render(SettlementDisplayReader $display, SettlementFreshnessChecker $freshnessChecker, SettlementOrderLinkReader $orders, SettlementReadScope $scope, SettlementReconciliationService $reconciliation): View
     {
         $scope->authorizeOperation($this->settlementId, 'settlements.detail.view');
         $settlement = $scope->visibleQuery()->findOrFail($this->settlementId);
@@ -199,6 +201,39 @@ class SettlementDetail extends Component
 
             return (int) data_get($snapshot, 'order.id');
         })->filter(static fn (int $id): bool => $id > 0)->unique()->values()->all();
+        $reconciliationRow = null;
+        try {
+            $runForInspect = $settlement->settlement_run_id === null
+                ? null
+                : SettlementRun::query()->find($settlement->settlement_run_id);
+            $reconciliationRow = $reconciliation->inspectAgent(
+                $settlement->period_start,
+                $settlement->period_end,
+                (int) $settlement->agent_id,
+                $runForInspect,
+            );
+        } catch (Throwable) {
+            $reconciliationRow = null;
+        }
+        $canRollbackToReview = false;
+        if ($settlement->status === 'approved' && $settlement->settlement_run_id !== null) {
+            $runForRollback = SettlementRun::query()->find($settlement->settlement_run_id);
+            $generatedMember = SettlementRunMember::query()
+                ->where('settlement_id', $settlement->id)
+                ->where('settlement_run_id', $settlement->settlement_run_id)
+                ->where('outcome', 'generated')
+                ->first();
+            $otherMember = SettlementRunMember::query()
+                ->where('settlement_id', $settlement->id)
+                ->when($generatedMember !== null, fn ($query) => $query->where('id', '!=', $generatedMember->id))
+                ->exists();
+            $canRollbackToReview = $runForRollback !== null
+                && $generatedMember !== null
+                && ! $otherMember
+                && $runForRollback->period_start->toDateString() === $settlement->period_start->toDateString()
+                && $runForRollback->period_end->toDateString() === $settlement->period_end->toDateString();
+        }
+
         $previousSettlement = null;
         $nextSettlement = null;
         if ($settlement->settlement_run_id !== null) {
@@ -245,6 +280,8 @@ class SettlementDetail extends Component
                 ? $freshnessChecker->check($settlement)
                 : null,
             'existingOrderIds' => $orders->existingOrderIds(array_values(array_unique([...$snapshotOrderIds, ...$adjustmentOrderIds]))),
+            'reconciliationRow' => $reconciliationRow,
+            'canRollbackToReview' => $canRollbackToReview,
             'can' => $can,
             'isHistoricalArchive' => $settlement->settlement_run_id === null
                 && ! SettlementRunMember::query()->where('settlement_id', $settlement->id)->exists(),

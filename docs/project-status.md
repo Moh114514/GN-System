@@ -1,5 +1,50 @@
 # GN-System 项目状态
 
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+- 本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `main` / `fdaabe4`；**本机实现与本机自动化/浏览器验收已完成，尚未合入 `develop`/`main`、未创建 RC、未部署 UAT/Production，也未完成目标环境验收**。
+- 决策与边界见 [ADR-0018](adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)；模块文档见
+  [Phase 5 月结](modules/phase-five-settlement-reminder.md) 与 [模块边界](architecture/module-boundaries.md)。
+- **第一期**：新增 `SettlementReconciliationService`/`SettlementRowInspector`/`SettlementInspectionDataLoader` 只读核对与差异向量；
+  月结中心“检查并更新”页面、详情区分权限/锁定/缺推广费/已结清核查、已结清漏单核查只读列表与 CSV 导出；
+  `settlement_update_previews/operations/items` 短期凭证、持久化操作项、队列 `ExecuteSettlementUpdateItem`、
+  `app:reconcile-settlement-updates` 恢复命令；共享 `SettlementRefreshService`/`SettlementWriteSupport`/`SettlementSupplementService`
+  支持批量刷新、补生成、补关联、历史草稿确认刷新，保留导入/批次标识并同步所有引用批次汇总且不重复通知；
+  `SettlementAdjustmentEligibility` 统一目标/预留资格；已审核回退校验可再生成成员、保留原文档标识和差额预留、
+  下游已锁负余额结转阻断；审批/结清校验上游待处理依赖；订单/账单/补结占用与导入回滚接入检查。
+- **第二期**：`SettlementCoverageReader` 已结清覆盖分类；`settlement_late_cases`/`settlement_late_case_events` 个案与不可变历史；
+  `settlement_adjustments` 新增 `kind`/`late_case_id`/`revision`/`reserved_target_settlement_id`，迁移仅分类可证明旧记录，
+  其余保留 `unknown`；个案提交/退回/重新提交、禁止自审、线下全额已付结案（部分付款/收款方不一致/缺凭据阻断）、
+  批准待选目标、明确选择与目标预览、`late_order` 入账、按修订号追加差额、撤销/冲正、目标已结清后续调整；
+  `OrderFinancialReader` 暴露 `late_locked`/`late_cases` 并锁定批准/线下已付/已入账订单，Order 状态守卫/更新/提成/导入回滚识别占用；
+  `app:business-anomalies` 增加周期重叠、成员错链、跨账单重复订单、待处理个案与未分配补结调整只读盘点。
+- **配置与数据库**：新增 migration `2026_12_28_000100_create_settlement_update_operation_tables.php`、
+  `2026_12_28_000200_extend_settlement_adjustments_and_create_late_case_tables.php`（存在业务数据时 `down()` 拒绝回滚）；
+  四套环境模板新增 `SETTLEMENT_LATE_WRITE_ENABLED=false`，可选 `SETTLEMENT_PREVIEW_TTL_MINUTES=30`、
+  `SETTLEMENT_OPERATION_ITEM_TIMEOUT_MINUTES=15`；新增 7 个权限键（`settlements.refresh.batch`、`settlements.runs.supplement`、
+  `settlements.reconciliation.export`、`settlements.late.submit/review/post/reverse`），不自动授予旧普通角色；中韩文案同步。
+- **本机验证记录**：
+  - **完整门禁（2026-12-28）**：`docker compose exec -T app composer ci:check` → **exit 0**（日志 `.local-artifacts/settlement-ci-final3.log`，本地忽略）：
+    测试数据库配置检查通过；docs `Documentation checks passed (61 Markdown files, 18 ADRs)`；Pint PASS **781 files**；
+    PHPStan **631/631 [OK] No errors**；ModuleBoundary **1 passed (1 assertion)**；全量 PHPUnit **1018 passed / 18,781 assertions**
+    （684.62s；无失败/跳过）。`docker compose exec -T vite npm run build` → **exit 0**（597 modules transformed，`✓ built in 1m 10s`，
+    JS 1,118.59 kB / gzip 370.71 kB，CSS 303.79 kB / gzip 43.11 kB，保留既有 >500 kB 提示）；`git diff --check` exit 0。
+  - 定向测试：`SettlementReconciliationTest`、`SettlementLateSettlementTest`、`SettlementOrderConcurrencyTest`（新增批量预览等待
+    在途订单写入并判过期的真实 PostgreSQL 并发测试）、`PhaseFiveSettlementTest`（81 passed / 564 assertions）、
+    `OrderLifecycleFinanceTest`/`OrderDetailActionsTest`/`DataImportCommitTest`/`DataImportRollbackTest`/`DataImportConcurrencyTest`/
+    `OrderRecoveryInspectorTest`、`SettlementOrderConcurrencyTest`、`OrderSettlementConcurrencyTest`、`LocalizationCompletenessTest`、
+    `PermissionCatalogTest`、`ModuleBoundaryTest` 均通过；期间修复受控回退误清汇率状态与生命周期锁定事实多余字段两处回归。
+  - 本机浏览器验收（仅本机 dev `gn_system`，隔离验收数据 `ACC-SET-*`（临时本地验收前缀），使用临时本地验收账号/角色与临时同步队列配置，
+    验收后已恢复本地 `.env` 开关与队列连接）：`node .local-artifacts/settlement-browser/run.mjs` → **51/51 检查通过**，
+    覆盖 A–F 算例检查/确认/刷新/补生成、双窗口并发（一成功一“无变化”）、已审核受控回退与再生、只读权限角色、
+    已结清覆盖清单、提交核查、复核、目标预览与补结入账、目标账单溯源、线下全额已付结案、CSV 导出、
+    0 console/page error / 0 失败请求 / 0 4xx/5xx；13 张截图位于被忽略的 `.local-artifacts/settlement-browser/shots/`（不提交）。
+- **本机开发环境状态**：本机 `gn_system` 已执行两份新 migration；为本地浏览器验收创建了 `ACC-SET-*` 前缀临时代理商/订单/账单/个案及临时验收账号角色（仅本机开发库，不提交、不代表目标环境）；验收后已恢复本地 `.env` 的 `QUEUE_CONNECTION=redis` 并移除临时 `SETTLEMENT_LATE_WRITE_ENABLED=true`，新开关恢复默认 `false`。UAT/Production 未连接、未迁移、未操作。
+- **残余/限制**：UAT/Production 未迁移、未部署、未验收；第二期写入默认关闭，线下付款证据/目标选择/撤销冲正/自审规则
+  仍待业务确认后再由 UAT 显式开启；已审核更正仍需逐单受控回退，不提供批量回退；下游已锁定负余额结转会阻断源账单；
+  本机浏览器验收使用隔离本地数据与临时同步队列，不代表目标环境异步队列/真实历史数据/性能已验证；历史 `unknown` 调整和
+  疑似重复导入只转人工核查，不自动归类。
+
 ## 2026-12-26 订单操作异常重试与财务预览一致性修复（第七轮，本机分支，未发布）
 
 - 本机分支 `feature/order-lifecycle-date-consistency` 工作区在第六轮（下方 2026-12-25 记录，保留不删）之后继续第七轮。

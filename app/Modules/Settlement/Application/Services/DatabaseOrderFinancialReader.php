@@ -10,6 +10,7 @@ use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\DirectOrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
+use App\Modules\Settlement\Infrastructure\Models\SettlementLateCase;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
@@ -31,8 +32,21 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
         $corrections = SettlementAdjustment::query()
             ->where('source_order_id', $orderId)
             ->whereNotNull('original_settlement_id')
+            ->where('kind', 'paid_order_correction')
             ->orderBy('id')
             ->get();
+        $lateCases = SettlementLateCase::query()
+            ->where(function ($query) use ($orderId, $commission): void {
+                $query->where('source_order_id', $orderId);
+                if ($commission !== null) {
+                    $query->orWhere('order_commission_id', $commission->id);
+                }
+            })
+            ->orderBy('id')
+            ->get();
+        $lateLocked = $lateCases->contains(static fn (SettlementLateCase $case): bool => in_array((string) $case->status, ['awaiting_target', 'posted', 'offline_paid'], true));
+        $lateTargetStatuses = $lateCases->pluck('target_settlement_id')->filter()->unique()->values()->all();
+        $targetStatuses = $lateTargetStatuses === [] ? [] : DB::table('settlements')->whereIn('id', $lateTargetStatuses)->pluck('status', 'id')->all();
         $correction = $corrections->last();
         $context = $this->access->current();
         if ($directCommission !== null) {
@@ -109,6 +123,35 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'before' => data_get($adjustment->snapshot, 'before', []),
                 'after' => data_get($adjustment->snapshot, 'after', []),
             ])->all(),
+            'late_locked' => $lateLocked,
+            'late_cases' => $lateCases->map(static function (SettlementLateCase $case) use ($targetStatuses): array {
+                $targetStatus = $case->target_settlement_id === null ? null : ($targetStatuses[(int) $case->target_settlement_id] ?? null);
+                $derived = match ((string) $case->status) {
+                    'pending_review' => 'submitted',
+                    'returned' => 'returned',
+                    'awaiting_target' => 'awaiting_target',
+                    'offline_paid' => 'offline_paid',
+                    'reversed' => 'reversed',
+                    'dismissed' => 'dismissed',
+                    'posted' => in_array($targetStatus, ['settled', 'paid', 'reconciled'], true)
+                        ? 'target_settled'
+                        : ($targetStatus === 'approved' ? 'posted_awaiting_payment' : 'posted_awaiting_review'),
+                    default => (string) $case->status,
+                };
+
+                return [
+                    'id' => (int) $case->id,
+                    'status' => (string) $case->status,
+                    'derived_status' => $derived,
+                    'revision' => (int) $case->revision,
+                    'source_period_start' => $case->source_period_start->toDateString(),
+                    'source_period_end' => $case->source_period_end->toDateString(),
+                    'confirmed_consumption_krw' => (int) $case->confirmed_consumption_krw,
+                    'confirmed_commission_krw' => (int) $case->confirmed_commission_krw,
+                    'target_settlement_id' => $case->target_settlement_id === null ? null : (int) $case->target_settlement_id,
+                    'target_status' => $targetStatus,
+                ];
+            })->all(),
         ];
     }
 
@@ -198,6 +241,25 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
                 'commission_delta_krw' => (int) $adjustment->commission_delta_krw,
             ])
             ->all();
+        $lateCases = SettlementLateCase::query()
+            ->where(function ($query) use ($orderId, $orderCommissionId): void {
+                $query->where('source_order_id', $orderId);
+                if ($orderCommissionId !== null) {
+                    $query->orWhere('order_commission_id', $orderCommissionId);
+                }
+            })
+            ->orderBy('id')
+            ->get()
+            ->map(static fn (SettlementLateCase $case): array => [
+                'id' => (int) $case->id,
+                'status' => (string) $case->status,
+                'revision' => (int) $case->revision,
+                'target_settlement_id' => $case->target_settlement_id === null ? null : (int) $case->target_settlement_id,
+                'confirmed_consumption_krw' => (int) $case->confirmed_consumption_krw,
+                'confirmed_commission_krw' => (int) $case->confirmed_commission_krw,
+            ])
+            ->all();
+        $lateLocked = collect($lateCases)->contains(static fn (array $case): bool => in_array($case['status'], ['awaiting_target', 'posted', 'offline_paid'], true));
 
         $bdItems = DB::table('bd_quarterly_commission_items as item')
             ->join('bd_quarterly_commissions as period', 'period.id', '=', 'item.quarterly_commission_id')
@@ -271,6 +333,8 @@ final class DatabaseOrderFinancialReader implements OrderFinancialReader
         return [
             'settlement_refs' => $settlementRefs,
             'settlement_adjustments' => $settlementAdjustments,
+            'late_cases' => $lateCases,
+            'late_locked' => $lateLocked,
             'bd_locked' => $bdLocked,
             'bd_items' => $bdItems,
             'bd_adjustments' => $bdAdjustments,

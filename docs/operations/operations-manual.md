@@ -1,5 +1,37 @@
 # GN-System 完整运维手册
 
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+- 状态：本机分支 `feature/settlement-reconciliation-late-settlement` 实现完成并通过本机自动化与本地浏览器验收；
+  决策见 [ADR-0018](../adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)，详细验证见
+  [项目状态](../project-status.md)顶部。**UAT 与 Production 未操作、未部署、未迁移、未验收**；本机结果不代表目标环境已验证。
+- **数据库**：新增 `2026_12_28_000100_create_settlement_update_operation_tables.php`（`settlement_update_operations/items/previews`）与
+  `2026_12_28_000200_extend_settlement_adjustments_and_create_late_case_tables.php`（`settlement_late_cases/events`、调整 `kind`/个案/修订/预留列、
+  仅按稳定键和快照分类可证明旧调整）。两份迁移在存在更新操作、个案、事件或已分类差额时 `down()` 抛出异常拒绝回滚；
+  升级前必须按本手册备份 PostgreSQL 与私有文件目录，只读盘点后再迁移。禁止直接执行破坏性回滚；恢复须使用受控备份或向前修复。
+- **环境变量与三套环境**：`.env.example`（本机开发）、`.env.testing.example`、`.env.uat.example`、`.env.production.example`
+  均新增 `SETTLEMENT_LATE_WRITE_ENABLED=false`；可选 `SETTLEMENT_PREVIEW_TTL_MINUTES`（默认 30）与
+  `SETTLEMENT_OPERATION_ITEM_TIMEOUT_MINUTES`（默认 15）。三套环境语义一致：开关关闭时只读核对、只读漏单清单、已有记录查看与
+  导出仍可用，第二期提交/复核/补结/冲正写入返回明确禁用错误；开启只应在目标环境经备份、只读比对和业务确认后显式配置，
+  不得假设各环境数据规模、凭据、域名或外部服务相同。第一期批量更新不依赖第二期开关，但要求 Queue 与 Scheduler 运行
+  （`app:reconcile-settlement-updates` 每分钟恢复超时项）。
+- **权限**：新增 `settlements.refresh.batch`、`settlements.runs.supplement`、`settlements.reconciliation.export`、
+  `settlements.late.submit/review/post/reverse`；不自动授予旧普通角色。上线后须由超管在角色权限页按最小范围分配，
+  并配置业务组归属；队列执行时重新解析账号、权限与代理商范围。禁止以页面隐藏替代权限核验。
+- **发布与只读盘点**：按[发布流程](release-management.md)创建 RC、部署 UAT 前，先在目标环境执行备份与只读命令：
+  `php artisan app:business-anomalies`（新增周期重叠、成员错链、跨账单重复订单、待处理个案、未分配补结调整等只读项）及
+  `php artisan app:permission-baseline --summary`；核对无异常或记录人工裁定。UAT 先只读比对月结核对与已结清清单、导出；
+  再小批量验证刷新/补生成/补关联；第二期写入默认保持关闭，待业务确认线下付款证据、目标选择、撤销/冲正与禁止自审规则后
+  再单独开启并小批量验收。不得由定时任务自行确认应付，不得在服务器手工改业务表或从源码临时构建生产版本。
+- **回退**：关闭 `SETTLEMENT_LATE_WRITE_ENABLED=false` 只是停止第二期新写入，不删除或忽略已入账补结记录，读取逻辑仍识别
+  `late_order`/`late_reversal` 防重占用；已有补结记录时禁止破坏性数据库降级，错误款项通过受控撤销/冲正或后续差额处理。
+  应用回退按[发布流程](release-management.md)回退到上一已验收镜像；若回退版本不识别补结调整，须先停写/停队列并在新版本
+  保留识别逻辑或等待修复，不得删除 `settlement_late_cases` 或改回 `unknown` 掩盖记录。
+- **已知限制与未验证项**：UAT/Production 的迁移、开关、异步队列、真实历史数据、并发、权限模板与中韩界面尚未验证；
+  本机浏览器验收使用隔离本地数据与临时同步队列配置（验收后已恢复）不代表目标环境；已审核更正不支持批量回退；
+  已锁定下游负余额结转会阻止源账单操作；历史 `unknown` 调整/疑似重复导入只转人工核实。
+
+
 ## 2026-12-26 第七轮：旧页面重试、目标状态重放与编辑预览一致性修复（本机分支，未发布）
 
 - 状态：第七轮在 `feature/order-lifecycle-date-consistency` 分支完成实现；完整门禁、前端构建、浏览器/视觉验收、提交/CI 与未验证环境项见[项目状态](../project-status.md)顶部第七轮小节；补充说明见 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 第七轮补充。**UAT 与 Production 未操作、未部署、未迁移、未验收**；本机结果不代表目标环境已验证。

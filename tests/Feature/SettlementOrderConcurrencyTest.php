@@ -11,6 +11,8 @@ use App\Modules\Settlement\Application\Data\RestoreAgentOrderCommissionData;
 use App\Modules\Settlement\Application\Services\SettlementFreshnessChecker;
 use App\Modules\Settlement\Application\Services\SettlementGenerator;
 use App\Modules\Settlement\Application\Services\SettlementTaskAuthorization;
+use App\Modules\Settlement\Application\Services\SettlementUpdateOperationService;
+use App\Modules\Settlement\Application\Services\SettlementUpdatePreviewService;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
@@ -591,6 +593,44 @@ final class SettlementOrderConcurrencyTest extends TestCase
      *
      * @return array{run: SettlementRun, member: SettlementRunMember, settlement: Settlement, order: array{order_id: int, commission_id: int, amount_krw: int, occurred_on: string}}
      */
+    public function test_batch_refresh_waits_for_in_flight_order_write_and_rejects_stale_preview(): void
+    {
+        $fixture = $this->createFreshSettlement();
+        $fixture['run']->update(['status' => 'completed', 'completed_at' => now(), 'notification_status' => 'sent']);
+        $this->createOrder(20000, '2026-07-20');
+        $preview = app(SettlementUpdatePreviewService::class)->previewSelection(
+            '2026-07-31',
+            $fixture['run']->id,
+            [(int) $this->agentId],
+            'refresh',
+        );
+        $writer = $this->startLockHolder(
+            [SettlementPeriodLock::forDate($this->agentId, '2026-07-15')],
+            $this->newOrderStatements('预览后并发补录', 30000, '2026-07-21'),
+        );
+        try {
+            $result = app(SettlementUpdateOperationService::class)->submit(
+                'concurrent-stale-preview',
+                [$preview['rows'][0]['token']],
+                '并发补录应使预览失效',
+                false,
+            );
+            $this->assertWriterCommitted($writer);
+            $this->assertSame('stale', $result['items'][0]['status']);
+            $this->assertSame('preview_stale', $result['items'][0]['outcome_code']);
+            $settlement = $fixture['settlement']->fresh();
+            $this->assertSame(1, (int) $settlement->item_count);
+            $this->assertSame(10000, (int) $settlement->total_consumption_krw);
+            $this->assertDatabaseMissing('activity_log', [
+                'log_name' => 'settlement',
+                'subject_id' => $fixture['settlement']->id,
+                'event' => 'refreshed',
+            ]);
+        } finally {
+            $this->stopWriter($writer);
+        }
+    }
+
     private function createFreshSettlement(string $status = 'pending_review'): array
     {
         $order = $this->createOrder(10000, '2026-07-15');

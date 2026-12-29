@@ -7,7 +7,7 @@ namespace App\Modules\Settlement\Application\Contracts;
  */
 interface OrderFinancialReader
 {
-    /** @return array{commission_visible: bool, commission: array<string, mixed>|null, settlement: array<string, mixed>|null, correction: array<string, mixed>|null, corrections: array<int, array<string, mixed>>} */
+    /** @return array{commission_visible: bool, commission: array<string, mixed>|null, settlement: array<string, mixed>|null, correction: array<string, mixed>|null, corrections: array<int, array<string, mixed>>, late_locked: bool, late_cases: list<array<string, mixed>>} */
     public function forOrder(int $orderId, int $customerId, ?int $currentOrderAmountKrw = null): array;
 
     /**
@@ -28,6 +28,8 @@ interface OrderFinancialReader
      * @return array{
      *   settlement_refs: list<array{settlement_id: int, item_id: int, status: string, period_start: string, period_end: string}>,
      *   settlement_adjustments: list<array{id: int, adjustment_key: string, target_settlement_id: int|null, eligible_period_start: string, commission_delta_krw: int}>,
+     *   late_cases: list<array{id: int, status: string, revision: int, target_settlement_id: int|null, confirmed_consumption_krw: int, confirmed_commission_krw: int}>,
+     *   late_locked: bool,
      *   bd_locked: bool,
      *   bd_items: list<array{id: int, quarterly_commission_id: int, quarter_start: string, status: string, commission_krw: int, bd_user_id: int|null}>,
      *   bd_adjustments: list<array{id: int, quarterly_commission_id: int, source_order_id: int|null, amount_krw: int}>,

@@ -4,14 +4,18 @@ namespace App\Modules\Settlement\Presentation\Livewire;
 
 use App\Infrastructure\Time\BusinessClock;
 use App\Modules\Settlement\Application\Data\SettlementRunStartResult;
+use App\Modules\Settlement\Application\Exceptions\StructuredSettlementFailure;
 use App\Modules\Settlement\Application\Services\SettlementCalculationService;
 use App\Modules\Settlement\Application\Services\SettlementDisplayReader;
 use App\Modules\Settlement\Application\Services\SettlementNotificationDispatcher;
 use App\Modules\Settlement\Application\Services\SettlementPeriodCalculator;
 use App\Modules\Settlement\Application\Services\SettlementPermissionAccess;
 use App\Modules\Settlement\Application\Services\SettlementReadScope;
+use App\Modules\Settlement\Application\Services\SettlementReconciliationService;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementRunReconciler;
+use App\Modules\Settlement\Application\Services\SettlementUpdateOperationService;
+use App\Modules\Settlement\Application\Services\SettlementUpdatePreviewService;
 use App\Modules\Settlement\Application\Services\SettlementWorkflow;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
@@ -21,6 +25,7 @@ use Flux\Flux;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -42,6 +47,36 @@ class SettlementCenter extends Component
 
     /** @var array<int, array<string, mixed>> */
     public array $previewResults = [];
+
+    /** @var array<string, mixed> */
+    public array $inspection = [];
+
+    public string $inspectionActionFilter = 'all';
+
+    public string $inspectionAgentFilter = '';
+
+    /** @var array<int, int|string> */
+    public array $selectedAgents = [];
+
+    public ?string $pendingAction = null;
+
+    /** @var array<string, mixed>|null */
+    public ?array $pendingPreview = null;
+
+    public string $pendingRequestId = '';
+
+    public string $operationReason = '';
+
+    public bool $operationConfirmed = false;
+
+    public ?int $operationId = null;
+
+    /** @var array<string, mixed> */
+    public array $operationResult = [];
+
+    public ?int $operationRetryOfItemId = null;
+
+    public ?int $detailAgentId = null;
 
     /** @var array<string, array<string, string>> */
     protected array $queryString = [
@@ -78,6 +113,219 @@ class SettlementCenter extends Component
     {
         $this->collapsedRunIds = [];
         $this->previewResults = [];
+        $this->resetInspectionState();
+    }
+
+    public function inspect(SettlementReconciliationService $reconciliation): void
+    {
+        try {
+            $run = $this->selectedPeriodEnd === ''
+                ? null
+                : SettlementRun::query()->whereDate('period_end', $this->selectedPeriodEnd)->first();
+            $this->inspection = $reconciliation->inspectPeriod($this->selectedPeriodEnd, $run?->id);
+            $this->selectedAgents = [];
+            $this->pendingAction = null;
+            $this->pendingPreview = null;
+            $this->operationResult = [];
+            $this->operationId = null;
+            $this->detailAgentId = null;
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    public function selectAction(string $category): void
+    {
+        $actions = match ($category) {
+            'refresh' => ['refresh', 'historical_refresh'],
+            'supplement' => ['supplement'],
+            'link' => ['link'],
+            default => [],
+        };
+        $ids = [];
+        foreach ($this->filteredInspectionRows() as $row) {
+            if (in_array($row['action'], $actions, true) && ($row['can_execute'] ?? false) === true) {
+                $ids[] = (int) $row['agent_id'];
+            }
+        }
+        $this->selectedAgents = $ids;
+    }
+
+    public function clearSelection(): void
+    {
+        $this->selectedAgents = [];
+    }
+
+    public function toggleDetail(int $agentId): void
+    {
+        $this->detailAgentId = $this->detailAgentId === $agentId ? null : $agentId;
+    }
+
+    public function openPreview(string $action, SettlementUpdatePreviewService $previews): void
+    {
+        $agentIds = array_values(array_unique(array_map('intval', array_filter($this->selectedAgents, static fn ($id): bool => is_numeric($id)))));
+        try {
+            $preview = $previews->previewSelection($this->selectedPeriodEnd, $this->inspection['run_id'] ?? null, $agentIds, $action);
+            $this->pendingAction = $action;
+            $this->pendingPreview = $preview;
+            $this->pendingRequestId = (string) Str::uuid();
+            $this->operationReason = '';
+            $this->operationConfirmed = false;
+            $this->operationRetryOfItemId = null;
+            $this->detailAgentId = null;
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    public function cancelPreview(): void
+    {
+        $this->pendingAction = null;
+        $this->pendingPreview = null;
+        $this->pendingRequestId = '';
+        $this->operationReason = '';
+        $this->operationConfirmed = false;
+    }
+
+    public function confirmSubmit(SettlementUpdateOperationService $operations): void
+    {
+        if ($this->pendingPreview === null || $this->pendingRequestId === '') {
+            return;
+        }
+        $tokens = [];
+        foreach ($this->pendingPreview['rows'] ?? [] as $row) {
+            if (is_array($row) && isset($row['token'])) {
+                $tokens[] = (string) $row['token'];
+            }
+        }
+        try {
+            $result = $operations->submit(
+                $this->pendingRequestId,
+                $tokens,
+                $this->operationReason,
+                $this->operationConfirmed,
+                $this->operationRetryOfItemId,
+            );
+            $this->operationId = (int) $result['operation']['id'];
+            $this->operationResult = $result;
+            $this->pendingAction = null;
+            $this->pendingPreview = null;
+            $this->pendingRequestId = '';
+            $this->operationReason = '';
+            $this->operationConfirmed = false;
+            $this->operationRetryOfItemId = null;
+            $this->selectedAgents = [];
+            Flux::toast(variant: 'success', text: __('settlements.reconciliation.execute.submitted', [
+                'count' => (int) $result['operation']['counts']['total'],
+                'id' => $result['operation']['id'],
+            ]));
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    public function refreshOperationResult(SettlementUpdateOperationService $operations): void
+    {
+        if ($this->operationId === null) {
+            return;
+        }
+        try {
+            $this->operationResult = $operations->results($this->operationId);
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    public function closeOperationResult(): void
+    {
+        $this->operationId = null;
+        $this->operationResult = [];
+    }
+
+    public function retryFailedItems(
+        SettlementUpdateOperationService $operations,
+        SettlementUpdatePreviewService $previews,
+        SettlementReconciliationService $reconciliation,
+    ): void {
+        if ($this->operationId === null) {
+            return;
+        }
+        try {
+            $result = $operations->results($this->operationId);
+            $failed = array_values(array_filter(
+                $result['items'],
+                static fn (array $item): bool => in_array($item['status'], ['failed', 'stale'], true),
+            ));
+            if ($failed === []) {
+                Flux::toast(variant: 'warning', text: __('settlements.reconciliation.errors.selection_empty'));
+
+                return;
+            }
+            $periodEnd = (string) $result['operation']['period_end'];
+            $runId = $result['operation']['settlement_run_id'];
+            $this->selectedPeriodEnd = $periodEnd;
+            $this->inspection = $reconciliation->inspectPeriod($periodEnd, is_string($runId) ? $runId : null);
+            $agentIds = array_values(array_unique(array_map(static fn (array $item): int => (int) $item['agent_id'], $failed)));
+            $preview = $previews->previewSelection($periodEnd, is_string($runId) ? $runId : null, $agentIds, (string) $result['operation']['action']);
+            $this->pendingAction = (string) $result['operation']['action'];
+            $this->pendingPreview = $preview;
+            $this->pendingRequestId = (string) Str::uuid();
+            $this->operationReason = '';
+            $this->operationConfirmed = false;
+            $this->operationRetryOfItemId = count($failed) === 1 ? (int) $failed[0]['id'] : null;
+            $this->operationId = null;
+            $this->operationResult = [];
+            $this->selectedAgents = [];
+        } catch (DomainException $exception) {
+            Flux::toast(variant: 'danger', text: $exception->getMessage());
+        }
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function filteredInspectionRows(): array
+    {
+        $rows = is_array($this->inspection['rows'] ?? null) ? $this->inspection['rows'] : [];
+        $filter = trim($this->inspectionActionFilter);
+        $agentNeedle = mb_strtolower(trim($this->inspectionAgentFilter));
+        $group = match ($filter) {
+            'refresh' => ['refresh', 'historical_refresh'],
+            'supplement' => ['supplement', 'link', 'generate'],
+            'review' => ['review', 'verify'],
+            'correct' => ['correct'],
+            'settled_review' => ['settled_review'],
+            'unchanged' => ['none'],
+            'waiting' => ['wait', 'regenerate', 'retry_failed', 'redispatch'],
+            default => null,
+        };
+
+        return array_values(array_filter($rows, static function (array $row) use ($group, $agentNeedle): bool {
+            if ($group !== null && ! in_array($row['action'], $group, true)) {
+                return false;
+            }
+            if ($agentNeedle !== '') {
+                $haystack = mb_strtolower(($row['agent']['code'] ?? '').' '.($row['agent']['name'] ?? ''));
+                if (! str_contains($haystack, $agentNeedle)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }));
+    }
+
+    private function resetInspectionState(): void
+    {
+        $this->inspection = [];
+        $this->selectedAgents = [];
+        $this->pendingAction = null;
+        $this->pendingPreview = null;
+        $this->pendingRequestId = '';
+        $this->operationReason = '';
+        $this->operationConfirmed = false;
+        $this->operationId = null;
+        $this->operationResult = [];
+        $this->operationRetryOfItemId = null;
+        $this->detailAgentId = null;
     }
 
     public function preview(SettlementCalculationService $calculation, SettlementReadScope $scope, BusinessClock $clock, SettlementPermissionAccess $access): void
@@ -87,7 +335,7 @@ class SettlementCenter extends Component
         if ($periodEnd === '') {
             $periodEnd = app(SettlementPeriodCalculator::class)->latestClosedPeriod($clock->now())->end->toDateString();
         }
-        $period = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 24);
+        $period = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 25);
         $selected = collect($period)->first(fn ($candidate): bool => $candidate->end->toDateString() === $periodEnd);
         abort_unless($selected !== null, 422);
 
@@ -96,6 +344,7 @@ class SettlementCenter extends Component
             ->when(! $scope->canReadOrganizationWide(), fn ($ids) => $ids->filter(
                 fn (int $id): bool => in_array($id, $scope->agentIds(), true),
             ))
+            ->filter(fn (int $id): bool => $access->canAccess('settlements.preview', agentId: $id))
             ->unique()
             ->values();
         $this->previewResults = [];
@@ -110,14 +359,23 @@ class SettlementCenter extends Component
                     'commission_krw' => $result['total_commission_krw'],
                     'error' => null,
                 ];
+            } catch (StructuredSettlementFailure $exception) {
+                $this->previewResults[] = [
+                    'agent_id' => $agentId,
+                    'agent' => '#'.$agentId,
+                    'order_count' => null,
+                    'consumption_krw' => null,
+                    'commission_krw' => null,
+                    'error' => __($exception->messageKey, $exception->parameters),
+                ];
             } catch (Throwable $exception) {
                 report($exception);
                 $this->previewResults[] = [
                     'agent_id' => $agentId,
                     'agent' => '#'.$agentId,
-                    'order_count' => 0,
-                    'consumption_krw' => 0,
-                    'commission_krw' => 0,
+                    'order_count' => null,
+                    'consumption_krw' => null,
+                    'commission_krw' => null,
                     'error' => __('settlements.center.preview_error'),
                 ];
             }
@@ -222,7 +480,8 @@ class SettlementCenter extends Component
         SettlementReadScope $scope,
         SettlementPermissionAccess $access,
     ): View {
-        $periods = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 13);
+        $periods = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 25);
+        $inspectionPeriods = app(SettlementPeriodCalculator::class)->recentClosedPeriods($clock->now(), 25);
         $runsQuery = SettlementRun::query();
         if (! $scope->canReadOrganizationWide()) {
             $runsQuery->whereHas('settlements', fn ($query) => $query->whereIn('agent_id', $scope->agentIds()));
@@ -233,7 +492,15 @@ class SettlementCenter extends Component
             ->get()
             ->unique(static fn (SettlementRun $run): string => $run->period_end->toDateString())
             ->values();
-        $availablePeriodEnds = $availablePeriods->map(static fn (SettlementRun $run): string => $run->period_end->toDateString());
+        $recentPeriodOptions = collect($inspectionPeriods)->map(static fn ($period): object => (object) [
+            'period_start' => $period->start,
+            'period_end' => $period->end,
+        ]);
+        $availablePeriods = $availablePeriods->concat($recentPeriodOptions)
+            ->unique(static fn (object $period): string => $period->period_end->toDateString())
+            ->sortByDesc(static fn (object $period): string => $period->period_end->toDateString())
+            ->values();
+        $availablePeriodEnds = $availablePeriods->map(static fn (object $period): string => $period->period_end->toDateString());
         if (! $availablePeriodEnds->contains($this->selectedPeriodEnd)) {
             $this->selectedPeriodEnd = $availablePeriodEnds->first() ?? '';
         }
@@ -319,8 +586,39 @@ class SettlementCenter extends Component
             ->mapWithKeys(static fn ($count, $runId): array => [(string) $runId => (int) $count])
             ->all();
 
+        $inspectionRows = $this->filteredInspectionRows();
+        $inspectionSummary = is_array($this->inspection['summary'] ?? null) ? $this->inspection['summary'] : [];
+        $canSelectAnyInspection = false;
+        foreach ((is_array($this->inspection['rows'] ?? null) ? $this->inspection['rows'] : []) as $inspectionRow) {
+            if (($inspectionRow['can_execute'] ?? false) === true
+                && in_array($inspectionRow['action'] ?? null, ['refresh', 'historical_refresh', 'supplement', 'link'], true)) {
+                $canSelectAnyInspection = true;
+                break;
+            }
+        }
+        $inspectionActionGroups = [
+            'all' => __('settlements.reconciliation.all'),
+            'refresh' => __('settlements.reconciliation.summary.refresh'),
+            'supplement' => __('settlements.reconciliation.summary.supplement'),
+            'review' => __('settlements.reconciliation.summary.review'),
+            'correct' => __('settlements.reconciliation.summary.correct'),
+            'settled_review' => __('settlements.reconciliation.summary.settled_review'),
+            'unchanged' => __('settlements.reconciliation.summary.unchanged'),
+            'waiting' => __('settlements.reconciliation.summary.waiting'),
+        ];
+
         return view('livewire.settlements.settlement-center', [
             'runs' => $runs,
+            'inspection' => $this->inspection,
+            'inspectionRows' => $inspectionRows,
+            'canSelectAnyInspection' => $canSelectAnyInspection,
+            'inspectionSummary' => $inspectionSummary,
+            'inspectionActionGroups' => $inspectionActionGroups,
+            'selectedAgents' => array_map('intval', array_filter($this->selectedAgents, static fn ($id): bool => is_numeric($id))),
+            'pendingPreview' => $this->pendingPreview,
+            'pendingAction' => $this->pendingAction,
+            'operationResult' => $this->operationResult,
+            'detailAgentId' => $this->detailAgentId,
             'memberDisplays' => $memberDisplays,
             'legacyDisplays' => $legacyDisplays,
             'documentCounts' => $documentCounts,
@@ -332,6 +630,8 @@ class SettlementCenter extends Component
             'queueStates' => $queueStates,
             'runSummaries' => $runSummaries,
             'canRegenerateDocuments' => array_values(array_unique($canRegenerateDocuments)),
+            'canViewSettlementFailures' => $access->allows('settlements.exceptions.view'),
+            'canArchiveSettlementDocuments' => $access->allows('settlements.archive.download'),
             'previewResults' => $this->previewResults,
         ]);
     }

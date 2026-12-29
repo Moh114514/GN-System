@@ -125,12 +125,15 @@ final class PermissionCatalog
 
         $add('settlements', 'settlements', [
             'view', 'detail.view', 'history.view', 'preview', 'generate', 'historical.generate',
-            'approve', 'reject', 'payment.record', 'status.correct', 'refresh',
+            'approve', 'reject', 'payment.record', 'status.correct', 'refresh', 'refresh.batch', 'runs.supplement',
+            'reconciliation.export', 'late.submit', 'late.review', 'late.post', 'late.reverse',
             'documents.regenerate', 'documents.download', 'archive.download', 'exceptions.view', 'exceptions.download',
             'runs.retry', 'runs.redispatch', 'notifications.retry', 'generation.regenerate', 'recovery.historical', 'recovery.batch',
         ], ['group', 'organization_read'], 'settlements.view', [
             'generate' => 'high', 'historical.generate' => 'high', 'approve' => 'high', 'reject' => 'high', 'payment.record' => 'high',
-            'status.correct' => 'high', 'refresh' => 'high', 'documents.regenerate' => 'high', 'archive.download' => 'sensitive',
+            'status.correct' => 'high', 'refresh' => 'high', 'refresh.batch' => 'high', 'runs.supplement' => 'high',
+            'reconciliation.export' => 'sensitive', 'late.submit' => 'normal', 'late.review' => 'high', 'late.post' => 'high', 'late.reverse' => 'high',
+            'documents.regenerate' => 'high', 'archive.download' => 'sensitive',
             'documents.download' => 'sensitive', 'exceptions.download' => 'sensitive', 'runs.retry' => 'high', 'runs.redispatch' => 'high',
             'notifications.retry' => 'high', 'generation.regenerate' => 'high', 'recovery.historical' => 'high', 'recovery.batch' => 'high',
         ], ['generate', 'historical.generate', 'runs.retry', 'runs.redispatch', 'recovery.batch']);

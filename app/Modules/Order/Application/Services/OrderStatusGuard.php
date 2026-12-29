@@ -36,6 +36,13 @@ final readonly class OrderStatusGuard
                 'parameters' => [],
             ];
         }
+        if (($facts['late_locked'] ?? false) === true) {
+            $blockers[] = [
+                'code' => 'late_settlement_locked',
+                'message_key' => 'settlements.late.errors.order_locked',
+                'parameters' => [],
+            ];
+        }
         if (($facts['bd_locked'] ?? false) === true) {
             $blockers[] = [
                 'code' => 'bd_locked',

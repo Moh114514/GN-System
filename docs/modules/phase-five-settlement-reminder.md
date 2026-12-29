@@ -1,5 +1,56 @@
 # Phase 5 月结、结算单与主动提醒
 
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+本节对应 [ADR-0018](../adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md) 与 2026-12-28 月结核对/漏单补结方案两期实现；UAT/Production
+未部署、未迁移、未验收，本机验证记录见[项目状态](../project-status.md)顶部。
+
+- **只读核对**：`SettlementReconciliationService` / `SettlementRowInspector` 按周期起止日（含两端，
+  沿用库中原始边界）合并成员、账单、合格代理商、有效订单和到期调整候选，按可见范围过滤并逐单比较
+  消费额、推广费、消费日、费率、规则快照、调整与结转；同额换单、移除、缺推广费、重复/错链、其他账单/
+  补结占用、周期重叠、下游结转锁定和表头/明细不一致均显式分类；异常金额显示“不可计算”，检查不写财务表。
+  非有效订单（待完成、取消、软删除、排除、作废、缺代理商等）另列受限异常，不进入普通代理核算。
+- **批量更新**：`settlement_update_previews` 短期凭证 + `settlement_update_operations` / `items` 持久化
+  操作；刷新、补生成、补关联分开确认，默认不勾选，原因 1–2000 字；移除明细、负数、历史草稿、差额变化
+  需显式确认。执行在每代理商独立事务和代理商+消费月锁内重算并复核预览事实哈希：已等价完成记“无变化”，
+  被新事实取代记“预览过期”。请求 ID 唯一、同载荷返回原结果，载荷变化冲突；定时命令
+  `app:reconcile-settlement-updates` 重派超时未投递项并超时中断项。
+- **共享写入与批次同步**：`SettlementRefreshService` / `SettlementWriteSupport` / `SettlementSupplementService`
+  统一刷新、补生成（只新增）和补关联（不改原账单，保留导入/批次标识，证据不足阻断）；按 `settlement_id`
+  反查全部引用成员重算批次汇总；重算与完成通知分离，不重复派发。补生成/补关联使用操作者独立授权，
+  不借用原批次令牌。已审核回退仅在有可再生成成员、无其他关联成员且下游结转未锁定时开放；回退保留
+  原文档标识、调整目标与 `reserved_target_settlement_id` 预留；审批/结清校验上游结转来源待处理依赖。
+- **调整资格统一**：`SettlementAdjustmentEligibility` 供计算、时效、候选代理商、结转、刷新、再生成、
+  跨期核对共用；`settlement_adjustments` 新增 `kind`（`unknown`/`paid_order_correction`/
+  `negative_balance_carry`/`late_order`/`late_reversal`）、`late_case_id`、`revision`、
+  `reserved_target_settlement_id`。迁移仅用稳定键和结构化快照分类可证明旧记录，其余保留 `unknown`。
+- **已结清漏单核查（只读）**：`SettlementCoverageReader` 对 `settled/paid/reconciled` 账单按来源订单、
+  推广费记录、代理商和周期关联全库有效引用、调整与个案，区分已覆盖、原单更正链已覆盖（只计增减差额）、
+  漏单候选、来源冲突、人工核实、已有处置、反向异常和整张缺失账单；`paid_order_correction` 与
+  `late_order`/`late_reversal` 分开，不把补结伪造成原订单改价。整张缺失账单引导原期补生成或人工核实。
+- **受控补结（默认关闭）**：`settlement_late_cases` / `settlement_late_case_events` 保存个案与不可变历史；
+  经办提交 → 另一名有权财务复核（默认禁止自审）→ 线下全额已付结案（需收款方一致、全额、日期与凭据，
+  部分付款/证据不足阻断且不生成应付）或批准待选目标 → 明确选择同代理商、严格晚于来源周期、已关闭、
+  普通生成的待审核/已驳回目标（跳过更早周期需原因）→ 预览并锁内重检后单事务写 `late_order` 调整并刷新
+  目标。来源订单不成为目标普通明细；经营报表只统计来源订单一次，结算核算列独立包含补结金额。
+- **修订与冲正**：补结键为 `late:order:{orderId}:principal` 与 `late:case:{caseId}:revision:{n}`；后续修订
+  按“最新确认应付 − 已记账原额与有效调整净和”追加差额；目标已审核须先受控回退，目标已结清只追加后续
+  可编辑周期调整；重复冲正无副作用。终止合作代理商有已批准待入账个案时扩展目标周期候选，允许生成仅含
+  调整的目标账单。
+- **占用与兼容**：订单财务读取器返回 `late_locked`/`late_cases`；核查中允许原编辑但旧预览失效，批准/
+  线下已付/已入账后锁定普通财务编辑、状态流转与提成更正/恢复；订单/结算历史导入回滚与写入识别个案、
+  调整占用；`app:business-anomalies` 增加周期重叠、成员错链、跨账单重复订单、待处理个案与未分配补结调整
+  只读盘点。
+- **权限与文案**：新增 `settlements.refresh.batch`、`settlements.runs.supplement`、
+  `settlements.reconciliation.export`、`settlements.late.submit/review/post/reverse`，不默认授予旧普通角色；
+  中韩文案、月结中心/详情、已结清漏单列表/详情及导出同步更新；详情区分缺刷新权限、已审核须受控更正、
+  已结清仅核查、缺推广费记录。第二期写入由 `SETTLEMENT_LATE_WRITE_ENABLED`（默认 `false`）控制，
+  关闭时仍可只读核查和查看已有记录。
+- **迁移与部署**：新增 `2026_12_28_000100_create_settlement_update_operation_tables.php` 与
+  `2026_12_28_000200_extend_settlement_adjustments_and_create_late_case_tables.php`，存在业务记录时
+  `down()` 拒绝回滚；三套环境模板新增 `SETTLEMENT_LATE_WRITE_ENABLED=false`。UAT/Production 上线前
+  须备份、只读盘点、先在 UAT 只读比对再灰度验证刷新/补生成，经业务确认后再单独开启第二期写入。
+
 ## 2026-12-23 未结算状态自由更正下的财务守卫（第四轮，本机分支，未发布）
 
 本节是 [ADR-0015](../adr/0015-unsettled-order-status-transition.md) 对月结/结算侧的影响；既有月结状态机、已付款更正差额、

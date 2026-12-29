@@ -12,6 +12,16 @@ final readonly class SettlementRunSummaryUpdater
 {
     public function update(SettlementRun $run): SettlementRun
     {
+        return $this->recalculate($run, allowNotification: true);
+    }
+
+    /**
+     * Rebuild persisted projections for a run. Batch reconciliation and
+     * supplement operations call this without notification so an already
+     * completed run keeps its original completion notification.
+     */
+    public function recalculate(SettlementRun $run, bool $allowNotification = false): SettlementRun
+    {
         $members = $run->members()->with('settlement')->get();
         $generated = $members->where('outcome', 'generated');
         $existing = $members->where('outcome', 'existing');
@@ -38,7 +48,7 @@ final readonly class SettlementRunSummaryUpdater
             $run->completed_at = null;
         } elseif ($failed->isNotEmpty()) {
             $run->status = 'partial_failed';
-            $run->completed_at = now();
+            $run->completed_at ??= now();
         } else {
             $run->status = 'completed';
             $run->completed_at ??= now();
@@ -54,7 +64,7 @@ final readonly class SettlementRunSummaryUpdater
             ], now()->addDays(7));
         }
 
-        if ($run->status === 'completed' && $run->notification_status === 'pending') {
+        if ($allowNotification && $run->status === 'completed' && $run->notification_status === 'pending') {
             $run->update(['notification_status' => 'queued']);
             $user = $run->initiated_by === null ? null : User::query()->find($run->initiated_by);
             $locale = (SupportedLocale::fromCandidate($user?->preferred_locale) ?? SupportedLocale::default())->value;

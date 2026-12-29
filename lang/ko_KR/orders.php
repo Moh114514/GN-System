@@ -222,6 +222,8 @@ return [
         'lock_reasons_title' => '주문이 재무로 잠겨 있어 상태 변경 및 삭제를 할 수 없습니다',
         'lock_fact_settlement_refs' => '정산 상세 :count건(정산 기간: :periods)',
         'lock_fact_settlement_adjustments' => '정산 차액 :count건(반영 기간: :periods)',
+        'lock_fact_late_cases' => '보충 정산 건 :count건',
+        'late_case_notice_title' => '누락 주문 보충 정산 기록(통제 수정)',
         'lock_fact_bd_items' => '검토/확정 BD 분기 :count건(분기 시작: :quarters)',
         'lock_fact_bd_adjustments' => 'BD 조정 :count건',
         'original_status' => '원래 상태: :status',

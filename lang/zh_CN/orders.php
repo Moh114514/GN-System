@@ -222,6 +222,8 @@ return [
         'lock_reasons_title' => '订单已被财务锁定，暂不能更改状态或删除订单',
         'lock_fact_settlement_refs' => '月结明细 :count 条（账期：:periods）',
         'lock_fact_settlement_adjustments' => '结算差额 :count 条（计入账期：:periods）',
+        'lock_fact_late_cases' => '补结个案 :count 条',
+        'late_case_notice_title' => '漏单补结记录（受控修订）',
         'lock_fact_bd_items' => '已审核/已确认 BD 季度 :count 条（季度起始：:quarters）',
         'lock_fact_bd_adjustments' => 'BD 调整 :count 条',
         'original_status' => '原状态：:status',
