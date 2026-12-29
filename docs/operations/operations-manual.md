@@ -1,9 +1,14 @@
 # GN-System 完整运维手册
 
-## 2026-12-29 月结修复方案 R01–R16 实施与发布说明（本机分支，未发布）
+## 2026-12-29 服务器版本与 PR #90 草稿状态同步
+
+- **服务器版本（用户 2026-12-29 确认）**：服务器当前运行 `v0.10.0`；本轮未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。2026-12-16 的只读核验（UAT `v0.9.1-rc.1`、Production `v0.9.1`）仅保留为历史记录，§2.1、§2.3、§2.4 的当前状态已按本次确认同步。
+- **最新分支与 PR**：`feature/settlement-reconciliation-late-settlement` 已推送 `becad9d` 并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；GitHub Actions [run 52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci`/`production-images` 成功。分支包含 2026-12-28 两份迁移与 2026-12-29 一份迁移；按当前发布记录，**UAT/Production 未执行这些迁移、未部署或验收该分支**（本轮未连接服务器核验），服务器运行的 `v0.10.0` 不包含该分支改动，`SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认关闭。
+
+## 2026-12-29 月结修复方案 R01–R16 实施与发布说明（已推送 PR #90 草稿，未发布）
 
 - 状态：本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `0a5fbab` 完成第一阶段（A/B/C）与
-  第二阶段（D/E/F）修复及 R01–R16 回归；**UAT 与 Production 未操作、未迁移、未部署、未验收**，本机结果不代表
+  第二阶段（D/E/F）修复及 R01–R16 回归；本机实现与自动化验收已完成，最新提交 `becad9d` 已推送并更新草稿 PR #90，CI `ci`/`production-images` 通过；**尚未合并、未创建 RC、未部署；UAT 与 Production 未执行本轮迁移或验收**，本机结果不代表
   目标环境已验证。完整验证与剩余风险见[项目状态](../project-status.md)顶部；业务规则见
   [Phase 5 月结模块](../modules/phase-five-settlement-reminder.md)与 [ADR-0018](../adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md) 2026-12-29 补充。
 - **新增迁移**：`2026_12_29_000100_create_settlement_late_requests_table.php`（补差修订/冲正请求幂等表，
@@ -838,8 +843,8 @@ UAT 当前报告的容器为 `gn-system-uat-web`、`gn-system-uat-app`、
 |---|---|---|---|---|
 | 本地开发 | 编码、调试、自动化测试 | `feature/*` 源码与开发 Compose | 本地模拟或脱敏数据 | 可用 |
 | GitHub CI | PR、`develop`、`main` 和标签门禁 | GitHub checkout | 独立 `gn_system_test` | 可用 |
-| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 运行 `v0.9.1-rc.1` 且已验收；发布台账 `current=v0.9.1-rc.1`；`v0.9.2-rc.1` 镜像已导入待部署与验收 |
-| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 运行 `v0.9.1`（2026-12-16 只读核验）；发布台账/备份本轮未核验 |
+| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 2026-12-29 用户确认服务器运行 `v0.10.0`；UAT 分环境台账/镜像 digest/健康接口本轮未单独核验 |
+| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 2026-12-29 用户确认服务器运行 `v0.10.0`；分环境发布台账/备份/健康接口本轮未单独核验 |
 | GHCR | 保存 app/web 不可变镜像 | 标签发布工作流 | 不保存业务数据 | 可用 |
 
 GitHub CI 和 GHCR 是发布基础设施，不是可登录的业务环境。
@@ -998,7 +1003,7 @@ Dashboard 现在显示业务时钟当前自然月的机构销售横向对比条�
 | 证书 | `/srv/gn-system/tls/uat-fullchain.pem` |
 | 私钥 | `/srv/gn-system/tls/uat-privkey.pem` |
 | 备份 | `/srv/gn-system/data/backups` |
-| 当前服务状态 | 2026-12-16 只读核验：六个服务运行 `v0.9.1-rc.1`，仓库 detached 于 `v0.9.1-rc.1`，`.env.uat` `RELEASE_TAG=v0.9.1-rc.1`，发布台账 `current` 为 `v0.9.1-rc.1`；`v0.9.2-rc.1` 镜像已离线导入待部署与验收 |
+| 当前服务状态 | 2026-12-29 用户确认服务器运行 `v0.10.0`；UAT 仓库 detached 标签、`.env.uat` `RELEASE_TAG`、发布台账 `current`、镜像 digest 与健康接口本轮未单独核验。此前 2026-12-16 只读核验为 `v0.9.1-rc.1`（历史记录） |
 
 Windows 客户端的 hosts 记录为：
 
@@ -1021,7 +1026,7 @@ Windows 客户端的 hosts 记录为：
 | HTTP/HTTPS 端口 | `80` / `443` |
 | 监听地址 | `192.168.0.141` |
 | 备份 | `/srv/gn-system/production/data/backups` |
-| 当前状态 | 2026-12-16 只读核验：运行 `v0.9.1`，app/web 镜像、仓库 detached `v0.9.1`、`.env.production` `RELEASE_TAG=v0.9.1` 一致；三个健康接口 200；`releases` 台账无权限核验；本轮未操作 Production |
+| 当前状态 | 2026-12-29 用户确认服务器运行 `v0.10.0`；Production 镜像 digest、仓库 detached 标签、`.env.production` `RELEASE_TAG`、发布台账、备份与健康接口本轮未单独核验。此前 2026-12-16 只读核验为 `v0.9.1`（历史记录） |
 
 Production 规范地址使用 IP `192.168.0.141`，因此 TLS 证书必须包含
 `IP:192.168.0.141` SAN。若客户端还要使用 `gncrm.local` 别名，证书还须包含

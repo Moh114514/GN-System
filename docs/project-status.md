@@ -1,9 +1,17 @@
 # GN-System 项目状态
 
-## 2026-12-29 月结修复方案 R01–R16（本机分支，未发布）
+## 2026-12-29 服务器运行 v0.10.0 与最新分支 PR #90 状态同步
+
+- **服务器状态（用户 2026-12-29 确认）**：服务器当前运行 `v0.10.0`；本机未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。此前 2026-12-16 只读核验记录（UAT `v0.9.1-rc.1`、Production `v0.9.1`）仅保留为历史记录。
+- **云端标签与分支**：`main` 为 `fdaabe4`，`v0.10.0-rc.1` 与 `v0.10.0` 均指向该提交；`develop` 为 `2838a4f`；`v0.9.2`/`v0.9.2-rc.1` 指向 `8b4b043`。`v0.9.2` 正式发布文档仍在打开的 PR #87 中，`v0.10.0` 尚无独立发布文档记录。
+- **最新分支**：`feature/settlement-reconciliation-late-settlement` 最新提交 `becad9d`（2026-12-29，`fix(settlement): harden reconciliation, late revisions and posting progress`），基于 `main` `fdaabe4` 开发，已推送并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；`mergeable=MERGEABLE`、`mergeStateStatus=CLEAN`。
+- **验证与 CI**：提交前本地 pre-push 门禁通过：`composer ci:check` **1075 passed / 19,995 assertions**，`vite build` 通过；GitHub Actions run [52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci` 与 `production-images` 均成功（`ci` 复核 1075 passed / 19,995 assertions 并通过全部检查）。本机结果不代表目标环境已验证。
+- **未生效范围**：本次月结修复（含 2026-12-28 两份迁移与 2026-12-29 一份迁移）**未合入 `develop`/`main`，未发布 RC**；按当前发布记录，UAT/Production 未执行这些迁移或部署该分支（本轮未连接服务器核验），服务器当前运行的 `v0.10.0` 不包含该分支改动。第二期写入开关 `SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认关闭。
+
+## 2026-12-29 月结修复方案 R01–R16（已推送 PR #90 草稿，未发布）
 
 - 基线：本分支基于 `0a5fbab`，修复前工作区与方案基线一致；按第一阶段（A/B/C）与第二阶段（D/E/F）分开实施、分开验收。
-  **当前仅完成本机实现与自动化验收，未提交/推送、未合并、未创建 RC、未操作 UAT/Production。**
+  **本机实现与自动化验收已完成；最新提交已推送并更新草稿 PR #90（`becad9d`，2026-12-29），CI `ci`/`production-images` 通过；尚未合并、未创建 RC、未部署，UAT/Production 未执行本轮迁移或验收。**
 - 第一阶段：`SettlementRowInspector::FINGERPRINT_VERSION=2` 批次指纹白名单与旧预览失效；`SettlementHeaderConsistency`
   共享主表一致性；`SettlementWorkflow::assertReadyForFinalization` 与排序上游期间锁覆盖审核/结算/纠正结算；
   操作结果/重放/重试/提交按当前范围整批拒绝并清理 Livewire 状态；`retryFailedItems` 服务端映射与旧单项兼容校验。

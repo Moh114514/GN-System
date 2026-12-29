@@ -1,5 +1,11 @@
 # GN-System CRM
 
+## 2026-12-29 服务器运行 v0.10.0，最新分支 PR #90 草稿已推送
+
+用户于 2026-12-29 确认服务器当前运行 `v0.10.0`；本轮未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。`main` 为 `fdaabe4`（`v0.10.0-rc.1` 与 `v0.10.0` 均指向该提交），`develop` 为 `2838a4f`，`v0.9.2`/`v0.9.2-rc.1` 指向 `8b4b043`。
+
+最新开发分支 `feature/settlement-reconciliation-late-settlement` 的 `becad9d` 已推送并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；提交前本地 `composer ci:check`（1075 passed / 19,995 assertions）与 `vite build` 通过，GitHub Actions [run 52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci` 与 `production-images` 成功。该分支包含月结核对批量更新、受控补结与 R01–R16 修复，**未部署到 UAT/Production**，服务器 `v0.10.0` 不包含这些改动；第二期写入开关默认关闭。详细规则见 [ADR-0018](docs/adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)，完整状态、验证与未验证项见[项目状态](docs/project-status.md)顶部。
+
 ## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
 
 本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `main` / `fdaabe4`，新增月结核对与更新、
