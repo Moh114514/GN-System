@@ -31,7 +31,7 @@ final class DatabaseReportReminderReader implements ReportReminderReader
 
         return [
             'overdue_customers' => $this->scopedReminders()
-                ->whereIn('status', ['pending', 'snoozed'])
+                ->whereIn('status', ['pending', 'snoozed', 'transferred'])
                 ->where('due_at', '<=', $to)
                 ->distinct('customer_id')
                 ->count('customer_id'),
@@ -45,11 +45,11 @@ final class DatabaseReportReminderReader implements ReportReminderReader
     {
         return [
             'pending_reminders' => $this->scopedReminders()
-                ->whereIn('status', ['pending', 'snoozed'])
+                ->whereIn('status', ['pending', 'snoozed', 'transferred'])
                 ->where('due_at', '<=', $now)
                 ->count(),
             'today_tasks' => $this->scopedReminders()
-                ->whereIn('status', ['pending', 'snoozed'])
+                ->whereIn('status', ['pending', 'snoozed', 'transferred'])
                 ->whereBetween('due_at', [$now->startOfDay(), $now->endOfDay()])
                 ->orderBy('due_at')
                 ->orderByDesc('priority')
@@ -77,34 +77,33 @@ final class DatabaseReportReminderReader implements ReportReminderReader
     public function teamOverview(array $ownerIds, CarbonImmutable $now): array
     {
         $ownerIds = array_values(array_unique(array_filter(array_map('intval', $ownerIds), fn (int $id): bool => $id > 0)));
-        if ($ownerIds === []) {
-            return ['pending' => 0, 'overdue' => 0, 'owners' => []];
-        }
-
-        $pending = $this->scopedReminders()
-            ->whereIn('assigned_to', $ownerIds)
+        $groupPending = $this->scopedReminders()
             ->whereIn('status', ['pending', 'snoozed', 'transferred']);
-        $rows = (clone $pending)
-            ->selectRaw('assigned_to::int as owner_id, COUNT(*)::int as pending, COUNT(*) FILTER (WHERE due_at < ?)::int as overdue', [$now])
-            ->groupBy('assigned_to')
-            ->get();
+
         $owners = [];
         foreach ($ownerIds as $ownerId) {
             $owners[$ownerId] = ['pending' => 0, 'overdue' => 0];
         }
-        foreach ($rows as $row) {
-            $ownerId = (int) $row->getAttribute('owner_id');
-            if (isset($owners[$ownerId])) {
-                $owners[$ownerId] = [
-                    'pending' => (int) $row->getAttribute('pending'),
-                    'overdue' => (int) $row->getAttribute('overdue'),
-                ];
+        if ($ownerIds !== []) {
+            $rows = (clone $groupPending)
+                ->whereIn('assigned_to', $ownerIds)
+                ->selectRaw('assigned_to::int as owner_id, COUNT(*)::int as pending, COUNT(*) FILTER (WHERE due_at < ?)::int as overdue', [$now])
+                ->groupBy('assigned_to')
+                ->get();
+            foreach ($rows as $row) {
+                $ownerId = (int) $row->getAttribute('owner_id');
+                if (isset($owners[$ownerId])) {
+                    $owners[$ownerId] = [
+                        'pending' => (int) $row->getAttribute('pending'),
+                        'overdue' => (int) $row->getAttribute('overdue'),
+                    ];
+                }
             }
         }
 
         return [
-            'pending' => (clone $pending)->count(),
-            'overdue' => (clone $pending)->where('due_at', '<', $now)->count(),
+            'pending' => (clone $groupPending)->count(),
+            'overdue' => (clone $groupPending)->where('due_at', '<', $now)->count(),
             'owners' => $owners,
         ];
     }

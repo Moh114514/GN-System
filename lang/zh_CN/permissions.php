@@ -5,6 +5,7 @@ return [
     'no_access_title' => '业务访问',
     'no_access_description' => '请从菜单进入已获授权的模块。没有业务入口时，请联系管理员配置角色或权限；您仍可管理本人账户与安全设置。',
     'account_settings' => '账户与安全设置',
+    'audit_logs' => '查看全局审计日志',
     'notification_external' => '您有新的业务通知，请登录系统查看。',
     'notification_title' => '业务通知',
     'notification_body' => '业务访问权限已变化，请联系管理员。',

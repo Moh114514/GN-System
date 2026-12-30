@@ -4,6 +4,7 @@ return [
     'legacy_original' => '历史原始记录',
     'index' => [
         'back' => '返回用户管理',
+        'back_to_notifications' => '返回通知设置',
         'back_to_configuration' => '返回配置中心',
         'back_to_dashboard' => '返回总览',
         'back_to_access' => '返回业务访问',

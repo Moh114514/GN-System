@@ -25,6 +25,7 @@ return [
     'team_overview_page' => '팀 개요',
     'agents' => '에이전시 관리',
     'settlements' => '월 정산 센터',
+    'audit_logs' => '전역 감사 로그',
     'configuration' => '설정 센터',
     'configuration_overview' => '설정 개요',
     'configuration_more_tools' => '추가 관리 도구',

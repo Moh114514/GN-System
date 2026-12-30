@@ -36,6 +36,7 @@ class UserAndNotificationSettings extends Component
 
         return view('livewire.configuration.user-and-notification-settings', [
             'availableTabs' => $available,
+            'canViewAuditLogs' => $access->allows('audit.view'),
         ])
             ->title(__('config.center.cards.users.title'));
     }

@@ -212,6 +212,19 @@ final readonly class ReportExportManager
         }
     }
 
+    public function canExportInstitutionMonthlySales(): bool
+    {
+        $context = $this->access->current();
+
+        return $context->allows('institutions.sales.export')
+            && $context->allows('reports.export.create')
+            && $context->allows('reports.export.download')
+            && ($context->isSuperAdmin()
+                || $context->hasScope('direct.customers.view', 'organization_read')
+                || $context->hasScope('offline.customers.view', 'organization_read')
+                || $this->customers->hasScopedCustomers());
+    }
+
     private function assertCanExport(): void
     {
         $this->access->current()->authorize('reports.export.create');

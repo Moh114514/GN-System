@@ -27,6 +27,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
@@ -583,6 +584,68 @@ final class BdQuarterlyCommissionTest extends TestCase
                 unlink($path);
             }
         }
+    }
+
+    public function test_gn_20_bd_commission_excludes_direct_orders_but_rejects_agent_orders_missing_bd(): void
+    {
+        $this->app->instance(BdCommissionOrderReader::class, new DatabaseBdCommissionOrderReader(app(AccessContextResolver::class)));
+
+        $this->order(7101, 100000, '2026-07-10', $this->firstBd->id, (int) $this->firstGroup->id);
+        $channelId = (int) DB::table('direct_customer_channels')->value('id');
+        $directCustomer = Customer::query()->create([
+            'code' => 'BD-DIRECT-CUST',
+            'name' => 'BD直客测试客户',
+            'source_type' => 'direct',
+            'direct_channel_id' => $channelId,
+            'owner_id' => $this->admin->id,
+        ]);
+        Order::query()->create([
+            'customer_id' => $directCustomer->id,
+            'institution_id' => $this->institution->id,
+            'source_type' => 'direct',
+            'agent_id' => null,
+            'project_name' => '直客测试项目',
+            'amount_krw' => 500000,
+            'completed_on' => '2026-07-12',
+            'occurred_on' => '2026-07-12',
+            'completed_at' => '2026-07-12 00:00:00',
+            'completion_precision' => 'date',
+            'status' => 'completed',
+            'record_status' => 'active',
+            'owner_id' => $this->admin->id,
+            'business_attribution_snapshot' => null,
+        ]);
+
+        $service = $this->service();
+        $preview = $service->preview(CarbonImmutable::parse('2026-07-01'));
+        $this->assertSame(1, $preview['item_count']);
+        $this->assertSame(100000, $preview['basis_krw']);
+        $this->assertSame(10000, $preview['total_commission_krw']);
+
+        $period = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $this->assertSame(1, $period->items()->count());
+        $this->assertSame(7101, (int) $period->items()->value('order_id'));
+
+        $brokenAgentOrder = Order::query()->create([
+            'customer_id' => $this->customer->id,
+            'institution_id' => $this->institution->id,
+            'source_type' => 'agent',
+            'agent_id' => $this->agent->id,
+            'project_name' => '缺失BD归属代理单',
+            'amount_krw' => 200000,
+            'completed_on' => '2026-07-15',
+            'occurred_on' => '2026-07-15',
+            'completed_at' => '2026-07-15 00:00:00',
+            'completion_precision' => 'date',
+            'status' => 'completed',
+            'record_status' => 'active',
+            'owner_id' => $this->admin->id,
+            'business_attribution_snapshot' => [],
+        ]);
+
+        $this->expectException(DomainException::class);
+        $this->expectExceptionMessage(__('settlements.bd_commission.errors.attribution_missing', ['order_id' => $brokenAgentOrder->id]));
+        $service->preview(CarbonImmutable::parse('2026-07-01'));
     }
 
     private function service(): BdQuarterlyCommissionService

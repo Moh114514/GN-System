@@ -662,6 +662,27 @@ class DashboardTest extends TestCase
                 ->toArray();
 
             $this->assertSame($case['expected_percentage'], $snapshot['panels']['settlement_progress']['percentage'], "Case {$label} percentage mismatch");
+
+            if ($label === 'partial_payment_with_settled_negative') {
+                $this->actingAs($admin)->get(route('dashboard'))
+                    ->assertOk()
+                    ->assertSee('50.0%')
+                    ->assertSee(__('dashboard.panels.positive_payable_progress'))
+                    ->assertSee(__('dashboard.panels.settled_fee'))
+                    ->assertSee(__('dashboard.panels.negative_carry_fee'))
+                    ->assertSee(__('dashboard.panels.total_fee'))
+                    ->assertSee('70,000')
+                    ->assertSee('-30,000')
+                    ->assertSee('170,000');
+            }
+            if ($label === 'all_negative') {
+                $this->actingAs($admin)->get(route('dashboard'))
+                    ->assertOk()
+                    ->assertSee('data-test="settlement-no-positive-payable"', false)
+                    ->assertSee(__('dashboard.panels.no_positive_payable'))
+                    ->assertSee(__('dashboard.panels.negative_carry_fee'))
+                    ->assertSee('-50,000');
+            }
         }
     }
 

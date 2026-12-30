@@ -74,7 +74,7 @@
                     <p class="mt-1 text-sm text-zinc-500">{{ $selectedGroup['code'] }} · {{ __('team.bd') }}：{{ $selectedGroup['bd_name'] }}</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">
-                    @if ($canViewOfflineCustomers)
+                    @if ($selectedGroup['can_view_customers'] ?? false)
                         <a href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id']]) }}" wire:navigate class="font-semibold text-teal-700 hover:underline">{{ __('team.view_all_customers') }} →</a>
                     @endif
                     <span class="text-sm text-zinc-500">{{ __('team.generated_at') }}：{{ $snapshot['generated_at'] }}</span>
@@ -82,7 +82,7 @@
             </div>
 
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                @if ($canViewReminders)
+                @if ($selectedGroup['can_view_reminders'] ?? false)
                     <a href="{{ route('reminders.index', ['businessGroupId' => $selectedGroup['id'], 'overdue' => 1]) }}" wire:navigate class="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/20">
                         <span class="text-sm text-amber-800 dark:text-amber-200">{{ __('team.attention.overdue') }}</span>
                         <strong class="mt-1 block text-2xl text-amber-900 dark:text-amber-100">{{ number_format($selectedGroup['overdue_reminders']) }}</strong>
@@ -93,7 +93,7 @@
                         <strong class="mt-1 block text-2xl text-amber-900 dark:text-amber-100">{{ number_format($selectedGroup['overdue_reminders']) }}</strong>
                     </div>
                 @endif
-                @if ($canViewOfflineCustomers)
+                @if ($selectedGroup['can_view_customers'] ?? false)
                     <a href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'ownerState' => 'unassigned']) }}" wire:navigate class="rounded-xl border border-red-200 bg-red-50 p-4 dark:border-red-900 dark:bg-red-950/20">
                         <span class="text-sm text-red-800 dark:text-red-200">{{ __('team.attention.unassigned') }}</span>
                         <strong class="mt-1 block text-2xl text-red-900 dark:text-red-100">{{ number_format($selectedGroup['unassigned_customers']) }}</strong>
@@ -137,7 +137,7 @@
                             <tr wire:key="team-agent-{{ $agent['id'] }}">
                                 <td>{{ $loop->iteration }}</td>
                                 <td>@if ($agent['can_view_agent'])<a class="font-semibold text-teal-700 hover:underline" href="{{ route('agents.show', $agent['id']) }}" wire:navigate>{{ $agent['name'] }}</a>@else<span>{{ $agent['name'] }}</span>@endif<div class="text-xs text-zinc-500">{{ $agent['code'] }}</div></td>
-                                <td>@if ($agent['can_view_agent'] && $canViewOfflineCustomers)<a class="hover:underline" href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'agentId' => $agent['id']]) }}" wire:navigate>{{ number_format($agent['customer_pool']) }}</a>@else{{ number_format($agent['customer_pool']) }}@endif</td>
+                                <td>@if ($agent['can_view_customers'] ?? false)<a class="hover:underline" href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'agentId' => $agent['id']]) }}" wire:navigate>{{ number_format($agent['customer_pool']) }}</a>@else{{ number_format($agent['customer_pool']) }}@endif</td>
                                 <td>{{ number_format($agent['customers']) }}</td>
                                 <td>{{ number_format($agent['orders']) }}</td>
                                 <td>₩ {{ number_format($agent['amount_krw']) }}</td>
@@ -155,7 +155,7 @@
                                         $orderDrilldownParams['businessGroupFilter'] = $drilldownGroupId;
                                     }
                                 @endphp
-                                <td>@if ($agent['can_view_agent'] && $canViewOfflineOrders)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', $orderDrilldownParams) }}" wire:navigate>{{ __('team.view_orders') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
+                                <td>@if ($agent['can_view_orders'] ?? false)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', $orderDrilldownParams) }}" wire:navigate>{{ __('team.view_orders') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
                             </tr>
                         @empty
                             <tr><td colspan="7" class="py-8 text-center text-zinc-500">{{ __('team.empty_agents') }}</td></tr>
@@ -187,7 +187,7 @@
                                 <td><span class="crm-pill {{ $owner['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($owner['overdue_reminders']) }}</span></td>
                                 <td>{{ number_format($owner['new_customers']) }}</td>
                                 <td>₩ {{ number_format($owner['amount_krw']) }}</td>
-                                <td>@if ($canViewOfflineCustomers)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'ownerId' => $owner['id']]) }}" wire:navigate>{{ __('team.view_customers') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
+                                <td>@if ($selectedGroup['can_view_customers'] ?? false)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'ownerId' => $owner['id']]) }}" wire:navigate>{{ __('team.view_customers') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
                             </tr>
                         @empty
                             <tr><td colspan="7" class="py-8 text-center text-zinc-500">{{ __('team.empty_owners') }}</td></tr>
@@ -228,7 +228,7 @@
                                 <td>{{ $group['bd_name'] }}</td>
                                 <td>{{ number_format($group['customer_service_count']) }}</td>
                                 <td>{{ number_format($group['agent_count']) }}</td>
-                                <td>@if ($canViewOfflineCustomers)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $group['id']]) }}" wire:navigate>{{ number_format($group['customer_count']) }}</a>@else{{ number_format($group['customer_count']) }}@endif</td>
+                                <td>@if ($group['can_view_customers'] ?? false)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $group['id']]) }}" wire:navigate>{{ number_format($group['customer_count']) }}</a>@else{{ number_format($group['customer_count']) }}@endif</td>
                                 <td>{{ number_format($group['pending_reminders']) }}</td>
                                 <td><span class="crm-pill {{ $group['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($group['overdue_reminders']) }}</span></td>
                                 <td>{{ $group['has_attention'] ? __('team.needs_attention') : __('team.normal') }}</td>

@@ -28,7 +28,11 @@
                     <span class="crm-pill tone-amber">{{ __('customers.overview.view_all') }}</span>
                 @endif
             </div>
-            <strong class="mt-3 block text-3xl font-semibold text-zinc-900 dark:text-zinc-50">{{ number_format($overview['pending_reminders']) }}</strong>
+            @if ($canViewReminders)
+                <strong class="mt-3 block text-3xl font-semibold text-zinc-900 dark:text-zinc-50">{{ number_format((int) $overview['pending_reminders']) }}</strong>
+            @else
+                <p class="mt-3 text-sm text-zinc-500 dark:text-zinc-400" data-test="customer-overview-reminders-no-permission">{{ __('customers.overview.no_reminder_permission') }}</p>
+            @endif
         @if ($canViewReminders)
             </a>
         @else
@@ -41,17 +45,23 @@
         @endif
             <div class="flex items-center justify-between gap-3">
                 <span class="text-sm font-medium text-zinc-500 dark:text-zinc-400">{{ __('customers.overview.today_tasks') }}</span>
-                <span class="crm-pill tone-red">{{ count($overview['today_tasks']) }}</span>
+                @if ($canViewReminders)
+                    <span class="crm-pill tone-red">{{ count($overview['today_tasks']) }}</span>
+                @endif
             </div>
             <div class="mt-3 space-y-2">
-                @forelse ($overview['today_tasks'] as $task)
-                    <div class="flex items-center gap-2 text-sm">
-                        <time class="crm-number text-zinc-500">{{ $task['time'] }}</time>
-                        <span class="truncate font-medium">{{ $task['customer_name'] }} · {{ $task['title'] }}</span>
-                    </div>
-                @empty
-                    <span class="text-sm text-zinc-500">{{ __('customers.overview.no_tasks') }}</span>
-                @endforelse
+                @if ($canViewReminders)
+                    @forelse ($overview['today_tasks'] as $task)
+                        <div class="flex items-center gap-2 text-sm">
+                            <time class="crm-number text-zinc-500">{{ $task['time'] }}</time>
+                            <span class="truncate font-medium">{{ $task['customer_name'] }} · {{ $task['title'] }}</span>
+                        </div>
+                    @empty
+                        <span class="text-sm text-zinc-500">{{ __('customers.overview.no_tasks') }}</span>
+                    @endforelse
+                @else
+                    <p class="text-sm text-zinc-500 dark:text-zinc-400" data-test="customer-overview-reminders-no-permission">{{ __('customers.overview.no_reminder_permission') }}</p>
+                @endif
             </div>
         @if ($canViewReminders)
             </a>

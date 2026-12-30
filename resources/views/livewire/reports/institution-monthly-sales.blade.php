@@ -4,14 +4,16 @@
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('institution_sales.title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('institution_sales.description') }}</p>
         </div>
+        @if ($canExport)
         <div class="flex shrink-0 flex-wrap gap-2">
-            <flux:button wire:click="downloadExport('xlsx')" wire:loading.attr="disabled" wire:target="downloadExport" variant="primary" size="sm">
+            <flux:button wire:click="downloadExport('xlsx')" wire:loading.attr="disabled" wire:target="downloadExport" variant="primary" size="sm" data-test="institution-sales-export-xlsx">
                 {{ __('institution_sales.export.xlsx_button') }}
             </flux:button>
-            <flux:button wire:click="downloadExport('pdf')" wire:loading.attr="disabled" wire:target="downloadExport" variant="ghost" size="sm">
+            <flux:button wire:click="downloadExport('pdf')" wire:loading.attr="disabled" wire:target="downloadExport" variant="ghost" size="sm" data-test="institution-sales-export-pdf">
                 {{ __('institution_sales.export.pdf_button') }}
             </flux:button>
         </div>
+        @endif
     </section>
 
     <section class="mb-5 rounded-xl border border-zinc-200 bg-white p-4 shadow-none dark:border-zinc-700 dark:bg-zinc-900">
@@ -171,9 +173,13 @@
                         <tr wire:key="institution-sales-{{ $row['institution_id'] }}">
                             <td class="text-center tabular-nums">{{ $index + 1 }}</td>
                             <td>
-                                <a class="font-semibold text-teal-700 hover:underline" href="{{ route('reports.institution-sales.show', ['institution' => $row['institution_id'], 'month' => $summary['month']]) }}" wire:navigate>
-                                    {{ $row['institution'] }} <span aria-hidden="true">›</span>
-                                </a>
+                                @if ($canViewDetail)
+                                    <a class="font-semibold text-teal-700 hover:underline" href="{{ route('reports.institution-sales.show', ['institution' => $row['institution_id'], 'month' => $summary['month']]) }}" wire:navigate>
+                                        {{ $row['institution'] }} <span aria-hidden="true">›</span>
+                                    </a>
+                                @else
+                                    <span class="font-semibold text-zinc-900 dark:text-zinc-50">{{ $row['institution'] }}</span>
+                                @endif
                             </td>
                             <td class="text-right tabular-nums">{{ number_format($row['customer_count']) }}</td>
                             <td class="text-right tabular-nums">{{ number_format($row['order_count']) }}</td>

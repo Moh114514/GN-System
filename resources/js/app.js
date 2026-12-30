@@ -60,6 +60,45 @@ function savePageReturnContext(targetUrl) {
     }
 }
 
+function clearPageReturnContext(url = window.location.href) {
+    try {
+        sessionStorage.removeItem(pageNavigationStorageKey('return', url));
+    } catch {
+        // Storage can be unavailable in private browsing; the explicit route remains available.
+    }
+}
+
+function syncDirectPageReturnContext() {
+    const navigationEntry = performance.getEntriesByType?.('navigation')?.[0];
+    if (navigationEntry?.type !== 'navigate') {
+        return;
+    }
+
+    if (! document.referrer) {
+        clearPageReturnContext();
+        return;
+    }
+
+    const referrer = resolvePageNavigationUrl(document.referrer);
+    if (! referrer || referrer.origin !== window.location.origin) {
+        clearPageReturnContext();
+        return;
+    }
+
+    try {
+        const storageKey = pageNavigationStorageKey('return', window.location.href);
+        const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
+        const contexts = Array.isArray(stored) ? stored : (stored ? [stored] : []);
+        const isChildReferrer = referrer.pathname.startsWith(`${window.location.pathname}/`);
+
+        if (! isChildReferrer && ! contexts.includes(referrer.href)) {
+            clearPageReturnContext();
+        }
+    } catch {
+        // Storage can be unavailable in private browsing; the explicit route remains available.
+    }
+}
+
 const drillDownSourcePrefixes = [
     '/reports/institution-sales',
     '/team-overview',
@@ -399,6 +438,7 @@ function syncBusinessAlerts() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    syncDirectPageReturnContext();
     applyPageReturnContext();
     scheduleDashboardCharts();
 });

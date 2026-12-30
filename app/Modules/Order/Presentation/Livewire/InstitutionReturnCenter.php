@@ -4,6 +4,7 @@ namespace App\Modules\Order\Presentation\Livewire;
 
 use App\Modules\Order\Application\Data\InstitutionReturnUploadData;
 use App\Modules\Order\Application\Data\OrderEvidenceUploadData;
+use App\Modules\Order\Application\Services\CustomerOrderRegistrationWorkspace;
 use App\Modules\Order\Application\Services\InstitutionFormTemplateService;
 use App\Modules\Order\Application\Services\InstitutionReturnAccess;
 use App\Modules\Order\Application\Services\InstitutionReturnProcessor;
@@ -129,9 +130,15 @@ class InstitutionReturnCenter extends Component
         Flux::toast(variant: 'success', text: __('orders.messages.institution_return_processed', ['id' => $orderId]));
     }
 
-    public function render(): View
+    public function render(CustomerOrderRegistrationWorkspace $workspace): View
     {
-        return view('livewire.orders.institution-return-center')->title(__('orders.institution_return.title'));
+        $capabilities = $this->selectedCustomer !== null
+            ? $workspace->capabilities((int) $this->selectedCustomer['id'])
+            : $workspace->globalReturnCapabilities();
+
+        return view('livewire.orders.institution-return-center', [
+            'capabilities' => $capabilities,
+        ])->title(__('orders.institution_return.title'));
     }
 
     /**

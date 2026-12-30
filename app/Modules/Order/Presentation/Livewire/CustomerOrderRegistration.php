@@ -325,12 +325,15 @@ class CustomerOrderRegistration extends Component
             }
         }
 
+        $capabilities = $workspace->capabilities($this->customerId);
+
         return view('livewire.orders.customer-order-registration', [
             'context' => $context,
             'commissionPreview' => $commissionPreview,
             'commissionPreviewError' => $commissionPreviewError,
-            'canUploadEvidence' => $workspace->canUploadEvidence($this->customerId),
-            'canUploadInstitutionReturn' => $workspace->canUploadInstitutionReturn($this->customerId),
+            'capabilities' => $capabilities,
+            'canUploadEvidence' => $capabilities['can_upload_evidence'],
+            'canUploadInstitutionReturn' => $capabilities['can_process_return'],
         ]);
     }
 

@@ -379,6 +379,10 @@
                             <a class="crm-card-link" href="{{ route('settlements.index', ['selectedPeriodEnd' => $settlement['period_end']]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
                         @endif
                     </header>
+                    @php
+                        $hasPositivePayable = ((int) ($settlement['positive_expected_amount'] ?? 0)) > 0;
+                        $hasNegativeCarry = ((int) ($settlement['negative_carry_amount'] ?? 0)) < 0;
+                    @endphp
                     <div class="crm-settlement">
                         <div class="crm-progress-ring">
                             <svg viewBox="0 0 130 130" aria-hidden="true">
@@ -391,13 +395,17 @@
                                     style="stroke-dashoffset: {{ number_format(345.6 * (1 - min(100, max(0, $settlement['percentage'])) / 100), 2, '.', '') }}"
                                 />
                             </svg>
-                            <span><strong class="crm-number">{{ number_format($settlement['percentage'], 1) }}%</strong><small>{{ __('dashboard.panels.settled') }}</small></span>
+                            @if (! $hasPositivePayable && $hasNegativeCarry)
+                                <span><strong class="crm-number" data-test="settlement-no-positive-payable">—</strong><small>{{ __('dashboard.panels.no_positive_payable') }}</small></span>
+                            @else
+                                <span><strong class="crm-number">{{ number_format($settlement['percentage'], 1) }}%</strong><small>{{ __('dashboard.panels.positive_payable_progress') }}</small></span>
+                            @endif
                         </div>
                         <dl>
                             <div><dt>{{ __('dashboard.panels.settled_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['settled_amount']) }}</dd></div>
                             <div><dt>{{ __('dashboard.panels.review_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['review_amount']) }}</dd></div>
                             <div><dt>{{ __('dashboard.panels.pending_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['pending_amount']) }}</dd></div>
-                            @if (((int) ($settlement['negative_carry_amount'] ?? 0)) < 0)
+                            @if ($hasNegativeCarry)
                                 <div><dt>{{ __('dashboard.panels.negative_carry_fee') }}</dt><dd class="crm-number is-expense">₩ {{ number_format((int) $settlement['negative_carry_amount']) }}</dd></div>
                             @endif
                             <div><dt>{{ __('dashboard.panels.total_fee') }}</dt><dd class="crm-number is-primary">₩ {{ number_format($settlement['expected_amount']) }}</dd></div>

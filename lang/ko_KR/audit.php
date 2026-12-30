@@ -4,6 +4,7 @@ return [
     'legacy_original' => '과거 원문 기록',
     'index' => [
         'back' => '사용자 관리로 돌아가기',
+        'back_to_notifications' => '알림 설정으로 돌아가기',
         'back_to_configuration' => '설정 센터로 돌아가기',
         'back_to_dashboard' => '개요로 돌아가기',
         'back_to_access' => '업무 접근으로 돌아가기',

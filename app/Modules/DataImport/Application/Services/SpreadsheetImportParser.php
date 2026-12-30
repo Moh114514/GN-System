@@ -1129,14 +1129,17 @@ final readonly class SpreadsheetImportParser
 
     private function settlementStatus(?string $value): string
     {
-        $value = trim((string) $value);
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return 'draft';
+        }
+        $normalized = mb_strtolower((string) preg_replace('/\s+/u', ' ', $raw));
 
-        return match (true) {
-            $value === '' => 'draft',
-            str_contains($value, '结清') => 'paid',
-            str_contains($value, '对账') => 'reconciled',
-            in_array(mb_strtolower($value), ['草稿', 'draft'], true) => 'draft',
-            default => throw new InvalidArgumentException("结算状态“{$value}”无法识别；请填写已结清、已对账、草稿或留空。"),
+        return match ($normalized) {
+            '已结清', '已结算', '已付款', 'paid', 'settled' => 'paid',
+            '已对账', 'reconciled' => 'reconciled',
+            '草稿', 'draft' => 'draft',
+            default => throw new InvalidArgumentException("结算状态“{$raw}”无法识别；请填写已结清、已对账、草稿或留空。"),
         };
     }
 

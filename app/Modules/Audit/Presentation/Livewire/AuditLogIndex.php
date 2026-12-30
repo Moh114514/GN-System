@@ -62,9 +62,12 @@ class AuditLogIndex extends Component
             action: $this->action === '' ? null : $this->action,
         ), in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20);
 
-        if ($access->allowsAny(['config.users.view', 'config.notification_recipients.manage', 'config.business_groups.view'])) {
+        if ($access->allowsAny(['config.users.view', 'config.business_groups.view'])) {
             $backHref = route('configuration.users-and-notifications', ['tab' => 'users']);
             $backLabel = __('audit.index.back');
+        } elseif ($access->allows('config.notification_recipients.manage')) {
+            $backHref = route('configuration.users-and-notifications', ['tab' => 'notifications']);
+            $backLabel = __('audit.index.back_to_notifications');
         } elseif (auth()->user()?->canManageConfiguration()) {
             $backHref = route('configuration.index');
             $backLabel = __('audit.index.back_to_configuration');

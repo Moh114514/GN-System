@@ -5,11 +5,13 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Modules\Agent\Application\Services\AgentConfigurationCoordinator;
 use App\Modules\Agent\Infrastructure\Models\Agent;
+use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
 use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
+use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\Customer\Infrastructure\Models\CustomerStatus;
@@ -26,6 +28,8 @@ use App\Modules\Order\Presentation\Livewire\CustomerOrders;
 use App\Modules\Order\Presentation\Livewire\InstitutionReturnCenter;
 use App\Modules\Order\Presentation\Livewire\OrderCenter;
 use App\Modules\Order\Presentation\Livewire\OrderRecycleBin;
+use App\Modules\Reminder\Application\Services\ReminderWorkspace;
+use App\Modules\Reminder\Infrastructure\Models\Reminder;
 use App\Modules\Settlement\Infrastructure\Models\AgentCommissionOverride;
 use App\Modules\Settlement\Infrastructure\Models\CommissionRule;
 use Carbon\CarbonImmutable;
@@ -377,8 +381,24 @@ final class Worker2OrderAndAgentRegressionsTest extends TestCase
 
     public function test_gn_89_customer_overview_disables_reminder_links_without_reminder_permission(): void
     {
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => $type->id,
+            'code' => 'AGT-GN89-REM',
+            'name' => '提醒状态测试代理',
+            'cooperation_status' => 'active',
+            'cooperation_started_on' => '2026-01-01',
+        ]);
+        $customer = Customer::query()->create([
+            'code' => 'CUS-GN89-REM',
+            'name' => '提醒状态测试客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $this->admin->id,
+        ]);
+
         $permissions = app(PermissionManagementGateway::class);
-        $roleId = $permissions->saveRole(
+        $noRemRoleId = $permissions->saveRole(
             null,
             'cust_only_no_rem',
             '仅客户无提醒',
@@ -387,13 +407,77 @@ final class Worker2OrderAndAgentRegressionsTest extends TestCase
             '无提醒查看权',
             $this->admin->id,
         );
-        $user = User::factory()->create();
-        $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+        $noRemUser = User::factory()->create();
+        $permissions->assignRoles($noRemUser->id, [$noRemRoleId], '测试', $this->admin->id, $noRemUser->fresh()->permission_version);
 
-        Livewire::actingAs($user)->test(CustomerOverview::class)
+        $withRemRoleId = $permissions->saveRole(
+            null,
+            'cust_with_rem',
+            '客户加提醒',
+            '',
+            [
+                'offline.customers.view' => ['organization_read'],
+                'reminders.view' => ['organization_read'],
+            ],
+            '含提醒查看权',
+            $this->admin->id,
+        );
+        $withRemUser = User::factory()->create();
+        $permissions->assignRoles($withRemUser->id, [$withRemRoleId], '测试', $this->admin->id, $withRemUser->fresh()->permission_version);
+
+        // State 2: with reminders.view, genuinely empty.
+        Livewire::actingAs($withRemUser)->test(CustomerOverview::class)
             ->assertSee('data-test="customer-overview-pending-followups"', false)
             ->assertSee('data-test="customer-overview-today-tasks"', false)
+            ->assertSee('href="'.route('reminders.index').'"', false)
+            ->assertSee(__('customers.overview.no_tasks'))
+            ->assertDontSee('data-test="customer-overview-reminders-no-permission"', false);
+
+        // Create one pending and one transferred reminder due today.
+        Reminder::query()->create([
+            'customer_id' => $customer->id,
+            'assigned_to' => $withRemUser->id,
+            'created_by' => $this->admin->id,
+            'source_type' => 'custom',
+            'reminder_type' => 'custom',
+            'title' => '正常待办提醒',
+            'due_at' => CarbonImmutable::now(),
+            'status' => 'pending',
+            'notification_status' => 'pending',
+            'dedupe_key' => hash('sha256', 'gn08-pending'),
+        ]);
+        Reminder::query()->create([
+            'customer_id' => $customer->id,
+            'assigned_to' => $withRemUser->id,
+            'created_by' => $this->admin->id,
+            'source_type' => 'custom',
+            'reminder_type' => 'custom',
+            'title' => '移交待办提醒',
+            'due_at' => CarbonImmutable::now(),
+            'status' => 'transferred',
+            'notification_status' => 'pending',
+            'dedupe_key' => hash('sha256', 'gn08-transferred'),
+        ]);
+
+        // State 1: without reminders.view, does NOT look like "no tasks" and hides real reminder titles.
+        Livewire::actingAs($noRemUser)->test(CustomerOverview::class)
+            ->assertSee('data-test="customer-overview-pending-followups"', false)
+            ->assertSee('data-test="customer-overview-today-tasks"', false)
+            ->assertSee('data-test="customer-overview-reminders-no-permission"', false)
+            ->assertSee(__('customers.overview.no_reminder_permission'))
+            ->assertDontSee(__('customers.overview.no_tasks'))
+            ->assertDontSee('正常待办提醒')
+            ->assertDontSee('移交待办提醒')
             ->assertDontSee('href="'.route('reminders.index').'"', false);
+
+        // State 3: with reminders.view, both pending and transferred reminders are counted & shown (GN-08).
+        $stats = app(ReminderWorkspace::class)->completionStats($withRemUser);
+        $this->assertSame(2, $stats['pending']);
+        Livewire::actingAs($withRemUser)->test(CustomerOverview::class)
+            ->assertSet('overview.pending_reminders', 2)
+            ->assertSee('正常待办提醒')
+            ->assertSee('移交待办提醒')
+            ->assertDontSee('data-test="customer-overview-reminders-no-permission"', false);
     }
 
     public function test_gn_10_registration_shows_missing_permission_notices_and_disables_unavailable_submit_buttons(): void
@@ -440,10 +524,184 @@ final class Worker2OrderAndAgentRegressionsTest extends TestCase
             'owner_id' => $user->id,
         ]);
 
-        Livewire::actingAs($user)->test(CustomerOrderRegistration::class, ['customerId' => $customer->id])
+        $component = Livewire::actingAs($user)->test(CustomerOrderRegistration::class, ['customerId' => $customer->id])
             ->assertSee('data-test="missing-evidence-permission-notice"', false)
+            ->assertSee('data-test="missing-template-permission-notice"', false)
             ->assertSee('data-test="missing-return-permission-notice"', false)
             ->assertSee(__('orders.registration.missing_evidence_permission'))
-            ->assertSee(__('orders.registration.missing_return_permission'));
+            ->assertSee(__('orders.registration.missing_template_permission'))
+            ->assertSee(__('orders.registration.missing_return_permission'))
+            ->assertDontSee('仍可按需下载模板');
+
+        $html = $component->html();
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="download-template-button")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $html);
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="upload-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $html);
+        $this->assertMatchesRegularExpression('/<input\b(?=[^>]*wire:model="upload")(?=[^>]*\sdisabled(?:="disabled")?[\s>])[^>]*>/s', $html);
+        $this->assertMatchesRegularExpression('/<input\b(?=[^>]*wire:model="communicationScreenshots")(?=[^>]*\sdisabled(?:="disabled")?[\s>])[^>]*>/s', $html);
+        $this->assertMatchesRegularExpression('/<input\b(?=[^>]*wire:model="settlementReceipts")(?=[^>]*\sdisabled(?:="disabled")?[\s>])[^>]*>/s', $html);
+
+        Livewire::actingAs($user)->test(CustomerOrderRegistration::class, ['customerId' => $customer->id])
+            ->set('institutionId', (string) $this->institution->id)
+            ->call('downloadTemplate')
+            ->assertForbidden();
+    }
+
+    public function test_gn_10_capability_matrix_and_customer_switching_on_registration_and_return_center(): void
+    {
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => $type->id,
+            'code' => 'AGT-GN10-MAT',
+            'name' => '矩阵代理',
+            'cooperation_status' => 'active',
+            'cooperation_started_on' => '2026-01-01',
+        ]);
+        $group = BusinessGroup::query()->create([
+            'code' => 'GRP-GN10',
+            'name' => 'GN10测试组',
+            'is_active' => true,
+            'created_by' => $this->admin->id,
+        ]);
+        AgentBusinessGroupAssignment::query()->create([
+            'agent_id' => $agent->id,
+            'business_group_id' => $group->id,
+            'effective_from' => '2026-01-01',
+            'assigned_by' => $this->admin->id,
+            'reason' => 'GN10',
+        ]);
+        $arrivedStatus = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+        $permissions = app(PermissionManagementGateway::class);
+
+        $makeUser = function (string $key, array $grants) use ($permissions, $group): User {
+            $roleId = $permissions->saveRole(null, $key, $key, '', $grants, 'GN10矩阵测试', $this->admin->id);
+            $user = User::factory()->create();
+            $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+            BusinessGroupMembership::query()->create([
+                'business_group_id' => $group->id,
+                'user_id' => $user->id,
+                'member_role' => 'customer_service',
+                'effective_from' => '2026-01-01',
+                'assigned_by' => $this->admin->id,
+                'reason' => 'GN10',
+            ]);
+
+            return $user;
+        };
+
+        $downloadOnly = $makeUser('gn10_download_only', [
+            'offline.customers.view' => ['own'],
+            'offline.orders.view' => ['own'],
+            'offline.orders.create' => ['own'],
+            'institutions.returns.view' => ['own'],
+            'institutions.returns.template.download' => ['own'],
+        ]);
+        $uploadOnly = $makeUser('gn10_upload_only', [
+            'offline.customers.view' => ['own'],
+            'offline.orders.view' => ['own'],
+            'offline.orders.create' => ['own'],
+            'offline.order_evidence.upload' => ['own'],
+            'institutions.returns.view' => ['own'],
+            'institutions.returns.upload' => ['own'],
+            'institutions.returns.process' => ['own'],
+        ]);
+        $fullPerms = $makeUser('gn10_full_perms', [
+            'offline.customers.view' => ['own'],
+            'offline.orders.view' => ['own'],
+            'offline.orders.create' => ['own'],
+            'offline.order_evidence.upload' => ['own'],
+            'institutions.returns.view' => ['own'],
+            'institutions.returns.template.download' => ['own'],
+            'institutions.returns.upload' => ['own'],
+            'institutions.returns.process' => ['own'],
+        ]);
+        $switcher = $makeUser('gn10_switcher', [
+            'offline.customers.view' => ['group'],
+            'offline.orders.view' => ['own'],
+            'offline.orders.create' => ['own'],
+            'offline.order_evidence.upload' => ['own'],
+            'institutions.returns.view' => ['group'],
+            'institutions.returns.template.download' => ['own'],
+            'institutions.returns.upload' => ['own'],
+            'institutions.returns.process' => ['own'],
+        ]);
+
+        $makeArrivedCustomer = function (string $code, User $owner) use ($agent, $arrivedStatus): Customer {
+            $customer = Customer::query()->create([
+                'code' => $code,
+                'name' => '客户'.$code,
+                'source_type' => 'agent',
+                'source_agent_id' => $agent->id,
+                'owner_id' => $owner->id,
+                'current_status_id' => $arrivedStatus->id,
+            ]);
+            Appointment::query()->create([
+                'customer_id' => $customer->id,
+                'institution_id' => $this->institution->id,
+                'scheduled_at' => CarbonImmutable::now()->subHour(),
+                'arrived_at' => CarbonImmutable::now()->subMinutes(30),
+                'status' => 'arrived',
+                'owner_id' => $owner->id,
+            ]);
+
+            return $customer;
+        };
+
+        // Download-only: template enabled, upload disabled.
+        $dlCustomer = $makeArrivedCustomer('CUS-GN10-DL', $downloadOnly);
+        $dlHtml = Livewire::actingAs($downloadOnly)->test(CustomerOrderRegistration::class, ['customerId' => $dlCustomer->id])
+            ->assertDontSee('data-test="missing-template-permission-notice"', false)
+            ->assertSee('data-test="missing-return-permission-notice"', false)
+            ->html();
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="download-template-button")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $dlHtml);
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="upload-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $dlHtml);
+
+        $dlReturnHtml = Livewire::actingAs($downloadOnly)->test(InstitutionReturnCenter::class)
+            ->call('selectCustomer', $dlCustomer->id)
+            ->assertDontSee('data-test="missing-template-permission-notice"', false)
+            ->assertSee('data-test="missing-return-permission-notice"', false)
+            ->html();
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="institution-return-download-template")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $dlReturnHtml);
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="institution-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $dlReturnHtml);
+
+        // Upload-only: template disabled, upload enabled.
+        $upCustomer = $makeArrivedCustomer('CUS-GN10-UP', $uploadOnly);
+        $upHtml = Livewire::actingAs($uploadOnly)->test(CustomerOrderRegistration::class, ['customerId' => $upCustomer->id])
+            ->assertSee('data-test="missing-template-permission-notice"', false)
+            ->assertDontSee('data-test="missing-return-permission-notice"', false)
+            ->html();
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="download-template-button")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $upHtml);
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="upload-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $upHtml);
+
+        // Full permissions: all notices hidden, all buttons enabled.
+        $fullCustomer = $makeArrivedCustomer('CUS-GN10-FULL', $fullPerms);
+        $fullHtml = Livewire::actingAs($fullPerms)->test(CustomerOrderRegistration::class, ['customerId' => $fullCustomer->id])
+            ->assertDontSee('data-test="missing-template-permission-notice"', false)
+            ->assertDontSee('data-test="missing-evidence-permission-notice"', false)
+            ->assertDontSee('data-test="missing-return-permission-notice"', false)
+            ->html();
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="download-template-button")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $fullHtml);
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="upload-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $fullHtml);
+
+        // Switching between own customer and colleague's customer updates capabilities on both pages.
+        $ownCustomer = $makeArrivedCustomer('CUS-GN10-OWN', $switcher);
+        $otherCustomer = $makeArrivedCustomer('CUS-GN10-OTH', $this->admin);
+
+        $returnSwitcher = Livewire::actingAs($switcher)->test(InstitutionReturnCenter::class)
+            ->call('selectCustomer', $ownCustomer->id)
+            ->assertDontSee('data-test="missing-template-permission-notice"', false)
+            ->assertDontSee('data-test="missing-return-permission-notice"', false);
+        $this->assertDoesNotMatchRegularExpression('/<button\b(?=[^>]*data-test="institution-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $returnSwitcher->html());
+
+        $returnSwitcher->call('selectCustomer', $otherCustomer->id)
+            ->assertSee('data-test="missing-template-permission-notice"', false)
+            ->assertSee('data-test="missing-evidence-permission-notice"', false)
+            ->assertSee('data-test="missing-return-permission-notice"', false);
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="institution-return-download-template")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $returnSwitcher->html());
+        $this->assertMatchesRegularExpression('/<button\b(?=[^>]*data-test="institution-return-submit")(?=[^>]*\sdisabled="disabled")[^>]*>/s', $returnSwitcher->html());
+
+        Livewire::actingAs($switcher)->test(CustomerOrderRegistration::class, ['customerId' => $otherCustomer->id])
+            ->assertSee('data-test="missing-template-permission-notice"', false)
+            ->assertSee('data-test="missing-evidence-permission-notice"', false)
+            ->assertSee('data-test="missing-return-permission-notice"', false);
     }
 }

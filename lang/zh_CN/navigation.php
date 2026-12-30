@@ -25,6 +25,7 @@ return [
     'team_overview_page' => '团队概览',
     'agents' => '代理商管理',
     'settlements' => '月结中心',
+    'audit_logs' => '全局审计日志',
     'configuration' => '配置中心',
     'configuration_overview' => '配置总览',
     'configuration_more_tools' => '更多管理工具',

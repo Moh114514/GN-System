@@ -5,6 +5,7 @@ namespace App\Modules\Report\Presentation\Livewire;
 use App\Models\User;
 use App\Modules\Report\Application\Services\InstitutionMonthlySalesService;
 use App\Modules\Report\Application\Services\ReportExportManager;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use Carbon\CarbonImmutable;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
@@ -108,13 +109,18 @@ class InstitutionMonthlySales extends Component
         $this->redirectRoute('reports.exports.download', ['export' => $export]);
     }
 
-    public function render(InstitutionMonthlySalesService $sales): View
-    {
+    public function render(
+        InstitutionMonthlySalesService $sales,
+        ReportPermissionAccess $access,
+        ReportExportManager $exports,
+    ): View {
         return view('livewire.reports.institution-monthly-sales', [
             'summary' => $this->snapshot,
             'institutions' => $sales->institutionOptions(),
             'timelineMonths' => $this->timelineMonths($sales),
             'selectedYear' => $this->monthDate($this->normalizedMonth($sales))->format('Y'),
+            'canViewDetail' => $access->allows('institutions.sales.detail'),
+            'canExport' => $exports->canExportInstitutionMonthlySales(),
         ])->title(__('institution_sales.title'));
     }
 

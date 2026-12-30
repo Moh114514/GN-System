@@ -247,10 +247,19 @@ final class Worker2SettlementRegressionsTest extends TestCase
             ['2026-08-31', $augSettlementId],
             ['2026-09-30', $sepSettlementId],
         ] as [$periodEnd, $settlementId]) {
+            $expectedHref = 'href="'.e(route('settlements.show', ['settlement' => $settlementId, 'selectedPeriodEnd' => $periodEnd])).'"';
+
             Livewire::withQueryParams(['selectedPeriodEnd' => $periodEnd])
                 ->test(SettlementCenter::class)
+                ->assertSee($expectedHref, false)
                 ->call('inspect')
-                ->assertSee('href="'.e(route('settlements.show', ['settlement' => $settlementId, 'selectedPeriodEnd' => $periodEnd])).'"', false);
+                ->tap(function ($component) use ($expectedHref): void {
+                    $this->assertGreaterThanOrEqual(
+                        2,
+                        substr_count($component->html(), $expectedHref),
+                        'Both regular batch and inspection rows must preserve selectedPeriodEnd.',
+                    );
+                });
 
             $this->actingAs($this->admin)
                 ->get(route('settlements.show', ['settlement' => $settlementId, 'selectedPeriodEnd' => $periodEnd]))

@@ -5,6 +5,7 @@ return [
     'no_access_title' => '업무 접근',
     'no_access_description' => '메뉴에서 허용된 업무를 선택하세요. 업무 메뉴가 없으면 관리자에게 역할 또는 권한을 요청하세요. 계정 및 보안 설정은 계속 사용할 수 있습니다.',
     'account_settings' => '계정 및 보안 설정',
+    'audit_logs' => '전역 감사 로그 보기',
     'notification_external' => '새 업무 알림이 있습니다. 시스템에 로그인해 확인하세요.',
     'notification_title' => '업무 알림',
     'notification_body' => '업무 접근 권한이 변경되었습니다. 관리자에게 문의하세요.',

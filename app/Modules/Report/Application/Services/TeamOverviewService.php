@@ -115,7 +115,7 @@ final readonly class TeamOverviewService
         $from = $now->setDate($year, $monthNumber, 1)->startOfMonth();
         $to = $from->isSameMonth($now) ? $now : $from->endOfMonth();
         $groupSummaries = array_map(
-            fn (array $group): array => $this->groupSummary($group, $currentMemberships, $context, $from, $to, $eligibleUserIds, $activeAgentIds),
+            fn (array $group): array => $this->groupSummary($group, $currentMemberships, $context, $from, $to, $now, $eligibleUserIds, $activeAgentIds),
             $groups,
         );
         $selectedGroupId = $requestedGroupId;
@@ -153,6 +153,7 @@ final readonly class TeamOverviewService
         AccessContext $viewer,
         CarbonImmutable $from,
         CarbonImmutable $to,
+        CarbonImmutable $now,
         array $eligibleUserIds,
         array $activeAgentIds,
     ): array {
@@ -168,6 +169,7 @@ final readonly class TeamOverviewService
             $currentMembers,
         )));
         $agentIds = $this->agents->agentIdsForBusinessGroups([$groupId], $to->toDateString());
+        $currentAgentIds = $this->agents->agentIdsForBusinessGroups([$groupId], $now->toDateString());
         $activeGroupAgentIds = array_values(array_intersect($agentIds, $activeAgentIds));
         $names = $this->users->namesByIds($memberIds);
         $bdMembership = collect($currentMembers)->first(
@@ -175,10 +177,10 @@ final readonly class TeamOverviewService
                 && in_array((int) ($membership['user_id'] ?? 0), $eligibleUserIds, true),
         );
         $teamContext = $this->teamContext($viewer, $groupId, $memberIds, $agentIds);
+        $reminderContext = $this->teamContext($viewer, $groupId, $memberIds, $currentAgentIds);
         /** @var array{
          *     customers: array<string, mixed>,
          *     agent_customers: array<int, int>,
-         *     reminders: array<string, mixed>,
          *     orders: array<string, mixed>,
          *     agent_performance: list<array{agent_id: int, code: string, name: string, orders: int, amount_krw: int, customers: int}>
          * } $stats
@@ -187,13 +189,15 @@ final readonly class TeamOverviewService
             return [
                 'customers' => $this->customers->teamOverview($ownerIds, $from, $to),
                 'agent_customers' => $this->customers->agentCustomerPortfolio($agentIds),
-                'reminders' => $this->reminders->teamOverview($ownerIds, $to),
                 'orders' => $this->orders->teamOverview($ownerIds, $groupId, $from, $to),
                 'agent_performance' => $this->orders->teamAgentPerformance($agentIds, $groupId, $from, $to),
             ];
         });
+        $reminderStats = $this->access->using(
+            $reminderContext,
+            fn (): array => $this->reminders->teamOverview($ownerIds, $now),
+        );
         $customerStats = $stats['customers'];
-        $reminderStats = $stats['reminders'];
         $orderStats = $stats['orders'];
         $agentPerformanceById = [];
         foreach ($stats['agent_performance'] as $performanceRow) {
@@ -215,9 +219,9 @@ final readonly class TeamOverviewService
                 'id' => $agentId,
                 'code' => $row['code'] !== '' ? $row['code'] : ($agentLabels[$agentId]['code'] ?? ''),
                 'name' => $row['name'] !== '' ? $row['name'] : ($agentLabels[$agentId]['name'] ?? __('customers.fallback.unknown_agent')),
-                'can_view_agent' => $viewer->isSuperAdmin()
-                    || $viewer->hasScope('offline.agents.view', 'organization_read')
-                    || in_array($agentId, $viewer->agentIds, true),
+                'can_view_agent' => $viewer->canViewAgent($agentId),
+                'can_view_customers' => $viewer->canAccess('offline.customers.view', agentId: $agentId),
+                'can_view_orders' => $viewer->canAccess('offline.orders.view', agentId: $agentId),
                 'customer_pool' => (int) ($stats['agent_customers'][$agentId] ?? 0),
                 'orders' => (int) $row['orders'],
                 'customers' => (int) $row['customers'],
@@ -252,6 +256,8 @@ final readonly class TeamOverviewService
             'id' => $groupId,
             'code' => (string) $group['code'],
             'name' => (string) $group['name'],
+            'can_view_customers' => $viewer->canAccess('offline.customers.view', businessGroupId: $groupId),
+            'can_view_reminders' => $viewer->canAccess('reminders.view', businessGroupId: $groupId),
             'bd_name' => $bdMembership === null ? __('customers.fallback.unset') : ($names[(int) $bdMembership['user_id']] ?? __('customers.fallback.unknown_owner')),
             'agent_count' => count($activeGroupAgentIds),
             'customer_service_count' => count($ownerIds),

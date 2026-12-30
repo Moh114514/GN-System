@@ -266,10 +266,11 @@
                     $canSeeAuxReminders = $navigationAccess->allowsAny(['reminders.view']);
                     $canSeeAuxReports = $navigationAccess->allows('reports.query');
                     $canSeeAuxSettlements = $navigationAccess->allowsAny(['settlements.view']);
+                    $canSeeAuxAudit = $navigationAccess->allows('audit.view');
                 @endphp
-                @if ($canSeeAuxReminders || $canSeeAuxReports || $canSeeAuxSettlements)
+                @if ($canSeeAuxReminders || $canSeeAuxReports || $canSeeAuxSettlements || $canSeeAuxAudit)
                     @php
-                        $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*');
+                        $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*', 'audit-logs.*');
                     @endphp
                     <div class="crm-nav-group" x-data="{ open: @js($auxiliaryNavigationActive) }" data-test="auxiliary-nav-group">
                         <button type="button" class="crm-nav-group-head {{ $auxiliaryNavigationActive ? 'is-active' : '' }}" @click="open = !open" aria-expanded="{{ $auxiliaryNavigationActive ? 'true' : 'false' }}" :aria-expanded="open" aria-controls="auxiliary-subnav" aria-label="{{ __('navigation.toggle_auxiliary') }}" data-test="auxiliary-nav-toggle">
@@ -286,6 +287,9 @@
 @endif
                                 @if ($canSeeAuxSettlements)
 <a href="{{ route('settlements.index') }}" class="crm-subnav-item {{ request()->routeIs('settlements.*') ? 'is-active' : '' }}" data-test="auxiliary-settlements" wire:navigate>{{ __('navigation.settlements') }}</a>
+@endif
+                                @if ($canSeeAuxAudit)
+<a href="{{ route('audit-logs.index') }}" class="crm-subnav-item {{ request()->routeIs('audit-logs.*') ? 'is-active' : '' }}" data-test="auxiliary-audit-logs" wire:navigate>{{ __('navigation.audit_logs') }}</a>
 @endif
                             </div></div>
                         </div>

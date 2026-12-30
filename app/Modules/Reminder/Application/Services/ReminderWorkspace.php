@@ -96,7 +96,7 @@ final readonly class ReminderWorkspace
     {
         $context = $this->access->current();
         abort_unless(
-            $context->isSuperAdmin()
+            ($context->isSuperAdmin() || $context->hasScope('reminders.view', 'organization_read'))
                 ? $this->groups->exists($businessGroupId, true)
                 : in_array($businessGroupId, $context->businessGroupIds, true),
             404,
