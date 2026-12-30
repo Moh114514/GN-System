@@ -13,6 +13,8 @@ use App\Modules\Order\Infrastructure\Models\Order;
 use App\Modules\Report\Application\Services\DashboardRangeFactory;
 use App\Modules\Report\Application\Services\DashboardService;
 use App\Modules\Report\Presentation\Livewire\Dashboard;
+use App\Modules\Settlement\Infrastructure\Models\Settlement;
+use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -416,5 +418,155 @@ class DashboardTest extends TestCase
             ->assertOk()
             ->assertSee('신규 고객 수')
             ->assertSee('온라인 0명 · 오프라인 0명');
+    }
+
+    public function test_dashboard_renders_without_order_metrics_or_fake_sparklines_and_respects_link_permissions(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $user = User::factory()->create();
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(null, 'dashboard_customers_only', '仅看板与客户', '', [
+            'dashboard.view' => ['own'],
+            'offline.customers.view' => ['own'],
+        ], '验证无订单权限时看板不报错且隐藏无权限链接', $admin->id);
+        $permissions->assignRoles($user->id, [$roleId], '仅授予看板与客户读取', $admin->id, $user->fresh()->permission_version);
+
+        $this->actingAs($user)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee(__('dashboard.metrics.new_customers'))
+            ->assertSee(__('dashboard.metrics.customer_count'))
+            ->assertDontSee('crm-spark', false)
+            ->assertDontSee('crm-trend-card', false)
+            ->assertDontSee('wire:click="export(\'pdf\')"', false)
+            ->assertDontSee('wire:click="export(\'html\')"', false)
+            ->assertDontSee(route('reports.search'), false);
+    }
+
+    public function test_dashboard_zero_delta_is_neutral_and_trend_chart_exposes_localized_series_labels(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-10-15 12:00:00', 'Asia/Shanghai'));
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $institutionId = (int) DB::table('institutions')->value('id');
+        $customer = Customer::query()->create([
+            'code' => 'DASH-FLAT-DELTA',
+            'name' => '持平客户',
+            'source_type' => 'direct',
+            'direct_channel_id' => DirectCustomerChannel::query()->firstOrFail()->id,
+        ]);
+        foreach (['2026-09-20', '2026-10-10'] as $occurredOn) {
+            Order::query()->create([
+                'customer_id' => $customer->id,
+                'institution_id' => $institutionId,
+                'agent_id' => null,
+                'source_type' => 'direct',
+                'project_name' => '持平订单',
+                'amount_krw' => 500000,
+                'completed_on' => $occurredOn,
+                'occurred_on' => $occurredOn,
+                'completed_at' => CarbonImmutable::parse($occurredOn.' 10:00:00', 'Asia/Shanghai'),
+                'completion_precision' => 'datetime',
+                'owner_id' => $admin->id,
+                'record_status' => 'active',
+                'status' => 'completed',
+            ]);
+        }
+
+        $html = $this->actingAs($admin)->get(route('dashboard'))
+            ->assertOk()
+            ->assertDontSee('crm-spark', false)
+            ->assertSee('data-series-labels="'.e(json_encode([__('dashboard.panels.revenue_krw'), __('dashboard.panels.orders_count')], JSON_UNESCAPED_UNICODE)).'"', false)
+            ->getContent();
+
+        $this->assertMatchesRegularExpression('/<span class="crm-delta\s*">\s*'.preg_quote(__('dashboard.metrics.period_change'), '/').'\s*(?:<!--.*?-->\s*)*0\.00%\s*(?:<!--.*?-->\s*)*<\/span>/us', $html);
+        $this->assertDoesNotMatchRegularExpression('/is-positive">\s*'.preg_quote(__('dashboard.metrics.period_change'), '/').'\s*(?:<!--.*?-->\s*)*<b>↑<\/b>\s*0\.00%/us', $html);
+    }
+
+    public function test_dashboard_settlement_progress_clamps_negative_carry_and_links_to_period_end(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-10-20 12:00:00', 'Asia/Shanghai'));
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $typeId = AgentTypeCode::query()->firstOrFail()->id;
+        $positiveAgent = Agent::query()->create([
+            'agent_type_code_id' => $typeId,
+            'code' => 'SETTLE-POS',
+            'name' => '正向代理商',
+            'cooperation_status' => 'active',
+        ]);
+        $negativeAgent = Agent::query()->create([
+            'agent_type_code_id' => $typeId,
+            'code' => 'SETTLE-NEG',
+            'name' => '负结转代理商',
+            'cooperation_status' => 'active',
+        ]);
+        $run = SettlementRun::query()->create([
+            'period_start' => '2026-09-01',
+            'period_end' => '2026-09-30',
+            'trigger_source' => 'manual',
+            'status' => 'completed',
+            'total_agents' => 2,
+        ]);
+        Settlement::query()->create([
+            'settlement_run_id' => $run->id,
+            'agent_id' => $positiveAgent->id,
+            'period_start' => '2026-09-01',
+            'period_end' => '2026-09-30',
+            'total_commission_krw' => 100000,
+            'status' => 'settled',
+            'settled_on' => '2026-10-05',
+            'generation_status' => 'generated',
+            'snapshot' => ['test' => true],
+        ]);
+        Settlement::query()->create([
+            'settlement_run_id' => $run->id,
+            'agent_id' => $negativeAgent->id,
+            'period_start' => '2026-09-01',
+            'period_end' => '2026-09-30',
+            'total_commission_krw' => -40000,
+            'status' => 'approved',
+            'settled_on' => null,
+            'generation_status' => 'generated',
+            'snapshot' => ['test' => true],
+        ]);
+
+        $this->actingAs($admin);
+        $snapshot = app(DashboardService::class)
+            ->snapshot(app(DashboardRangeFactory::class)->make('month'), true)
+            ->toArray();
+        $progress = $snapshot['panels']['settlement_progress'];
+
+        $this->assertSame(100.0, $progress['percentage']);
+        $this->assertSame(100000, $progress['positive_expected_amount']);
+        $this->assertSame(-40000, $progress['negative_carry_amount']);
+        $this->assertSame(60000, $progress['expected_amount']);
+
+        $this->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('href="'.e(route('settlements.index', ['selectedPeriodEnd' => '2026-09-30'])).'"', false)
+            ->assertSee('100.0%')
+            ->assertSee('-40,000')
+            ->assertSee(__('dashboard.panels.negative_carry_fee'));
+    }
+
+    public function test_dashboard_export_omits_duplicate_active_customers_when_completed_customers_exists(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $this->actingAs($admin);
+        $snapshot = app(DashboardService::class)
+            ->snapshot(app(DashboardRangeFactory::class)->make('month'), true)
+            ->toArray();
+        $snapshot['locale'] = 'zh_CN';
+
+        $rendered = view('reports.dashboard-export', [
+            'snapshot' => $snapshot,
+            'pdfRegularFontPath' => null,
+            'pdfBoldFontPath' => null,
+        ])->render();
+
+        $this->assertStringContainsString(__('dashboard.export.metric_labels.completed_customers'), $rendered);
+        $this->assertStringNotContainsString(__('dashboard.export.metric_labels.active_customers'), $rendered);
     }
 }

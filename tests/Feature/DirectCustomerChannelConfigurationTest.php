@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Modules\Audit\Application\Contracts\AuditRecorder;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Application\Data\CustomerProfileData;
@@ -15,6 +16,7 @@ use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
 use App\Modules\Customer\Presentation\Livewire\DirectCustomerChannelConfiguration;
 use App\Modules\Customer\Presentation\Livewire\DirectCustomerForm;
 use App\Modules\Order\Infrastructure\Models\Order;
+use App\Modules\Settlement\Presentation\Livewire\DirectCustomerConfiguration;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -129,6 +131,39 @@ class DirectCustomerChannelConfigurationTest extends TestCase
         }
         $this->assertSame(8, DirectCustomerChannel::query()->count());
         $this->assertTrue($channel->fresh()->is_active);
+    }
+
+    public function test_channel_only_role_can_manage_channels_without_seeing_rate_configuration(): void
+    {
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'direct_channel_only',
+            '直客渠道配置专员',
+            '',
+            ['config.direct_channels.manage' => ['none']],
+            '仅管理直客渠道',
+            $this->admin->id,
+        );
+        $channelManager = User::factory()->create();
+        $permissions->assignRoles(
+            $channelManager->id,
+            [$roleId],
+            '授予直客渠道配置权限',
+            $this->admin->id,
+            $channelManager->fresh()->permission_version,
+        );
+
+        $this->actingAs($channelManager)
+            ->get(route('configuration.direct-customer'))
+            ->assertOk()
+            ->assertSeeLivewire(DirectCustomerChannelConfiguration::class)
+            ->assertSee('微信')
+            ->assertDontSee('保存提成规则');
+
+        Livewire::test(DirectCustomerConfiguration::class)
+            ->call('saveRate')
+            ->assertForbidden();
     }
 
     public function test_permission_is_rechecked_when_a_previously_mounted_admin_component_is_used_by_another_role(): void

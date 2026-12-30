@@ -4,7 +4,7 @@
 ])
 
 <flux:button
-    {{ $attributes->class(['shrink-0 self-start']) }}
+    {{ $attributes->class(['shrink-0 self-start scroll-mt-20']) }}
     :href="$href"
     data-page-back
     data-page-back-path="{{ parse_url($href, PHP_URL_PATH) }}"

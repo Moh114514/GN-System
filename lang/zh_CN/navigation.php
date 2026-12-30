@@ -65,7 +65,7 @@ return [
     'language' => '语言 / 언어',
     'logout' => '退出登录',
     'test_identity' => '测试身份',
-    'impersonation_inactive_short' => '未启用',
+    'impersonation_inactive_short' => '模拟身份：未启用',
     'impersonation_active_short' => ':name',
     'impersonation_owner' => '真实账号：:name',
     'impersonation_active_menu' => '当前模拟：:name',

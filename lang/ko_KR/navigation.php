@@ -65,7 +65,7 @@ return [
     'language' => '언어',
     'logout' => '로그아웃',
     'test_identity' => '테스트 신원',
-    'impersonation_inactive_short' => '사용 안 함',
+    'impersonation_inactive_short' => '테스트 계정: 미사용',
     'impersonation_active_short' => ':name',
     'impersonation_owner' => '실제 계정: :name',
     'impersonation_active_menu' => '현재 시뮬레이션: :name',

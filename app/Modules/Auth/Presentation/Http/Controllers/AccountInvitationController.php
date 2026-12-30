@@ -21,9 +21,11 @@ final class AccountInvitationController extends Controller
 
     public function create(Request $request, string $token): Response
     {
-        $user = $this->resolveUser((string) $request->query('email'), $token);
+        $user = $this->findValidUser((string) $request->query('email'), $token);
 
-        abort_unless(in_array($user->invitation_status, ['pending', 'sent', 'failed'], true), 404);
+        if (! $user instanceof User || ! in_array($user->invitation_status, ['pending', 'sent', 'failed'], true)) {
+            return response()->view('pages::auth.invalid-link', [], Response::HTTP_GONE);
+        }
 
         return $this->renderForUser($user, 'pages::auth.account-invitation', [
             'token' => $token,
@@ -70,14 +72,23 @@ final class AccountInvitationController extends Controller
         ]);
     }
 
-    private function resolveUser(string $email, string $token): User
+    private function findValidUser(string $email, string $token): ?User
     {
         $user = Password::broker(config('fortify.passwords'))->getUser([
             'email' => mb_strtolower(trim($email)),
         ]);
 
+        if (! $user instanceof User || ! Password::broker(config('fortify.passwords'))->tokenExists($user, $token)) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    private function resolveUser(string $email, string $token): User
+    {
+        $user = $this->findValidUser($email, $token);
         abort_unless($user instanceof User, 404);
-        abort_unless(Password::broker(config('fortify.passwords'))->tokenExists($user, $token), 404);
 
         return $user;
     }

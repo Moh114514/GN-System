@@ -27,6 +27,85 @@ class LocalizationCompletenessTest extends TestCase
         }
     }
 
+    public function test_chinese_and_korean_json_catalogs_have_identical_keys(): void
+    {
+        $chinesePath = lang_path('zh_CN.json');
+        $koreanPath = lang_path('ko_KR.json');
+        $this->assertFileExists($chinesePath);
+        $this->assertFileExists($koreanPath);
+
+        $chinese = json_decode(File::get($chinesePath), true, 512, JSON_THROW_ON_ERROR);
+        $korean = json_decode(File::get($koreanPath), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertIsArray($chinese);
+        $this->assertIsArray($korean);
+
+        $chineseKeys = array_keys($chinese);
+        $koreanKeys = array_keys($korean);
+        sort($chineseKeys);
+        sort($koreanKeys);
+
+        $this->assertSame($chineseKeys, $koreanKeys, 'Translation key mismatch between zh_CN.json and ko_KR.json');
+    }
+
+    public function test_blade_static_translation_keys_resolve_in_both_locales(): void
+    {
+        $arrayKeys = [
+            'imports.statuses.*',
+            'imports.stages.*',
+            'search.page.exports.statuses',
+            'dashboard.export.metric_labels',
+            'dashboard.export.chart_labels',
+        ];
+        $missing = [];
+        $pattern = '/(?<![A-Za-z0-9_])(?:__|@lang)\(\s*([\'"])((?:\\\\.|(?!\1).)+)\1\s*(?:,|\))/';
+
+        foreach (File::allFiles(resource_path('views')) as $file) {
+            if (! str_ends_with($file->getFilename(), '.blade.php')) {
+                continue;
+            }
+            $contents = File::get($file->getPathname());
+            if (! preg_match_all($pattern, $contents, $matches, PREG_SET_ORDER)) {
+                continue;
+            }
+
+            foreach ($matches as $match) {
+                $key = stripcslashes($match[2]);
+                if (str_contains($key, '$') || str_ends_with($key, '.') || $this->isAllowedArrayKey($key, $arrayKeys)) {
+                    continue;
+                }
+                if (str_contains($contents, "'{$key}'.") || str_contains($contents, "\"{$key}\".")) {
+                    continue;
+                }
+
+                foreach (['zh_CN', 'ko_KR'] as $locale) {
+                    $resolved = trans($key, [], $locale);
+                    if (! is_string($resolved) || $resolved === $key) {
+                        $missing[] = sprintf('%s [%s] %s', $file->getRelativePathname(), $locale, $key);
+                    }
+                }
+            }
+        }
+
+        $missing = array_values(array_unique($missing));
+        $this->assertSame([], $missing, "Missing static Blade translation keys:\n".implode("\n", $missing));
+    }
+
+    /** @param list<string> $allowlist */
+    private function isAllowedArrayKey(string $key, array $allowlist): bool
+    {
+        foreach ($allowlist as $allowed) {
+            if (str_ends_with($allowed, '.*')) {
+                if (str_starts_with($key, substr($allowed, 0, -1))) {
+                    return true;
+                }
+            } elseif ($key === $allowed) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     #[DataProvider('userFacingSourceDirectories')]
     public function test_user_facing_sources_do_not_contain_fixed_chinese_copy(string $directory): void
     {

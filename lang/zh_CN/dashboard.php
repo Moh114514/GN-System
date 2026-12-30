@@ -106,6 +106,7 @@ return [
         'updated_at' => '数据更新于',
         'no_tasks' => '今天没有待办提醒',
         'missing_occurred_on' => '有 :orders 笔已完成订单缺少消费日期（金额合计 ₩ :amount），未计入经营统计，请在订单管理中核查。',
+        'negative_carry_fee' => '负余额结转',
     ],
     'statuses' => [
         'repeat' => '复购',

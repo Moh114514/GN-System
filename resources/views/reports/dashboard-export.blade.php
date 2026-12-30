@@ -37,6 +37,9 @@
 <body>
     <?php
         $metricLabels = array_intersect_key(__('dashboard.export.metric_labels'), $snapshot['metrics']);
+        if (array_key_exists('completed_customers', $metricLabels)) {
+            unset($metricLabels['active_customers']);
+        }
         $chartLabels = array_intersect_key(__('dashboard.export.chart_labels'), $snapshot['charts']);
     ?>
     <h1>GN-System {{ __('dashboard.export.title') }}</h1>

@@ -23,20 +23,23 @@
     @else
         @php
             $agentResults = $results['agents'];
-            $total = $results['customers']['total']
-                + $results['orders']['total']
+            $total = ($canViewCustomers ? $results['customers']['total'] : 0)
+                + ($canViewOrders ? $results['orders']['total'] : 0)
                 + ($agentResults['total'] ?? 0);
         @endphp
 
         <p class="mb-4 text-sm text-zinc-500">{{ __('search.summary', ['total' => $total]) }}</p>
 
         <div class="grid gap-4">
+            @if ($canViewCustomers)
             <section class="crm-card">
                 <header class="crm-card-header">
                     <h2>{{ __('search.groups.customers.title') }} <span class="text-zinc-400">({{ $results['customers']['total'] }})</span></h2>
-                    <a class="crm-card-link" href="{{ route('customers.index', ['search' => $query]) }}" wire:navigate>
-                        {{ __('search.groups.customers.view_all') }} <span>›</span>
-                    </a>
+                    @if ($canViewOfflineCustomers)
+                        <a class="crm-card-link" href="{{ route('customers.index', ['search' => $query]) }}" wire:navigate>
+                            {{ __('search.groups.customers.view_all') }} <span>›</span>
+                        </a>
+                    @endif
                 </header>
                 <div class="crm-table-wrap">
                     <table class="crm-table" aria-label="{{ __('search.aria.customers_table') }}">
@@ -58,13 +61,17 @@
                     </table>
                 </div>
             </section>
+            @endif
 
+            @if ($canViewOrders)
             <section class="crm-card">
                 <header class="crm-card-header">
                     <h2>{{ __('search.groups.orders.title') }} <span class="text-zinc-400">({{ $results['orders']['total'] }})</span></h2>
-                    <a class="crm-card-link" href="{{ route('reports.search', ['projectName' => $query]) }}" wire:navigate>
-                        {{ __('search.groups.orders.view_all') }} <span>›</span>
-                    </a>
+                    @if ($canQueryReports)
+                        <a class="crm-card-link" href="{{ route('reports.search', ['projectName' => $query]) }}" wire:navigate>
+                            {{ __('search.groups.orders.view_all') }} <span>›</span>
+                        </a>
+                    @endif
                 </header>
                 <div class="crm-table-wrap">
                     <table class="crm-table" aria-label="{{ __('search.aria.orders_table') }}">
@@ -87,6 +94,7 @@
                     </table>
                 </div>
             </section>
+            @endif
 
             @if ($agentResults !== null)
                 <section class="crm-card">

@@ -243,7 +243,7 @@
             <p class="mt-2 text-sm text-zinc-500">{{ __('settlements.late.detail.no_adjustments') }}</p>
         @else
             <div class="crm-table-wrap mt-3"><table class="crm-table"><thead><tr>
-                <th>#</th><th>Key</th><th>Kind</th><th>{{ __('settlements.late.detail.revision') }}</th><th>{{ __('settlements.late.detail.target') }}</th><th>{{ __('settlements.late.detail.consumption') }}/{{ __('settlements.late.detail.commission') }}</th><th>{{ __('settlements.late.detail.reason') }}</th>
+                <th>#</th><th>{{ __('settlements.late.table.key') }}</th><th>{{ __('settlements.late.table.kind') }}</th><th>{{ __('settlements.late.detail.revision') }}</th><th>{{ __('settlements.late.detail.target') }}</th><th>{{ __('settlements.late.detail.consumption') }}/{{ __('settlements.late.detail.commission') }}</th><th>{{ __('settlements.late.detail.reason') }}</th>
             </tr></thead><tbody>
                 @foreach ($detail['adjustments'] as $adjustment)
                     <tr data-test="late-adjustment-{{ $adjustment['id'] }}">

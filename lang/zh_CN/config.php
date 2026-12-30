@@ -218,11 +218,12 @@ return [
     'data_maintenance' => [
         'title' => '数据导入与迁移',
         'description' => '集中处理系统基础配置和历史业务数据。首次迁移时，请先完成基础配置导入，再进行历史数据迁移。',
-        'reference_import' => ['title' => '基础配置导入', 'description' => '批量导入机构、字典、政策等级、费率、代理商和等级分配。建议在历史数据迁移前先完成此步骤。', 'action' => '进入基础配置导入'],
+        'reference_import' => ['title' => '基础配置导入', 'description' => '支持批量导入 7 类基础配置模板：代理类型、机构、政策体系、政策等级、推广费率、代理商、等级分配。施术项目与翻译语种请前往「机构、字典与系统参数」维护。建议在历史数据迁移前先完成此步骤。', 'action' => '进入基础配置导入'],
         'historical_import' => ['title' => '历史数据迁移', 'description' => '导入历史客户、代理商、订单、跟进、推广费和月结等业务数据。系统会先检查基础数据、文件结构、重复项和异常记录。', 'action' => '进入历史数据迁移'],
     ],
-    'settings_heading' => ['back' => '返回总览', 'title' => '设置', 'description' => '管理个人资料和账户设置'],
+    'settings_heading' => ['back' => '返回总览', 'back_to_access' => '返回业务访问', 'title' => '设置', 'description' => '管理个人资料和账户设置'],
     'agent' => [
+        'inactive_institution_suffix' => '（已停用）',
         'back' => '返回配置中心', 'eyebrow' => '配置中心 · 代理商配置', 'title' => '代理商与推广费配置', 'description' => '配置类型、政策等级和按月生效的机构费率；历史月份与推广费快照不会被改写。',
         'type_heading' => '代理商类型代码', 'policy_heading' => '政策体系', 'grade_heading' => '政策等级', 'rate_heading' => '等级机构费率', 'override_heading' => '代理商特批',
         'code' => '代码', 'name' => '名称', 'description_label' => '说明', 'policy_name' => '政策体系名称', 'view_sort' => '查看排序', 'system' => '体系', 'grade' => '等级', 'sort_order' => '排序', 'status' => '状态', 'institution' => '机构', 'agent' => '代理商', 'institution_scope' => '机构范围', 'rate' => '费率', 'effective_month' => '生效月', 'rate_bps' => '费率基点（100点=1%）', 'override_reason' => '特批原因', 'default_month_effective' => '默认本月生效：:month',

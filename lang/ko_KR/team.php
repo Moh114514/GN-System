@@ -43,6 +43,7 @@ return [
     'agent_customer_pool_total' => '에이전트 고객 풀 합계',
     'agent_rank' => '순위',
     'agent' => '에이전트',
+    'agents' => '에이전트',
     'customers_converted' => '거래 고객',
     'orders' => '주문 수',
     'view_orders' => '주문 보기',

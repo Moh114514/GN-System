@@ -16,6 +16,18 @@
         </div>
     </section>
 
+    @if ($periodUnavailableNotice)
+        <div class="mb-6 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="settlement-period-unavailable-notice">
+            {{ __('settlements.reconciliation.period_unavailable') }}
+        </div>
+    @endif
+
+    @if ($selectionChangedNotice)
+        <div class="mb-6 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="settlement-selection-changed-notice">
+            {{ __('settlements.reconciliation.selection_changed') }}
+        </div>
+    @endif
+
     @if (! empty($inspection))
         <section class="mb-6 space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900" data-test="settlement-inspection-panel">
             <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
@@ -206,7 +218,7 @@
         <section class="mb-6 space-y-4 rounded-2xl border border-amber-300 bg-amber-50 p-5 shadow-sm dark:border-amber-800 dark:bg-amber-950/30" data-test="settlement-confirm-panel" x-data x-init="$el.scrollIntoView({ block: 'start' })">
             <div class="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                    <h3 class="text-lg font-semibold">{{ __('settlements.reconciliation.confirm.title', ['action' => __('settlements.reconciliation.actions.'.$pendingAction), 'count' => count($pendingPreview['rows'])]) }}</h3>
+                    <h3 class="text-lg font-semibold">{{ __('settlements.reconciliation.confirm.title', ['action' => __('settlements.reconciliation.actions.'.$pendingAction), 'count' => count($pendingPreview['rows'])]) }}@if (! empty($pendingPreview['period_end'] ?? $selectedPeriodEnd)) · {{ $pendingPreview['period_end'] ?? $selectedPeriodEnd }}@endif</h3>
                     <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ __('settlements.reconciliation.confirm.scope_hint') }}</p>
                     <p class="mt-1 text-xs text-zinc-500">{{ __('settlements.reconciliation.confirm.expires_at', ['time' => \Carbon\CarbonImmutable::parse($pendingPreview['expires_at'])->format('Y-m-d H:i:s')]) }}</p>
                 </div>

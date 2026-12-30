@@ -156,6 +156,19 @@ class PhaseSixReportingConfigurationTest extends TestCase
 
         $missing = app(ReportSearch::class)->paginate(['passport' => 'UNKNOWN'], 50, 1);
         $this->assertSame(0, $missing['page']->total);
+
+        $otherCustomer = Customer::query()->create([
+            'code' => 'P6-AGENT-OTHER',
+            'name' => 'Other Customer',
+            'source_agent_id' => $this->agentId,
+            'current_status_id' => (int) CustomerStatus::query()->where('key', 'booked')->value('id'),
+            'owner_id' => $this->user->id,
+        ]);
+        $mismatch = app(ReportSearch::class)->paginate([
+            'customer_id' => $otherCustomer->id,
+            'passport' => 'm123 4567',
+        ], 50, 1);
+        $this->assertSame(0, $mismatch['page']->total);
     }
 
     public function test_report_project_filter_matches_any_order_item_project(): void
@@ -242,6 +255,64 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertSee('개요로 돌아가기')
             ->assertSee('고객')
             ->assertSee('주문 프로젝트');
+
+        $limitedUser = User::factory()->create();
+        DB::table('user_business_roles')->where('user_id', $limitedUser->id)->delete();
+        DB::table('user_permission_overrides')->insert([
+            [
+                'user_id' => $limitedUser->id,
+                'permission_key' => 'search.global.use',
+                'effect' => 'grant',
+                'scope_keys' => json_encode(['own'], JSON_THROW_ON_ERROR),
+                'reason' => 'Global search link permission regression test',
+                'granted_by' => $admin->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'user_id' => $limitedUser->id,
+                'permission_key' => 'offline.customers.view',
+                'effect' => 'grant',
+                'scope_keys' => json_encode(['organization_read'], JSON_THROW_ON_ERROR),
+                'reason' => 'Prerequisite for offline.orders.view in global search test',
+                'granted_by' => $admin->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'user_id' => $limitedUser->id,
+                'permission_key' => 'offline.orders.view',
+                'effect' => 'grant',
+                'scope_keys' => json_encode(['organization_read'], JSON_THROW_ON_ERROR),
+                'reason' => 'Global search orders section without reports.query',
+                'granted_by' => $admin->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+        $this->actingAs($limitedUser)->get(route('global-search', ['q' => 'Phase Six']))
+            ->assertOk()
+            ->assertSee('Phase Six Project')
+            ->assertDontSee(route('reports.search', ['projectName' => 'Phase Six']), false);
+
+        $searchOnlyUser = User::factory()->create();
+        DB::table('user_business_roles')->where('user_id', $searchOnlyUser->id)->delete();
+        DB::table('user_permission_overrides')->insert([
+            'user_id' => $searchOnlyUser->id,
+            'permission_key' => 'search.global.use',
+            'effect' => 'grant',
+            'scope_keys' => json_encode(['own'], JSON_THROW_ON_ERROR),
+            'reason' => 'Global search without customer/order/report permissions',
+            'granted_by' => $admin->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->actingAs($searchOnlyUser)->get(route('global-search', ['q' => 'Phase Six']))
+            ->assertOk()
+            ->assertDontSee('aria-label="'.__('search.aria.customers_table').'"', false)
+            ->assertDontSee('aria-label="'.__('search.aria.orders_table').'"', false)
+            ->assertDontSee(route('customers.index', ['search' => 'Phase Six']), false)
+            ->assertDontSee(route('reports.search', ['projectName' => 'Phase Six']), false);
     }
 
     public function test_query_export_is_private_hashed_retryable_and_expires(): void

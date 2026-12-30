@@ -13,6 +13,12 @@ final readonly class SettlementPermissionAccess
         return $this->access->current()->allows($permission);
     }
 
+    /** @param list<string> $permissions */
+    public function allowsAny(array $permissions): bool
+    {
+        return $this->access->current()->allowsAny($permissions);
+    }
+
     public function authorize(string $permission): void
     {
         $this->access->current()->authorize($permission);

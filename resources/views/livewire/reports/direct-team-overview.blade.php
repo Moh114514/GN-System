@@ -48,7 +48,7 @@
                             <td>{{ number_format($owner['orders']) }}</td>
                             <td>{{ number_format($owner['customers']) }}</td>
                             <td>₩ {{ number_format($owner['amount_krw']) }}</td>
-                            <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', ['sourceTypeFilter' => 'direct', 'ownerIdFilter' => $owner['id'], 'dateField' => 'occurred_on', 'dateFrom' => $snapshot['from'], 'dateTo' => $snapshot['to']]) }}" wire:navigate>{{ __('direct_team.view_orders') }} →</a></td>
+                            <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', ['sourceTypeFilter' => 'direct', 'ownerIdFilter' => $owner['id'], 'statusFilter' => 'completed', 'dateField' => 'occurred_on', 'dateFrom' => $snapshot['from'], 'dateTo' => $snapshot['to']]) }}" wire:navigate>{{ __('direct_team.view_orders') }} →</a></td>
                         </tr>
                     @empty
                         <tr><td colspan="5" class="py-8 text-center text-zinc-500">{{ __('direct_team.empty') }}</td></tr>

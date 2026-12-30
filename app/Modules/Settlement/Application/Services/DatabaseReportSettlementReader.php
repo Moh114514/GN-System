@@ -87,6 +87,8 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
      *   review_amount: int,
      *   pending_amount: int,
      *   expected_amount: int,
+     *   positive_expected_amount: int,
+     *   negative_carry_amount: int,
      *   period_start: string,
      *   period_end: string
      * }
@@ -105,6 +107,8 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
                 'review_amount' => 0,
                 'pending_amount' => 0,
                 'expected_amount' => 0,
+                'positive_expected_amount' => 0,
+                'negative_carry_amount' => 0,
                 'period_start' => $asOf->startOfMonth()->toDateString(),
                 'period_end' => $asOf->endOfMonth()->toDateString(),
             ];
@@ -123,15 +127,20 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
             ->where('status', 'approved')
             ->sum('total_commission_krw');
         $expectedAmount = (int) $settlements->sum('total_commission_krw');
+        $positiveExpectedAmount = (int) $settlements->sum(fn ($s): int => max(0, (int) $s->total_commission_krw));
+        $negativeCarryAmount = (int) $settlements->sum(fn ($s): int => min(0, (int) $s->total_commission_krw));
+        $percentage = $positiveExpectedAmount <= 0
+            ? 0.0
+            : min(100.0, max(0.0, round($settledAmount / $positiveExpectedAmount * 100, 1)));
 
         return [
-            'percentage' => $expectedAmount === 0
-                ? 0.0
-                : round($settledAmount / $expectedAmount * 100, 1),
+            'percentage' => $percentage,
             'settled_amount' => $settledAmount,
             'review_amount' => $reviewAmount,
             'pending_amount' => $pendingAmount,
             'expected_amount' => $expectedAmount,
+            'positive_expected_amount' => $positiveExpectedAmount,
+            'negative_carry_amount' => $negativeCarryAmount,
             'period_start' => $run->period_start->toDateString(),
             'period_end' => $run->period_end->toDateString(),
         ];

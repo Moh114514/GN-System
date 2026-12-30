@@ -43,6 +43,7 @@ return [
     'agent_customer_pool_total' => '代理商客户池总数',
     'agent_rank' => '排名',
     'agent' => '代理商',
+    'agents' => '代理商',
     'customers_converted' => '成交客户',
     'orders' => '订单数',
     'view_orders' => '查看订单',

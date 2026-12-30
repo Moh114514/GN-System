@@ -89,11 +89,34 @@ final class PermissionSurfaceTest extends TestCase
             ->assertOk()
             ->assertSee($visible->name)
             ->assertDontSee('搜索 ALPHA 他人客户')
-            ->assertSee(__('search.groups.orders.empty'))
+            ->assertDontSee('aria-label="'.__('search.aria.orders_table').'"', false)
             ->assertDontSee('aria-label="'.__('search.aria.agents_table').'"', false);
 
         $this->assertStringNotContainsString('SEARCH-ALPHA-OTHER', $response->getContent());
+        $this->assertStringNotContainsString('data-test="auxiliary-nav-group"', $response->getContent());
         $this->assertNull(app(GlobalSearch::class)->search('ALPHA', false)['agents']);
+    }
+
+    public function test_non_admin_with_settlements_view_sees_auxiliary_settlements_navigation(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $user = User::factory()->create();
+        $permissions = app(PermissionManagementGateway::class);
+        $role = $permissions->saveRole(null, 'settlement_viewer', '月结查看角色', '', [
+            'dashboard.view' => ['own'],
+            'settlements.view' => ['organization_read'],
+        ], '验证非超级管理员拥有结算查看权限时可见月结中心导航', $admin->id);
+        $permissions->assignRoles($user->id, [$role], '分配月结查看角色', $admin->id, $user->fresh()->permission_version);
+
+        $response = $this->actingAs($user)
+            ->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-test="auxiliary-nav-group"', false)
+            ->assertSee('data-test="auxiliary-settlements"', false)
+            ->assertDontSee('data-test="auxiliary-reminders"', false)
+            ->assertDontSee('data-test="auxiliary-reports"', false);
+
+        $this->assertStringContainsString('href="'.route('settlements.index').'"', $response->getContent());
     }
 
     public function test_super_admin_can_render_role_permissions_with_configuration_back_link(): void

@@ -6,12 +6,15 @@
     <body
         class="crm-body"
         data-page-navigation-scope="{{ auth()->check() ? hash('sha256', 'gn-page-navigation:'.auth()->id()) : 'guest' }}"
-        x-data="{ sidebarOpen: false }"
-        @keydown.escape.window="sidebarOpen = false"
+        x-data="{ sidebarOpen: false, isMobile: window.matchMedia('(max-width: 1023px)').matches }"
+        x-init="const mq = window.matchMedia('(max-width: 1023px)'); const sync = () => { isMobile = mq.matches; if (!isMobile) sidebarOpen = false; }; sync(); mq.addEventListener('change', sync);"
+        @keydown.escape.window="if (sidebarOpen) { sidebarOpen = false; $nextTick(() => $refs.menuButton?.focus()); }"
     >
         <aside
             class="crm-sidebar"
             :class="{ 'is-open': sidebarOpen }"
+            x-bind:inert="isMobile && !sidebarOpen"
+            x-bind:aria-hidden="(isMobile && !sidebarOpen).toString()"
             aria-label="{{ __('navigation.main') }}"
         >
             <a href="{{ route('dashboard') }}" class="crm-brand" wire:navigate>
@@ -257,7 +260,12 @@
                     </div>
                 @endif
 
-                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'audit.view', 'settlements.view']))
+                @php
+                    $canSeeAuxReminders = $navigationAccess->allowsAny(['reminders.view']);
+                    $canSeeAuxReports = $navigationAccess->allows('reports.query');
+                    $canSeeAuxSettlements = $navigationAccess->allowsAny(['settlements.view']);
+                @endphp
+                @if ($canSeeAuxReminders || $canSeeAuxReports || $canSeeAuxSettlements)
                     @php
                         $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*');
                     @endphp
@@ -268,19 +276,15 @@
                         </button>
                         <div id="auxiliary-subnav" class="crm-subnav-collapse {{ $auxiliaryNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $auxiliaryNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $auxiliaryNavigationActive) inert @endif x-bind:inert="!open" data-test="auxiliary-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'settlements.view']))
-                                    @if ($navigationAccess->allowsAny(['reminders.view']))
+                                @if ($canSeeAuxReminders)
 <a href="{{ route('reminders.index') }}" class="crm-subnav-item {{ request()->routeIs('reminders.*') ? 'is-active' : '' }}" data-test="auxiliary-reminders" wire:navigate>{{ __('navigation.reminders') }}</a>
 @endif
-                                    @if ($navigationAccess->allows('reports.query'))
+                                @if ($canSeeAuxReports)
 <a href="{{ route('reports.search') }}" class="crm-subnav-item {{ request()->routeIs('reports.search', 'reports.exports.*') ? 'is-active' : '' }}" data-test="auxiliary-reports" wire:navigate>{{ __('navigation.reports') }}</a>
 @endif
-                                @endif
-                                @if ($isSuperAdmin)
-                                    @if ($navigationAccess->allowsAny(['settlements.view']))
+                                @if ($canSeeAuxSettlements)
 <a href="{{ route('settlements.index') }}" class="crm-subnav-item {{ request()->routeIs('settlements.*') ? 'is-active' : '' }}" data-test="auxiliary-settlements" wire:navigate>{{ __('navigation.settlements') }}</a>
 @endif
-                                @endif
                             </div></div>
                         </div>
                     </div>
@@ -303,6 +307,7 @@
         <button
             type="button"
             class="crm-scrim"
+            tabindex="-1"
             :class="{ 'is-visible': sidebarOpen }"
             @click="sidebarOpen = false"
             aria-label="{{ __('navigation.close_nav') }}"
@@ -323,6 +328,8 @@
                 <button
                     type="button"
                     class="crm-icon-button crm-menu-button"
+                    x-ref="menuButton"
+                    :aria-expanded="sidebarOpen.toString()"
                     @click="sidebarOpen = true"
                     aria-label="{{ __('navigation.open_nav') }}"
                 >

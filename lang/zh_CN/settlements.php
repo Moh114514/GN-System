@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'title' => '月结中心',
     'rate_sources' => [
         'grade_institution_rule' => '等级机构费率规则',
         'agent_global_override' => '代理商全机构特批',
@@ -8,7 +9,7 @@ return [
         'historical_import' => '已确认的历史导入快照',
     ],
     'bd_commission' => [
-        'title' => 'BD绩效与提成', 'back' => '返回Dashboard', 'eyebrow' => '线下渠道 · BD绩效与提成',
+        'title' => 'BD绩效与提成', 'back' => '返回总览', 'eyebrow' => '线下渠道 · BD绩效与提成',
         'description' => '按订单发生日期和不可变业务归属快照汇总季度提成。当前版本默认以订单金额 KRW 为基数，按版本化基点费率计算。',
         'quarter' => '季度起始日', 'preview' => '季度预览', 'generate' => '正式生成', 'preview_title' => '季度预览',
         'item_count' => '订单数', 'basis' => '提成基数', 'adjustment' => '人工调整', 'total' => '提成合计',
@@ -453,6 +454,8 @@ return [
     'failure_fallbacks' => ['agent_code' => '未知', 'agent_name' => '代理商不存在或已删除'],
     'reconciliation' => [
         'title' => '月结核对与更新',
+        'selection_changed' => '勾选范围已变更，请重新预览后再提交。',
+        'period_unavailable' => '所选周期当前无可见记录或不在您的查看范围内。',
         'description' => '只读核对本期订单、推广费、差额和批次状态；正式写入只处理明确勾选并通过预览的代理商。',
         'check' => '检查并更新',
         'checking' => '正在检查本期数据…',
@@ -677,6 +680,10 @@ return [
     ],
     'late' => [
         'back' => '返回月结中心',
+        'table' => [
+            'key' => '防重键',
+            'kind' => '类型',
+        ],
         'title' => '已结清漏单核查与补结',
         'description' => '只读核查已结清月份的订单覆盖情况；个案写入与补结默认关闭，需授权后启用。',
         'inspect' => '检查已结清月份',

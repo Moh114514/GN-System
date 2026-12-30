@@ -20,7 +20,7 @@
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('team.title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('team.description') }}</p>
         </div>
-        <div class="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-end">
+        <div class="mt-4 flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-end">
             @if ($snapshot['is_global'] && $snapshot['bd_managers'] !== [])
             <div class="w-full sm:w-72">
                 <flux:select wire:model.live="bdManagerId" :label="__('team.bd_filter')" data-test="team-overview-bd-manager">
@@ -31,10 +31,9 @@
                 </flux:select>
             </div>
             @endif
-            <label class="block text-sm font-medium text-zinc-600 dark:text-zinc-300">
-                <span class="mb-1 block">{{ __('team.month_filter') }}</span>
-                <input type="month" wire:model.live="month" value="{{ $month }}" class="w-full rounded-lg border-zinc-300 bg-white text-sm shadow-sm dark:border-zinc-700 dark:bg-zinc-900 sm:w-44" data-test="team-overview-month" />
-            </label>
+            <div class="w-full sm:w-44">
+                <flux:input type="month" wire:model.live="month" :label="__('team.month_filter')" data-test="team-overview-month" />
+            </div>
             @if ($snapshot['is_global'] || count($groups) > 1)
             <div class="w-full sm:w-72">
                 <flux:select wire:model.live="groupId" :label="__('team.group_selector')">
@@ -118,7 +117,21 @@
                                 <td>{{ number_format($agent['customers']) }}</td>
                                 <td>{{ number_format($agent['orders']) }}</td>
                                 <td>₩ {{ number_format($agent['amount_krw']) }}</td>
-                                <td>@if ($agent['can_view_agent'])<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', ['agentFilter' => $agent['id'], 'sourceTypeFilter' => 'agent', 'dateField' => 'occurred_on', 'dateFrom' => $selectedGroup['period_from'], 'dateTo' => $selectedGroup['period_to']]) }}" wire:navigate>{{ __('team.view_orders') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
+                                @php
+                                    $orderDrilldownParams = [
+                                        'agentFilter' => $agent['id'],
+                                        'sourceTypeFilter' => 'agent',
+                                        'statusFilter' => 'completed',
+                                        'dateField' => 'occurred_on',
+                                        'dateFrom' => $selectedGroup['period_from'],
+                                        'dateTo' => $selectedGroup['period_to'],
+                                    ];
+                                    $drilldownGroupId = $agent['business_group_id'] ?? $selectedGroup['id'] ?? null;
+                                    if ($drilldownGroupId !== null && $drilldownGroupId !== '') {
+                                        $orderDrilldownParams['businessGroupFilter'] = $drilldownGroupId;
+                                    }
+                                @endphp
+                                <td>@if ($agent['can_view_agent'])<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', $orderDrilldownParams) }}" wire:navigate>{{ __('team.view_orders') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
                             </tr>
                         @empty
                             <tr><td colspan="7" class="py-8 text-center text-zinc-500">{{ __('team.empty_agents') }}</td></tr>
@@ -195,7 +208,7 @@
                                 <td>{{ number_format($group['pending_reminders']) }}</td>
                                 <td><span class="crm-pill {{ $group['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($group['overdue_reminders']) }}</span></td>
                                 <td>{{ $group['has_attention'] ? __('team.needs_attention') : __('team.normal') }}</td>
-                                <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('team-overview.index', ['groupId' => $group['id']]) }}" wire:navigate>{{ __('team.view_group') }} →</a></td>
+                                <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('team-overview.index', ['groupId' => $group['id'], 'month' => $month]) }}" wire:navigate>{{ __('team.view_group') }} →</a></td>
                             </tr>
                         @empty
                             <tr><td colspan="9" class="py-8 text-center text-zinc-500">{{ __('team.empty_groups') }}</td></tr>

@@ -155,7 +155,9 @@
                 </section>
 
                 <div class="flex justify-end gap-2">
-                    <flux:button type="button" wire:click="saveDraft" variant="ghost" wire:loading.attr="disabled">{{ __('orders.registration.save_draft') }}</flux:button>
+                    @if ($canManageDrafts)
+                        <flux:button type="button" wire:click="saveDraft" variant="ghost" wire:loading.attr="disabled">{{ __('orders.registration.save_draft') }}</flux:button>
+                    @endif
                     <flux:modal.close>
                         <flux:button type="button" variant="ghost">{{ __('orders.registration.cancel') }}</flux:button>
                     </flux:modal.close>

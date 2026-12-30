@@ -52,6 +52,8 @@ class CustomerOrderRegistration extends Component
     /** @var array<string, mixed>|null */
     public ?array $successResult = null;
 
+    public bool $canManageDrafts = false;
+
     public function mount(
         int $customerId,
         CustomerOrderRegistrationWorkspace $workspace,
@@ -60,6 +62,10 @@ class CustomerOrderRegistration extends Component
         $this->customerId = $customerId;
         $this->setDefaultInstitution($workspace->context($customerId));
         $this->submissionKey = (string) Str::uuid();
+        $this->canManageDrafts = $workspace->canManageDrafts($customerId);
+        if (! $this->canManageDrafts) {
+            return;
+        }
         $draft = $drafts->latestOpen($customerId);
         if ($draft !== null) {
             $this->submissionKey = $draft['id'];

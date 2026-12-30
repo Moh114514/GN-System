@@ -83,6 +83,10 @@ class SettlementCenter extends Component
 
     public ?int $detailAgentId = null;
 
+    public bool $selectionChangedNotice = false;
+
+    public bool $periodUnavailableNotice = false;
+
     /** @var array<string, array<string, string>> */
     protected array $queryString = [
         'selectedPeriodEnd' => ['except' => ''],
@@ -111,20 +115,37 @@ class SettlementCenter extends Component
                 ->latest('period_end')
                 ->first();
             $this->selectedPeriodEnd = $latestRun?->period_end?->toDateString() ?? '';
+        } else {
+            $isValidDate = $this->isValidPeriodEnd($this->selectedPeriodEnd);
+            $exists = $isValidDate && SettlementRun::query()
+                ->whereDate('period_end', $this->selectedPeriodEnd)
+                ->when(! $scope->canReadOrganizationWide(), fn ($query) => $query->whereHas(
+                    'settlements', fn ($settlements) => $settlements->whereIn('agent_id', $scope->agentIds()),
+                ))
+                ->exists();
+            if (! $exists) {
+                $this->periodUnavailableNotice = true;
+            }
         }
     }
 
     public function updatedSelectedPeriodEnd(): void
     {
+        $this->periodUnavailableNotice = false;
         $this->collapsedRunIds = [];
         $this->previewResults = [];
         $this->resetInspectionState();
     }
 
+    public function updatedSelectedAgents(): void
+    {
+        $this->invalidateNormalPreview();
+    }
+
     public function inspect(SettlementReconciliationService $reconciliation): void
     {
         try {
-            $run = $this->selectedPeriodEnd === ''
+            $run = $this->selectedPeriodEnd === '' || ! $this->isValidPeriodEnd($this->selectedPeriodEnd)
                 ? null
                 : SettlementRun::query()->whereDate('period_end', $this->selectedPeriodEnd)->first();
             $this->inspection = $reconciliation->inspectPeriod($this->selectedPeriodEnd, $run?->id);
@@ -134,6 +155,7 @@ class SettlementCenter extends Component
             $this->operationResult = [];
             $this->operationId = null;
             $this->detailAgentId = null;
+            $this->selectionChangedNotice = false;
         } catch (DomainException|AuthorizationException $exception) {
             $this->flashOperationFailure($exception);
         }
@@ -154,11 +176,13 @@ class SettlementCenter extends Component
             }
         }
         $this->selectedAgents = $ids;
+        $this->invalidateNormalPreview();
     }
 
     public function clearSelection(): void
     {
         $this->selectedAgents = [];
+        $this->invalidateNormalPreview();
     }
 
     public function toggleDetail(int $agentId): void
@@ -180,6 +204,7 @@ class SettlementCenter extends Component
             $this->operationRetryOriginalOperationId = null;
             $this->operationRetryItemIds = [];
             $this->detailAgentId = null;
+            $this->selectionChangedNotice = false;
         } catch (DomainException|AuthorizationException $exception) {
             $this->flashOperationFailure($exception);
         }
@@ -201,6 +226,24 @@ class SettlementCenter extends Component
     {
         if ($this->pendingPreview === null || $this->pendingRequestId === '') {
             return;
+        }
+        if ($this->operationRetryOriginalOperationId === null) {
+            $previewAgentIds = array_values(array_unique(array_map(
+                static fn (array $row): int => (int) ($row['agent_id'] ?? $row['row']['agent_id'] ?? 0),
+                array_filter($this->pendingPreview['rows'] ?? [], 'is_array'),
+            )));
+            sort($previewAgentIds);
+            $currentAgentIds = array_values(array_unique(array_map(
+                'intval',
+                array_filter($this->selectedAgents, static fn ($id): bool => is_numeric($id) && (int) $id > 0),
+            )));
+            sort($currentAgentIds);
+            if ($previewAgentIds !== $currentAgentIds) {
+                $this->invalidateNormalPreview();
+                Flux::toast(variant: 'warning', text: __('settlements.reconciliation.selection_changed'));
+
+                return;
+            }
         }
         $tokens = [];
         foreach ($this->pendingPreview['rows'] ?? [] as $row) {
@@ -364,6 +407,25 @@ class SettlementCenter extends Component
         }));
     }
 
+    private function invalidateNormalPreview(): void
+    {
+        if ($this->operationRetryOriginalOperationId !== null || $this->pendingPreview === null) {
+            return;
+        }
+        $this->pendingAction = null;
+        $this->pendingPreview = null;
+        $this->pendingRequestId = '';
+        $this->operationReason = '';
+        $this->operationConfirmed = false;
+        $this->selectionChangedNotice = true;
+    }
+
+    private function isValidPeriodEnd(string $periodEnd): bool
+    {
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $periodEnd) === 1
+            && checkdate((int) substr($periodEnd, 5, 2), (int) substr($periodEnd, 8, 2), (int) substr($periodEnd, 0, 4));
+    }
+
     private function resetInspectionState(): void
     {
         $this->inspection = [];
@@ -379,6 +441,7 @@ class SettlementCenter extends Component
         $this->operationRetryOriginalOperationId = null;
         $this->operationRetryItemIds = [];
         $this->detailAgentId = null;
+        $this->selectionChangedNotice = false;
     }
 
     private function isPermissionFailure(Throwable $exception): bool
@@ -417,6 +480,7 @@ class SettlementCenter extends Component
         $this->operationRetryOriginalOperationId = null;
         $this->operationRetryItemIds = [];
         $this->detailAgentId = null;
+        $this->selectionChangedNotice = false;
     }
 
     public function preview(SettlementCalculationService $calculation, SettlementReadScope $scope, BusinessClock $clock, SettlementPermissionAccess $access): void
@@ -592,12 +656,18 @@ class SettlementCenter extends Component
             ->sortByDesc(static fn (object $period): string => $period->period_end->toDateString())
             ->values();
         $availablePeriodEnds = $availablePeriods->map(static fn (object $period): string => $period->period_end->toDateString());
-        if (! $availablePeriodEnds->contains($this->selectedPeriodEnd)) {
+        if (! $this->periodUnavailableNotice && ! $availablePeriodEnds->contains($this->selectedPeriodEnd)) {
             $this->selectedPeriodEnd = $availablePeriodEnds->first() ?? '';
         }
         $runs = $runsQuery
             ->with(['settlements', 'members.settlement'])
-            ->when($this->selectedPeriodEnd !== '', fn ($query) => $query->whereDate('period_end', $this->selectedPeriodEnd))
+            ->when($this->selectedPeriodEnd !== '', function ($query): void {
+                if ($this->isValidPeriodEnd($this->selectedPeriodEnd)) {
+                    $query->whereDate('period_end', $this->selectedPeriodEnd);
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
+            })
             ->latest('period_end')
             ->limit(24)
             ->get();
@@ -724,7 +794,7 @@ class SettlementCenter extends Component
             'canViewSettlementFailures' => $access->allows('settlements.exceptions.view'),
             'canArchiveSettlementDocuments' => $access->allows('settlements.archive.download'),
             'previewResults' => $this->previewResults,
-        ]);
+        ])->title(__('settlements.titles.center'));
     }
 
     private function flashStartResult(SettlementRunStartResult $result, string $label): void

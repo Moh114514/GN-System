@@ -88,7 +88,7 @@ class SettlementServiceProvider extends ServiceProvider
         Route::middleware(['web', 'auth', 'verified', 'configuration.access', 'super-admin.2fa'])->get(
             '/admin/configuration/direct-customer',
             DirectCustomerConfiguration::class,
-        )->name('configuration.direct-customer')->middleware('permission:config.direct_commission_rates.manage');
+        )->name('configuration.direct-customer')->middleware('permission:config.direct_commission_rates.manage,config.direct_channels.manage');
         Route::middleware(['web', 'auth', 'verified', 'super-admin.2fa'])->group(function (): void {
             Route::get('/direct-commissions', DirectCustomerCommissionCenter::class)->name('direct-commissions.index')->middleware('permission:direct.commissions.view');
         });

@@ -18,6 +18,7 @@ use App\Modules\Report\Application\Services\InstitutionMonthlySalesDetailService
 use App\Modules\Report\Application\Services\InstitutionMonthlySalesService;
 use App\Modules\Report\Application\Services\ReportExportManager;
 use App\Modules\Report\Presentation\Livewire\InstitutionMonthlySales;
+use App\Modules\Report\Presentation\Livewire\InstitutionMonthlySalesDetail;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -625,6 +626,40 @@ class InstitutionMonthlySalesTest extends TestCase
                 route('reports.institution-sales.show', ['institution' => $this->institutionA->id, 'month' => '2026-07']),
                 false,
             );
+    }
+
+    public function test_institution_detail_pagination_switches_rows_on_next_and_previous_page(): void
+    {
+        $customer = $this->customer('分页客户');
+        for ($day = 1; $day <= 21; $day++) {
+            $this->order(
+                $customer,
+                $this->institutionA,
+                $day * 10000,
+                sprintf('2026-08-%02d', $day),
+                'completed',
+                'active',
+            );
+        }
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(InstitutionMonthlySalesDetail::class, [
+            'institution' => $this->institutionA->id,
+            'month' => '2026-08',
+        ])
+            ->assertSet('page', 1)
+            ->assertSee('2026-08-21')
+            ->assertDontSee('2026-08-01');
+
+        $component->call('nextPage')
+            ->assertSet('page', 2)
+            ->assertSee('2026-08-01')
+            ->assertDontSee('2026-08-21');
+
+        $component->call('previousPage')
+            ->assertSet('page', 1)
+            ->assertSee('2026-08-21')
+            ->assertDontSee('2026-08-01');
     }
 
     private function customer(string $name, ?Agent $agent = null): Customer

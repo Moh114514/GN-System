@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'title' => '월별 정산 센터',
     'rate_sources' => [
         'grade_institution_rule' => '등급별 기관 요율 규칙',
         'agent_global_override' => '에이전시 전체 기관 특별 승인',
@@ -223,6 +224,8 @@ return [
     'failure_fallbacks' => ['agent_code' => '알 수 없음', 'agent_name' => '에이전시가 없거나 삭제되었습니다.'],
     'reconciliation' => [
         'title' => '월말 정산 대조 및 갱신',
+        'selection_changed' => '선택 항목이 변경되었습니다. 다시 미리보기 후 제출해 주세요.',
+        'period_unavailable' => '선택한 기간에 표시할 정산 내역이 없거나 조회 권한이 없습니다.',
         'description' => '이번 기간 주문, 프로모션 비용, 차액, 배치 상태를 읽기 전용으로 대조합니다. 공식 쓰기는 명시적으로 선택하고 미리보기를 통과한 에이전시만 처리합니다.',
         'check' => '확인 및 갱신',
         'checking' => '이번 기간 데이터를 확인하는 중…',
@@ -447,6 +450,10 @@ return [
     ],
     'late' => [
         'back' => '월말 정산 센터로 돌아가기',
+        'table' => [
+            'key' => '키',
+            'kind' => '유형',
+        ],
         'title' => '완료 월 누락 주문 확인 및 보충 정산',
         'description' => '완료된 월의 주문 포함 여부를 읽기 전용으로 확인합니다. 보충 정산 쓰기는 기본적으로 꺼져 있습니다.',
         'inspect' => '완료 월 확인',

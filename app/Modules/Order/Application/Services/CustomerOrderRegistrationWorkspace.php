@@ -121,6 +121,18 @@ final readonly class CustomerOrderRegistrationWorkspace
         }
     }
 
+    public function canManageDrafts(int $customerId): bool
+    {
+        $customer = $this->customers->customerForOrder($customerId);
+        $context = $this->access->current();
+
+        return $context->canAccess(
+            AccessContext::businessPrefix((string) $customer['source_type']).'.orders.draft.manage',
+            $customer['owner_id'],
+            $customer['source_agent_id'],
+        );
+    }
+
     public function assertCanSaveDraft(int $customerId): void
     {
         $customer = $this->customers->customerForOrder($customerId);

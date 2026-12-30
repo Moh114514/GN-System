@@ -126,6 +126,7 @@ class DirectCustomerOrderCommissionTest extends TestCase
             ->assertSee('href="'.e(route('orders.index', [
                 'sourceTypeFilter' => 'direct',
                 'ownerIdFilter' => $this->manager->id,
+                'statusFilter' => 'completed',
                 'dateField' => 'occurred_on',
                 'dateFrom' => '2026-09-01',
                 'dateTo' => '2026-09-30',
