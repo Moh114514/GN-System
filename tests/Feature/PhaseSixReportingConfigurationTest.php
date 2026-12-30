@@ -531,7 +531,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertDontSee('演示数据')
             ->assertSee('href="'.e(route('reports.search', ['dateField' => 'occurred_on', 'dateFrom' => '2026-07-01', 'dateTo' => '2026-07-30'])).'"', false)
             ->assertSee('href="'.e(route('customers.index', ['createdFrom' => '2026-07-01', 'createdTo' => '2026-07-30'])).'"', false)
-            ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
+            ->assertDontSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
             ->assertSee('href="'.e(route('reminders.index')).'"', false)
             ->assertSee('href="'.e(route('settlements.index')).'"', false)
             ->assertSee('href="'.e(route('agents.index')).'"', false)
@@ -542,6 +542,7 @@ class PhaseSixReportingConfigurationTest extends TestCase
             ->assertOk()
             ->assertSee('href="'.e(route('settlements.index')).'"', false)
             ->assertSee('href="'.e(route('agents.show', $this->agentId)).'"', false)
+            ->assertSee('href="'.e(route('reports.institution-sales', ['month' => '2026-07'])).'"', false)
             ->assertSee('href="'.e(route('reports.institution-sales.show', ['institution' => $this->institutionId, 'month' => '2026-07'])).'"', false);
 
         foreach (['html', 'pdf'] as $format) {

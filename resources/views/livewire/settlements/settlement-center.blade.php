@@ -101,7 +101,7 @@
                                     {{ $row['agent']['code'] }} {{ $row['agent']['name'] }}
                                 </button>
                                 @if (($row['settlement']['id'] ?? null) !== null && ($row['can']['detail'] ?? false) === true)
-                                    <div><a class="text-xs text-teal-700 hover:underline" href="{{ route('settlements.show', $row['settlement']['id']) }}" wire:navigate data-test="inspection-settlement-link-{{ $rowAgentId }}">#{{ $row['settlement']['id'] }}</a></div>
+                                    <div><a class="text-xs text-teal-700 hover:underline" href="{{ route('settlements.show', ['settlement' => $row['settlement']['id']] + $centerPeriodQuery) }}" wire:navigate data-test="inspection-settlement-link-{{ $rowAgentId }}">#{{ $row['settlement']['id'] }}</a></div>
                                 @endif
                             </td>
                             <td class="tabular-nums">{{ (int) $row['before']['order_count'] }} / {{ (int) $row['after']['order_count'] }}</td>

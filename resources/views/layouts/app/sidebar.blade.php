@@ -210,7 +210,7 @@
                                     </a>
                                     @endif
 
-                                    @if ($navigationAccess->allowsAny(['config.direct_commission_rates.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))<a
+                                    @if ($navigationAccess->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))<a
                                         href="{{ route('configuration.index') }}#configuration-commissions"
                                         class="crm-subnav-item {{ $configurationCommissionsActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-commissions"
@@ -228,7 +228,9 @@
                                     </a>
                                     @endif
 
-                                    <p class="crm-subnav-section-label">{{ __('navigation.configuration_more_tools') }}</p>
+                                    @if ($navigationAccess->allowsAny(['config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']) || $isSuperAdmin)
+                                        <p class="crm-subnav-section-label">{{ __('navigation.configuration_more_tools') }}</p>
+                                    @endif
                                     @if ($navigationAccess->allowsAny(['config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']))
 <a href="{{ route('configuration.history') }}" class="crm-subnav-item {{ request()->routeIs('configuration.history') ? 'is-active' : '' }}" data-test="configuration-subnav-history" wire:navigate>{{ __('navigation.history') }}</a>
 @endif

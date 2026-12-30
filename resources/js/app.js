@@ -112,6 +112,11 @@ function applyPageReturnContext() {
         }
 
         pageBack.setAttribute('href', source.href);
+        const labelEl = pageBack.querySelector('[data-page-back-label]');
+        const drilldownLabel = pageBack.dataset.pageBackDrilldownLabel;
+        if (source.pathname !== fallbackPath && labelEl && drilldownLabel) {
+            labelEl.textContent = drilldownLabel;
+        }
         // Keep the source stack so an intermediate edit page can return to this
         // detail page without losing the original list filters and scroll state.
     } catch {
@@ -228,7 +233,7 @@ function renderDashboardCharts() {
         const isLine = ['monthly_promotion', 'monthly_consumption'].includes(key);
         const isRate = ['repurchase_rate', 'followup_completion_rate'].includes(key);
         const isRevenueOrders = key === 'monthly_revenue_orders';
-        let seriesLabels = ['营收（KRW）', '订单数（单）'];
+        let seriesLabels = ['', ''];
         if (isRevenueOrders && element.dataset.seriesLabels) {
             try {
                 const parsedLabels = JSON.parse(element.dataset.seriesLabels);

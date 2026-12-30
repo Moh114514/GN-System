@@ -35,7 +35,11 @@ final class AccountInvitationController extends Controller
 
     public function store(Request $request, string $token): Response
     {
-        $user = $this->resolveUser((string) $request->input('email'), $token);
+        $user = $this->findValidUser((string) $request->input('email'), $token);
+
+        if (! $user instanceof User || ! in_array($user->invitation_status, ['pending', 'sent', 'failed'], true)) {
+            return response()->view('pages::auth.invalid-link', [], Response::HTTP_GONE);
+        }
 
         return $this->withUserLocale($user, function () use ($request, $token, $user): Response {
             $data = $request->validate([
@@ -43,15 +47,25 @@ final class AccountInvitationController extends Controller
                 'password' => $this->passwordRules(),
                 'password_confirmation' => ['required', 'string'],
             ]);
-            DB::transaction(function () use ($data, $token, $user): void {
+            $completed = DB::transaction(function () use ($data, $token, $user): bool {
                 $locked = User::query()->lockForUpdate()->findOrFail($user->id);
-                abort_unless(in_array($locked->invitation_status, ['pending', 'sent', 'failed'], true), 404);
-                abort_unless(Password::broker(config('fortify.passwords'))->tokenExists($locked, $token), 404);
+                if (! in_array($locked->invitation_status, ['pending', 'sent', 'failed'], true)) {
+                    return false;
+                }
+                if (! Password::broker(config('fortify.passwords'))->tokenExists($locked, $token)) {
+                    return false;
+                }
 
                 $this->completeInvitation->complete($locked, $data);
 
                 Password::broker(config('fortify.passwords'))->deleteToken($locked);
+
+                return true;
             });
+
+            if (! $completed) {
+                return response()->view('pages::auth.invalid-link', [], Response::HTTP_GONE);
+            }
 
             $request->session()->put('account_invitation.accepted_email', $user->email);
 
@@ -62,10 +76,14 @@ final class AccountInvitationController extends Controller
     public function accepted(Request $request): Response
     {
         $email = $request->session()->get('account_invitation.accepted_email');
-        abort_unless(is_string($email) && $email !== '', 404);
+        if (! is_string($email) || $email === '') {
+            return response()->view('pages::auth.invalid-link', [], Response::HTTP_GONE);
+        }
 
         $user = User::query()->where('email', $email)->first();
-        abort_unless($user instanceof User, 404);
+        if (! $user instanceof User) {
+            return response()->view('pages::auth.invalid-link', [], Response::HTTP_GONE);
+        }
 
         return $this->renderForUser($user, 'pages::auth.account-invitation-success', [
             'email' => $user->email,
@@ -81,14 +99,6 @@ final class AccountInvitationController extends Controller
         if (! $user instanceof User || ! Password::broker(config('fortify.passwords'))->tokenExists($user, $token)) {
             return null;
         }
-
-        return $user;
-    }
-
-    private function resolveUser(string $email, string $token): User
-    {
-        $user = $this->findValidUser($email, $token);
-        abort_unless($user instanceof User, 404);
 
         return $user;
     }

@@ -109,6 +109,11 @@
                         <h3 class="text-sm font-semibold">{{ __('orders.registration.evidence_title') }}</h3>
                         <p class="mt-1 text-xs text-zinc-500">{{ __('orders.registration.evidence_description') }}</p>
                     </div>
+                    @if (($context['can_register'] ?? false) && ! $canUploadEvidence)
+                        <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200" data-test="missing-evidence-permission-notice">
+                            {{ __('orders.registration.missing_evidence_permission') }}
+                        </div>
+                    @endif
                     <div class="grid gap-4 sm:grid-cols-2">
                         <div>
                             <flux:input type="file" wire:model="communicationScreenshots" accept=".jpg,.jpeg,.png,.webp,.pdf" multiple :label="__('orders.registration.communication_screenshot')" />
@@ -131,6 +136,11 @@
                         <h3 class="text-sm font-semibold">{{ __('orders.registration.excel_title') }}</h3>
                         <p class="mt-1 text-xs text-zinc-500">{{ __('orders.registration.excel_description') }}</p>
                     </div>
+                    @if (($context['can_register'] ?? false) && ! $canUploadInstitutionReturn)
+                        <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200" data-test="missing-return-permission-notice">
+                            {{ __('orders.registration.missing_return_permission') }}
+                        </div>
+                    @endif
                     <div class="flex flex-wrap items-center gap-3">
                         <span class="{{ ($context['can_register'] ?? false) ? '' : 'cursor-not-allowed opacity-50' }}">
                             <flux:button type="button" wire:click="downloadTemplate" variant="ghost" icon="arrow-down-tray" :disabled="! ($context['can_register'] ?? false)">{{ __('orders.registration.download_template') }}</flux:button>
@@ -149,11 +159,17 @@
                         <p class="text-sm text-zinc-600 dark:text-zinc-300">{{ $upload->getClientOriginalName() }}</p>
                     @endif
                     @error('upload') <p class="text-sm text-red-600">{{ $message }}</p> @enderror
+                    @php
+                        $canSubmitReturnUpload = ($context['can_register'] ?? false) && $canUploadInstitutionReturn;
+                    @endphp
                     <div class="flex justify-end">
-                        <flux:button type="button" wire:click="uploadReturn" variant="ghost" :disabled="! ($context['can_register'] ?? false)" wire:loading.attr="disabled">{{ __('orders.registration.upload_submit') }}</flux:button>
+                        <flux:button type="button" wire:click="uploadReturn" variant="ghost" :disabled="! $canSubmitReturnUpload" wire:loading.attr="disabled">{{ __('orders.registration.upload_submit') }}</flux:button>
                     </div>
                 </section>
 
+                @php
+                    $canSubmitManualOrder = ($context['can_register'] ?? false) && $canUploadEvidence;
+                @endphp
                 <div class="flex justify-end gap-2">
                     @if ($canManageDrafts)
                         <flux:button type="button" wire:click="saveDraft" variant="ghost" wire:loading.attr="disabled">{{ __('orders.registration.save_draft') }}</flux:button>
@@ -162,8 +178,8 @@
                         <flux:button type="button" variant="ghost">{{ __('orders.registration.cancel') }}</flux:button>
                     </flux:modal.close>
                     <div class="flex flex-col items-end gap-1">
-                        <span class="{{ ($context['can_register'] ?? false) ? '' : 'cursor-not-allowed opacity-50' }}">
-                            <flux:button type="submit" variant="primary" :disabled="! ($context['can_register'] ?? false)" wire:loading.attr="disabled">{{ __('orders.registration.confirm') }}</flux:button>
+                        <span class="{{ $canSubmitManualOrder ? '' : 'cursor-not-allowed opacity-50' }}">
+                            <flux:button type="submit" variant="primary" :disabled="! $canSubmitManualOrder" wire:loading.attr="disabled">{{ __('orders.registration.confirm') }}</flux:button>
                         </span>
                         @if (! ($context['can_register'] ?? false))
                             <span class="text-xs text-zinc-400 dark:text-zinc-500">{{ __('orders.registration.unavailable_hint') }}</span>

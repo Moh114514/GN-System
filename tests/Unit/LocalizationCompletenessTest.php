@@ -90,6 +90,89 @@ class LocalizationCompletenessTest extends TestCase
         $this->assertSame([], $missing, "Missing static Blade translation keys:\n".implode("\n", $missing));
     }
 
+    public function test_javascript_sources_do_not_contain_fixed_chinese_copy(): void
+    {
+        foreach (File::allFiles(resource_path('js')) as $file) {
+            if ($file->getExtension() !== 'js') {
+                continue;
+            }
+            $contents = File::get($file->getPathname());
+
+            $this->assertDoesNotMatchRegularExpression(
+                '/[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}]/u',
+                $contents,
+                'Fixed Chinese copy remains in resources/js/'.$file->getRelativePathname(),
+            );
+        }
+    }
+
+    public function test_catalogs_do_not_leave_identical_untranslated_english_sentences_in_both_locales(): void
+    {
+        $allowlist = [
+            'navigation.json:GN-System CRM',
+            'common.app_name',
+            'config.user_management.dingtalk_mention_types.user_id',
+        ];
+        $suspect = [];
+
+        $chineseFiles = collect(File::files(lang_path('zh_CN')))->map->getFilename()->sort()->values()->all();
+        foreach ($chineseFiles as $filename) {
+            $zh = $this->flattenedValues(require lang_path('zh_CN/'.$filename), pathinfo($filename, PATHINFO_FILENAME));
+            $ko = $this->flattenedValues(require lang_path('ko_KR/'.$filename), pathinfo($filename, PATHINFO_FILENAME));
+            foreach ($zh as $key => $zhValue) {
+                $koValue = $ko[$key] ?? null;
+                if (! is_string($koValue) || $zhValue !== $koValue || in_array($key, $allowlist, true)) {
+                    continue;
+                }
+                if ($this->looksLikeUntranslatedEnglishPhrase($zhValue)) {
+                    $suspect[] = "{$key}: {$zhValue}";
+                }
+            }
+        }
+
+        $zhJson = json_decode(File::get(lang_path('zh_CN.json')), true, 512, JSON_THROW_ON_ERROR);
+        $koJson = json_decode(File::get(lang_path('ko_KR.json')), true, 512, JSON_THROW_ON_ERROR);
+        foreach ($zhJson as $key => $zhValue) {
+            $koValue = $koJson[$key] ?? null;
+            if (! is_string($zhValue) || ! is_string($koValue) || $zhValue !== $koValue) {
+                continue;
+            }
+            if ($this->looksLikeUntranslatedEnglishPhrase($zhValue)) {
+                $suspect[] = "json:{$key}: {$zhValue}";
+            }
+        }
+
+        $this->assertSame([], $suspect, "Identical untranslated English phrases found in both locales:\n".implode("\n", $suspect));
+    }
+
+    private function looksLikeUntranslatedEnglishPhrase(string $value): bool
+    {
+        if (preg_match('/[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{3130}-\x{318F}]/u', $value) === 1) {
+            return false;
+        }
+
+        return preg_match('/[A-Za-z]{2,}\s+[A-Za-z]{2,}/', $value) === 1;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $values
+     * @return array<string, string>
+     */
+    private function flattenedValues(array $values, string $prefix = ''): array
+    {
+        $result = [];
+        foreach ($values as $key => $value) {
+            $path = $prefix === '' ? (string) $key : $prefix.'.'.$key;
+            if (is_array($value)) {
+                $result = [...$result, ...$this->flattenedValues($value, $path)];
+            } elseif (is_string($value)) {
+                $result[$path] = $value;
+            }
+        }
+
+        return $result;
+    }
+
     /** @param list<string> $allowlist */
     private function isAllowedArrayKey(string $key, array $allowlist): bool
     {

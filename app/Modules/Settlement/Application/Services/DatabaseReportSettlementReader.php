@@ -120,6 +120,9 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
         $settledAmount = (int) $settlements
             ->whereIn('status', ['settled', 'paid'])
             ->sum('total_commission_krw');
+        $positiveSettledAmount = (int) $settlements
+            ->whereIn('status', ['settled', 'paid'])
+            ->sum(fn ($s): int => max(0, (int) $s->total_commission_krw));
         $reviewAmount = (int) $settlements
             ->whereIn('status', ['pending_review', 'rejected'])
             ->sum('total_commission_krw');
@@ -131,7 +134,7 @@ final class DatabaseReportSettlementReader implements ReportSettlementReader
         $negativeCarryAmount = (int) $settlements->sum(fn ($s): int => min(0, (int) $s->total_commission_krw));
         $percentage = $positiveExpectedAmount <= 0
             ? 0.0
-            : min(100.0, max(0.0, round($settledAmount / $positiveExpectedAmount * 100, 1)));
+            : min(100.0, max(0.0, round($positiveSettledAmount / $positiveExpectedAmount * 100, 1)));
 
         return [
             'percentage' => $percentage,

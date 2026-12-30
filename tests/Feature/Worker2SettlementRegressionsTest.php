@@ -230,6 +230,35 @@ final class Worker2SettlementRegressionsTest extends TestCase
             ->assertSet('selectionChangedNotice', true);
     }
 
+    public function test_gn_35_inspection_and_batch_links_both_preserve_selected_period_end(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-10-15 10:00:00', 'Asia/Shanghai'));
+        $agent = $this->createAgent('AGT-GN35');
+        $this->createCompletedOrder($agent, '2026-08-12', 100000);
+        $this->createCompletedOrder($agent, '2026-09-12', 150000);
+
+        $manager = app(SettlementRunManager::class);
+        $runAug = $manager->startHistorical('2026-08-31', $this->admin->id);
+        $runSep = $manager->startWithResult('manual', $this->admin->id)->run;
+        $augSettlementId = (int) SettlementRunMember::query()->where('settlement_run_id', $runAug->id)->value('settlement_id');
+        $sepSettlementId = (int) SettlementRunMember::query()->where('settlement_run_id', $runSep->id)->value('settlement_id');
+
+        foreach ([
+            ['2026-08-31', $augSettlementId],
+            ['2026-09-30', $sepSettlementId],
+        ] as [$periodEnd, $settlementId]) {
+            Livewire::withQueryParams(['selectedPeriodEnd' => $periodEnd])
+                ->test(SettlementCenter::class)
+                ->call('inspect')
+                ->assertSee('href="'.e(route('settlements.show', ['settlement' => $settlementId, 'selectedPeriodEnd' => $periodEnd])).'"', false);
+
+            $this->actingAs($this->admin)
+                ->get(route('settlements.show', ['settlement' => $settlementId, 'selectedPeriodEnd' => $periodEnd]))
+                ->assertOk()
+                ->assertSee('href="'.e(route('settlements.index', ['selectedPeriodEnd' => $periodEnd])).'"', false);
+        }
+    }
+
     private function createAgent(string $code): Agent
     {
         $agent = Agent::query()->create([

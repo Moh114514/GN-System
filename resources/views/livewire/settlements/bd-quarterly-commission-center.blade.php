@@ -1,6 +1,4 @@
 <div class="space-y-6">
-    <x-page-back :href="route('dashboard')" :label="__('settlements.bd_commission.back')" />
-
     <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
             <p class="text-sm text-zinc-500">{{ __('settlements.bd_commission.eyebrow') }}</p>

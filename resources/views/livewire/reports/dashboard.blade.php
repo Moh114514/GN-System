@@ -331,7 +331,7 @@
                 <article class="crm-card" data-test="institution-revenue-panel">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.institution_revenue_range') }}</h2>
-                        @if ($institutionMonth !== null)
+                        @if ($institutionMonth !== null && $accessContext->allows('institutions.sales.view'))
                             <a class="crm-card-link" href="{{ route('reports.institution-sales', ['month' => $institutionMonth]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
                         @endif
                     </header>
@@ -340,7 +340,7 @@
                             @php
                                 $share = $institutionRevenueTotal === 0 ? 0 : $institution['value'] / $institutionRevenueTotal * 100;
                                 $width = $institution['value'] / $institutionRevenueMax * 100;
-                                $institutionUrl = $institutionMonth === null
+                                $institutionUrl = ($institutionMonth === null || ! $accessContext->allows('institutions.sales.detail'))
                                     ? null
                                     : route('reports.institution-sales.show', ['institution' => $institution['id'], 'month' => $institutionMonth]);
                             @endphp

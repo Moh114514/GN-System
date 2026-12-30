@@ -1,5 +1,8 @@
 <div>
-    <x-page-back :href="route('dashboard')" :label="__('search.back')" class="mb-4" />
+    @php
+        $canViewDashboard = auth()->user()?->hasPermission('dashboard.view') ?? false;
+    @endphp
+    <x-page-back :href="$canViewDashboard ? route('dashboard') : route('access.index')" :label="$canViewDashboard ? __('search.back') : __('config.settings_heading.back_to_access')" class="mb-4" />
     <section class="crm-section-header">
         <div>
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('search.title') }}</h2>

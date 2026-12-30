@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Modules\Audit\Presentation\Livewire\AuditLogIndex;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
@@ -148,6 +149,29 @@ class AuditLogIndexTest extends TestCase
             ->assertSee('type="date"', false)
             ->assertSee('data-test="reminder-notification-button"', false)
             ->assertDontSee('calendar-days', false);
+    }
+
+    public function test_audit_only_user_gets_reachable_access_back_link(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'audit_viewer_only',
+            '仅审计查看',
+            '',
+            ['audit.view' => ['none']],
+            '仅查看审计日志',
+            $admin->id,
+        );
+        $auditor = User::factory()->create();
+        $permissions->assignRoles($auditor->id, [$roleId], '授予审计查看', $admin->id, $auditor->fresh()->permission_version);
+
+        $this->actingAs($auditor)->get(route('audit-logs.index'))
+            ->assertOk()
+            ->assertSee(__('audit.index.back_to_access'))
+            ->assertSee('href="'.route('access.index').'"', false)
+            ->assertDontSee('href="'.route('configuration.users-and-notifications', ['tab' => 'users']).'"', false);
     }
 
     /** @param array<string, mixed> $properties */

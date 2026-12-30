@@ -569,4 +569,181 @@ class DashboardTest extends TestCase
         $this->assertStringContainsString(__('dashboard.export.metric_labels.completed_customers'), $rendered);
         $this->assertStringNotContainsString(__('dashboard.export.metric_labels.active_customers'), $rendered);
     }
+
+    public function test_settlement_progress_uses_positive_only_numerator_and_denominator_across_negative_carry_cases(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-10-15 10:00:00', 'Asia/Shanghai'));
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $agentA = Agent::query()->create(['agent_type_code_id' => $type->id, 'code' => 'AGT-NEG-1', 'name' => '正向代理A', 'cooperation_status' => 'active', 'cooperation_started_on' => '2026-01-01']);
+        $agentB = Agent::query()->create(['agent_type_code_id' => $type->id, 'code' => 'AGT-NEG-2', 'name' => '负结转代理B', 'cooperation_status' => 'active', 'cooperation_started_on' => '2026-01-01']);
+        $run = SettlementRun::query()->create([
+            'period_start' => '2026-09-01',
+            'period_end' => '2026-09-30',
+            'trigger_source' => 'manual',
+            'status' => 'completed',
+            'total_agents' => 2,
+        ]);
+
+        $cases = [
+            'all_negative' => [
+                [$agentA->id, -20000, 'settled'],
+                [$agentB->id, -30000, 'approved'],
+                'expected_percentage' => 0.0,
+            ],
+            'net_zero_both_settled' => [
+                [$agentA->id, 50000, 'settled'],
+                [$agentB->id, -50000, 'settled'],
+                'expected_percentage' => 100.0,
+            ],
+            'positive_and_negative_both_settled' => [
+                [$agentA->id, 100000, 'settled'],
+                [$agentB->id, -30000, 'settled'],
+                'expected_percentage' => 100.0,
+            ],
+            'partial_payment_with_settled_negative' => [
+                [$agentA->id, 100000, 'paid'],
+                [$agentB->id, -30000, 'settled'],
+                'extra' => [
+                    'code' => 'AGT-NEG-3',
+                    'amount' => 100000,
+                    'status' => 'approved',
+                ],
+                'expected_percentage' => 50.0,
+            ],
+        ];
+
+        $this->actingAs($admin);
+        foreach ($cases as $label => $case) {
+            Settlement::query()->where('settlement_run_id', $run->id)->delete();
+            Settlement::query()->create([
+                'settlement_run_id' => $run->id,
+                'agent_id' => $case[0][0],
+                'period_start' => '2026-09-01',
+                'period_end' => '2026-09-30',
+                'total_commission_krw' => $case[0][1],
+                'status' => $case[0][2],
+                'settled_on' => in_array($case[0][2], ['settled', 'paid'], true) ? '2026-10-05' : null,
+                'generation_status' => 'generated',
+                'snapshot' => ['case' => $label],
+            ]);
+            Settlement::query()->create([
+                'settlement_run_id' => $run->id,
+                'agent_id' => $case[1][0],
+                'period_start' => '2026-09-01',
+                'period_end' => '2026-09-30',
+                'total_commission_krw' => $case[1][1],
+                'status' => $case[1][2],
+                'settled_on' => in_array($case[1][2], ['settled', 'paid'], true) ? '2026-10-05' : null,
+                'generation_status' => 'generated',
+                'snapshot' => ['case' => $label],
+            ]);
+            if (isset($case['extra'])) {
+                $agentC = Agent::query()->firstOrCreate(
+                    ['code' => $case['extra']['code']],
+                    ['agent_type_code_id' => $type->id, 'name' => '待付代理C', 'cooperation_status' => 'active', 'cooperation_started_on' => '2026-01-01'],
+                );
+                Settlement::query()->create([
+                    'settlement_run_id' => $run->id,
+                    'agent_id' => $agentC->id,
+                    'period_start' => '2026-09-01',
+                    'period_end' => '2026-09-30',
+                    'total_commission_krw' => $case['extra']['amount'],
+                    'status' => $case['extra']['status'],
+                    'settled_on' => null,
+                    'generation_status' => 'generated',
+                    'snapshot' => ['case' => $label],
+                ]);
+            }
+
+            $snapshot = app(DashboardService::class)
+                ->snapshot(app(DashboardRangeFactory::class)->make('month'), true)
+                ->toArray();
+
+            $this->assertSame($case['expected_percentage'], $snapshot['panels']['settlement_progress']['percentage'], "Case {$label} percentage mismatch");
+        }
+    }
+
+    public function test_dashboard_institution_revenue_gates_list_and_detail_links_separately(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-15 10:00:00', 'Asia/Shanghai'));
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $channel = DirectCustomerChannel::query()->firstOrFail();
+        $customer = Customer::query()->create([
+            'code' => 'INST-GATE-CUST',
+            'name' => '机构权限客户',
+            'source_type' => 'direct',
+            'direct_channel_id' => $channel->id,
+            'owner_id' => $admin->id,
+        ]);
+        $institutionId = (int) DB::table('institutions')->value('id');
+        Order::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $institutionId,
+            'source_type' => 'direct',
+            'owner_id' => $admin->id,
+            'project_name' => '机构权限测试单',
+            'amount_krw' => 120000,
+            'status' => 'completed',
+            'record_status' => 'active',
+            'occurred_on' => '2026-09-10',
+            'completed_on' => '2026-09-10',
+            'completed_at' => CarbonImmutable::parse('2026-09-10 10:00:00', 'Asia/Shanghai'),
+            'completion_precision' => 'datetime',
+        ]);
+
+        $permissions = app(PermissionManagementGateway::class);
+        $listOnlyRoleId = $permissions->saveRole(
+            null,
+            'dash_inst_list_only',
+            '看板机构列表岗',
+            '',
+            [
+                'dashboard.view' => ['organization_read'],
+                'direct.customers.view' => ['organization_read'],
+                'direct.orders.view' => ['organization_read'],
+                'institutions.sales.view' => ['organization_read'],
+            ],
+            '仅机构列表',
+            $admin->id,
+        );
+        $listOnlyUser = User::factory()->create();
+        $permissions->assignRoles($listOnlyUser->id, [$listOnlyRoleId], '测试', $admin->id, $listOnlyUser->fresh()->permission_version);
+
+        $this->actingAs($listOnlyUser)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-test="institution-revenue-panel"', false)
+            ->assertSee(route('reports.institution-sales', ['month' => '2026-09']), false)
+            ->assertDontSee(route('reports.institution-sales.show', ['institution' => $institutionId, 'month' => '2026-09']), false);
+
+        $noInstRoleId = $permissions->saveRole(
+            null,
+            'dash_no_inst',
+            '看板无机构权岗',
+            '',
+            [
+                'dashboard.view' => ['organization_read'],
+                'direct.customers.view' => ['organization_read'],
+                'direct.orders.view' => ['organization_read'],
+            ],
+            '无机构报表权',
+            $admin->id,
+        );
+        $noInstUser = User::factory()->create();
+        $permissions->assignRoles($noInstUser->id, [$noInstRoleId], '测试', $admin->id, $noInstUser->fresh()->permission_version);
+
+        $this->actingAs($noInstUser)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-test="institution-revenue-panel"', false)
+            ->assertDontSee(route('reports.institution-sales', ['month' => '2026-09']), false)
+            ->assertDontSee(route('reports.institution-sales.show', ['institution' => $institutionId, 'month' => '2026-09']), false);
+
+        $this->actingAs($admin)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-test="institution-revenue-panel"', false)
+            ->assertSee(route('reports.institution-sales', ['month' => '2026-09']), false)
+            ->assertSee(route('reports.institution-sales.show', ['institution' => $institutionId, 'month' => '2026-09']), false);
+    }
 }

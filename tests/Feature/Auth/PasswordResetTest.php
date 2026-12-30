@@ -422,7 +422,14 @@ class PasswordResetTest extends TestCase
             'email' => $user->email,
             'password' => 'password',
             'password_confirmation' => 'password',
-        ])->assertNotFound();
+        ])->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->get(route('account.invitation.accepted'))
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
 
         $this->travelBack();
     }
@@ -447,6 +454,14 @@ class PasswordResetTest extends TestCase
 
         $this->get(route('account.password-reset', ['token' => $token, 'email' => $user->email]))
             ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->post(route('account.password-reset.store', $token), [
+            'email' => $user->email,
+            'password' => 'password',
+            'password_confirmation' => 'password',
+        ])->assertStatus(410)
             ->assertSee(__('auth.invalid_link.title'))
             ->assertSee(route('login'), false);
 

@@ -612,6 +612,8 @@ return [
         'download_template' => '下载机构表单',
         'download_hint' => '请勿修改隐藏元数据工作表、客户信息和表头。',
         'unavailable_hint' => '当前用户状态不可采取此操作',
+        'missing_evidence_permission' => '当前账号缺少上传订单凭证权限，无法提交手工完成登记；请联系管理员授权后再操作。',
+        'missing_return_permission' => '当前账号缺少机构回传上传、处理或凭证上传权限，无法上传回传表形成订单；仍可按需下载模板。',
         'upload_title' => '上传机构填写完成的表单',
         'upload_description' => '上传机构填写完成的 Excel，系统会在入库前校验客户、日期、项目、金额和重复文件。',
         'drop_file' => '拖入 Excel 或点击选择文件',

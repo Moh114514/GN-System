@@ -155,6 +155,13 @@ class DirectCustomerChannelConfigurationTest extends TestCase
         );
 
         $this->actingAs($channelManager)
+            ->get(route('configuration.index'))
+            ->assertOk()
+            ->assertSee('data-test="configuration-subnav-commissions"', false)
+            ->assertSee('data-test="configuration-card-direct-customer"', false)
+            ->assertDontSee(__('navigation.configuration_more_tools'));
+
+        $this->actingAs($channelManager)
             ->get(route('configuration.direct-customer'))
             ->assertOk()
             ->assertSeeLivewire(DirectCustomerChannelConfiguration::class)
@@ -164,6 +171,55 @@ class DirectCustomerChannelConfigurationTest extends TestCase
         Livewire::test(DirectCustomerConfiguration::class)
             ->call('saveRate')
             ->assertForbidden();
+
+        $rateRoleId = $permissions->saveRole(
+            null,
+            'direct_rate_only',
+            '直客费率配置专员',
+            '',
+            ['config.direct_commission_rates.manage' => ['none']],
+            '仅管理直客费率',
+            $this->admin->id,
+        );
+        $rateManager = User::factory()->create();
+        $permissions->assignRoles(
+            $rateManager->id,
+            [$rateRoleId],
+            '授予直客费率配置权限',
+            $this->admin->id,
+            $rateManager->fresh()->permission_version,
+        );
+
+        $this->actingAs($rateManager)
+            ->get(route('configuration.index'))
+            ->assertOk()
+            ->assertSee('data-test="configuration-subnav-commissions"', false)
+            ->assertSee('data-test="configuration-card-direct-customer"', false);
+
+        $this->actingAs($rateManager)
+            ->get(route('configuration.direct-customer'))
+            ->assertOk()
+            ->assertSee('保存提成规则')
+            ->assertDontSeeLivewire(DirectCustomerChannelConfiguration::class);
+
+        $bothManager = User::factory()->create();
+        $permissions->assignRoles(
+            $bothManager->id,
+            [$roleId, $rateRoleId],
+            '授予直客渠道与费率双权',
+            $this->admin->id,
+            $bothManager->fresh()->permission_version,
+        );
+
+        $this->actingAs($bothManager)
+            ->get(route('configuration.direct-customer'))
+            ->assertOk()
+            ->assertSee('保存提成规则')
+            ->assertSeeLivewire(DirectCustomerChannelConfiguration::class);
+
+        $noAccess = User::factory()->create();
+        $this->actingAs($noAccess)->get(route('configuration.index'))->assertForbidden();
+        $this->actingAs($noAccess)->get(route('configuration.direct-customer'))->assertForbidden();
     }
 
     public function test_permission_is_rechecked_when_a_previously_mounted_admin_component_is_used_by_another_role(): void

@@ -1,6 +1,4 @@
 <div>
-    <x-page-back :href="route('direct-customers.index')" :label="__('direct_team.back')" class="mb-4" />
-
     <section class="crm-section-header mb-6">
         <div>
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('direct_team.title') }}</h2>
@@ -48,7 +46,7 @@
                             <td>{{ number_format($owner['orders']) }}</td>
                             <td>{{ number_format($owner['customers']) }}</td>
                             <td>₩ {{ number_format($owner['amount_krw']) }}</td>
-                            <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', ['sourceTypeFilter' => 'direct', 'ownerIdFilter' => $owner['id'], 'statusFilter' => 'completed', 'dateField' => 'occurred_on', 'dateFrom' => $snapshot['from'], 'dateTo' => $snapshot['to']]) }}" wire:navigate>{{ __('direct_team.view_orders') }} →</a></td>
+                            <td>@if ($canViewDirectOrders)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.index', ['sourceTypeFilter' => 'direct', 'ownerIdFilter' => $owner['id'], 'statusFilter' => 'completed', 'dateField' => 'occurred_on', 'dateFrom' => $snapshot['from'], 'dateTo' => $snapshot['to']]) }}" wire:navigate>{{ __('direct_team.view_orders') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
                         </tr>
                     @empty
                         <tr><td colspan="5" class="py-8 text-center text-zinc-500">{{ __('direct_team.empty') }}</td></tr>

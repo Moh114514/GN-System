@@ -12,7 +12,9 @@ use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
 use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Infrastructure\Models\Customer;
+use App\Modules\Customer\Infrastructure\Models\CustomerStatus;
 use App\Modules\Customer\Infrastructure\Models\DirectCustomerChannel;
+use App\Modules\Customer\Presentation\Livewire\CustomerOverview;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Contracts\OrderRegistrationDraftGateway;
 use App\Modules\Order\Application\Data\OrderUpdateData;
@@ -371,5 +373,77 @@ final class Worker2OrderAndAgentRegressionsTest extends TestCase
 
         Livewire::test(CustomerOrders::class, ['customer' => $agentCustomer->id])
             ->assertSee('href="'.route('customers.show', $agentCustomer->id).'"', false);
+    }
+
+    public function test_gn_89_customer_overview_disables_reminder_links_without_reminder_permission(): void
+    {
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'cust_only_no_rem',
+            '仅客户无提醒',
+            '',
+            ['offline.customers.view' => ['organization_read']],
+            '无提醒查看权',
+            $this->admin->id,
+        );
+        $user = User::factory()->create();
+        $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+
+        Livewire::actingAs($user)->test(CustomerOverview::class)
+            ->assertSee('data-test="customer-overview-pending-followups"', false)
+            ->assertSee('data-test="customer-overview-today-tasks"', false)
+            ->assertDontSee('href="'.route('reminders.index').'"', false);
+    }
+
+    public function test_gn_10_registration_shows_missing_permission_notices_and_disables_unavailable_submit_buttons(): void
+    {
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => $type->id,
+            'code' => 'AGT-GN10',
+            'name' => '权限提示代理',
+            'cooperation_status' => 'active',
+            'cooperation_started_on' => '2026-01-01',
+        ]);
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'create_order_no_upload',
+            '建单无上传',
+            '',
+            [
+                'offline.customers.view' => ['own'],
+                'offline.orders.create' => ['own'],
+            ],
+            '无凭证与回传上传权',
+            $this->admin->id,
+        );
+        $user = User::factory()->create();
+        $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+
+        $arrivedStatus = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+        $customer = Customer::query()->create([
+            'code' => 'CUS-GN10',
+            'name' => '建单权限客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $user->id,
+            'current_status_id' => $arrivedStatus->id,
+        ]);
+        Appointment::query()->create([
+            'customer_id' => $customer->id,
+            'institution_id' => $this->institution->id,
+            'scheduled_at' => CarbonImmutable::now()->subHour(),
+            'arrived_at' => CarbonImmutable::now()->subMinutes(30),
+            'status' => 'arrived',
+            'owner_id' => $user->id,
+        ]);
+
+        Livewire::actingAs($user)->test(CustomerOrderRegistration::class, ['customerId' => $customer->id])
+            ->assertSee('data-test="missing-evidence-permission-notice"', false)
+            ->assertSee('data-test="missing-return-permission-notice"', false)
+            ->assertSee(__('orders.registration.missing_evidence_permission'))
+            ->assertSee(__('orders.registration.missing_return_permission'));
     }
 }

@@ -329,6 +329,8 @@ class CustomerOrderRegistration extends Component
             'context' => $context,
             'commissionPreview' => $commissionPreview,
             'commissionPreviewError' => $commissionPreviewError,
+            'canUploadEvidence' => $workspace->canUploadEvidence($this->customerId),
+            'canUploadInstitutionReturn' => $workspace->canUploadInstitutionReturn($this->customerId),
         ]);
     }
 

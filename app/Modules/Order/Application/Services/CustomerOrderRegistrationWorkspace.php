@@ -133,6 +133,27 @@ final readonly class CustomerOrderRegistrationWorkspace
         );
     }
 
+    public function canUploadEvidence(int $customerId): bool
+    {
+        $customer = $this->customers->customerForOrder($customerId);
+        $context = $this->access->current();
+
+        return $context->canAccess(
+            AccessContext::businessPrefix((string) $customer['source_type']).'.order_evidence.upload',
+            $customer['owner_id'],
+            $customer['source_agent_id'],
+        );
+    }
+
+    public function canUploadInstitutionReturn(int $customerId): bool
+    {
+        $context = $this->access->current();
+
+        return $context->allows('institutions.returns.upload')
+            && $context->allows('institutions.returns.process')
+            && $this->canUploadEvidence($customerId);
+    }
+
     public function assertCanSaveDraft(int $customerId): void
     {
         $customer = $this->customers->customerForOrder($customerId);

@@ -3,6 +3,7 @@
 namespace App\Modules\Report\Presentation\Livewire;
 
 use App\Modules\Report\Application\Services\DirectTeamOverviewService;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -49,9 +50,11 @@ class DirectTeamOverview extends Component
         }
     }
 
-    public function render(): View
+    public function render(ReportPermissionAccess $access): View
     {
-        return view('livewire.reports.direct-team-overview')->title(__('direct_team.title'));
+        return view('livewire.reports.direct-team-overview', [
+            'canViewDirectOrders' => $access->allows('direct.orders.view'),
+        ])->title(__('direct_team.title'));
     }
 
     private function loadSnapshot(DirectTeamOverviewService $overview): void
