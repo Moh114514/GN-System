@@ -10,6 +10,8 @@ return [
         'order_center' => '주문 관리로 돌아가기',
         'customer_detail' => '고객 상세로 돌아가기',
         'order_detail' => '주문 상세로 돌아가기',
+        'dashboard' => '개요로 돌아가기',
+        'access' => '업무 접근으로 돌아가기',
     ],
     'center' => [
         'description' => '주문을 통합 등록하고 조회합니다. 주문 완료 시 프로모션 비용과 시술 후 알림이 함께 확정됩니다.',
@@ -573,6 +575,8 @@ return [
         'file' => '회신 파일',
         'submit' => '검증 후 주문 생성',
         'security_hint' => '원본 회신 파일은 비공개 암호화 저장소에 보관되며 권한이 있는 내부 사용자만 다운로드할 수 있습니다.',
+        'switch_clears_uploads_confirm' => '고객 또는 기관을 변경하면 선택한 회신 파일과 업무 증빙이 초기화됩니다. 계속하시겠습니까?',
+        'uploads_cleared_notice' => '고객 또는 기관이 변경되어 이전에 선택한 회신 파일과 업무 증빙이 자동으로 초기화되었습니다. 현재 고객의 파일을 다시 선택하세요.',
     ],
     'appointment_schedule' => [
         'title' => '예약 및 방문 시간',

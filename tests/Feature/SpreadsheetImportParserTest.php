@@ -545,7 +545,8 @@ CSV;
             ."SB-JG,状态代理B,旅行社\n"
             ."SC-JG,状态代理C,旅行社\n"
             ."SD-JG,状态代理D,旅行社\n"
-            ."SE-JG,状态代理E,旅行社\n",
+            ."SE-JG,状态代理E,旅行社\n"
+            ."SF-JG,状态代理F,旅行社\n",
         );
         $this->attach(
             $batch,
@@ -555,10 +556,16 @@ CSV;
             ."SB-JG,状态代理B,黄金代理商,0,0,0,2026/8/5,224,0,已对账,\n"
             ."SC-JG,状态代理C,黄金代理商,0,0,0,2026/8/5,224,0,,\n"
             ."SD-JG,状态代理D,黄金代理商,0,0,0,2026/8/5,224,0,未结清,\n"
-            ."SE-JG,状态代理E,黄金代理商,0,0,0,2026/8/5,224,0,未对账,\n",
+            ."SE-JG,状态代理E,黄金代理商,0,0,0,2026/8/5,224,0,未对账,\n"
+            ."SF-JG,状态代理F,黄金代理商,0,0,0,2026/8/5,224,0,已结算,\n",
         );
 
         app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+
+        $this->assertSame(
+            SpreadsheetImportParser::PARSER_VERSION,
+            $batch->fresh()->summary['parser_version'] ?? null,
+        );
 
         $rows = $batch->rows()
             ->where('profile', ImportProfile::SettlementSummary)
@@ -580,6 +587,9 @@ CSV;
 
         $this->assertSame(ImportRowStatus::Error, $rows['SE-JG']->status);
         $this->assertStringContainsString('未对账', implode(' ', $rows['SE-JG']->errors ?? []));
+
+        $this->assertSame(ImportRowStatus::Error, $rows['SF-JG']->status);
+        $this->assertStringContainsString('已结算', implode(' ', $rows['SF-JG']->errors ?? []));
     }
 
     private function attach(ImportBatch $batch, string $name, string $contents): void

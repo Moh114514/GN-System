@@ -39,6 +39,17 @@ final readonly class InstitutionReturnAccess
         return $this->customers->customerForOrder($customerId);
     }
 
+    public function allows(string $permission): bool
+    {
+        return app(AccessContextResolver::class)->current()->allows($permission);
+    }
+
+    /** @param list<string> $permissions */
+    public function allowsAny(array $permissions): bool
+    {
+        return app(AccessContextResolver::class)->current()->allowsAny($permissions);
+    }
+
     public function authorizeCustomerDownload(int $customerId, ?string $permission = null): void
     {
         $customer = $this->customers->customerForOrder($customerId);

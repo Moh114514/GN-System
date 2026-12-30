@@ -50,6 +50,7 @@ final readonly class ImportBatchCommitter
             if (($batch->kind ?? 'historical') !== 'historical' || $batch->status !== ImportBatchStatus::Validated) {
                 throw new RuntimeException('只有已验证批次可以执行事务预演。');
             }
+            $this->assertCurrentParserVersion($batch);
 
             DB::transaction(function () use ($batch, $limit): void {
                 $includedIds = $batch->rows()
@@ -99,6 +100,7 @@ final readonly class ImportBatchCommitter
             if (($batch->kind ?? 'historical') !== 'historical' || $batch->status !== ImportBatchStatus::Validated) {
                 throw new RuntimeException('只有零错误、零待处理项的已验证批次可以正式导入。');
             }
+            $this->assertCurrentParserVersion($batch);
 
             $this->assertDryRunPassed($batch);
             $batch->update(['status' => ImportBatchStatus::Committing]);
@@ -148,6 +150,13 @@ final readonly class ImportBatchCommitter
             ]);
 
             throw $exception;
+        }
+    }
+
+    private function assertCurrentParserVersion(ImportBatch $batch): void
+    {
+        if ($batch->requiresReparseForCurrentParser()) {
+            throw new RuntimeException(__('imports.errors.parser_version_outdated'));
         }
     }
 
@@ -337,6 +346,20 @@ final readonly class ImportBatchCommitter
             $periodEnd = $this->carbon($data['period_end'] ?? null);
             if ($periodStart === null || $periodEnd === null) {
                 throw new RuntimeException('月结汇总缺少可推导结算周期的结算日期。');
+            }
+
+            $rawValues = is_array($row->raw_payload_encrypted) ? ($row->raw_payload_encrypted['values'] ?? null) : null;
+            if (is_array($rawValues) && array_key_exists('结算状态', $rawValues)) {
+                try {
+                    $reparsedStatus = SpreadsheetImportParser::parseSettlementStatus(
+                        $rawValues['结算状态'] === null ? null : (string) $rawValues['结算状态'],
+                    );
+                } catch (\InvalidArgumentException $exception) {
+                    throw new RuntimeException($exception->getMessage(), previous: $exception);
+                }
+                if ($reparsedStatus !== (string) ($data['status'] ?? '')) {
+                    throw new RuntimeException(__('imports.errors.parser_version_outdated'));
+                }
             }
 
             $agent = $this->agents->resolveAgentReference($this->requiredString($data, 'agent_code'));

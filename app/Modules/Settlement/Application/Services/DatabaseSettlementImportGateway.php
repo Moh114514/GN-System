@@ -73,31 +73,64 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
         SettlementPeriodLock::lockScopes($this->periodScopes($data->agentId, $data->periodStart, $data->periodEnd));
 
-        $settlement = Settlement::query()->updateOrCreate(
-            [
-                'agent_id' => $data->agentId,
-                'period_start' => $data->periodStart,
-                'period_end' => $data->periodEnd,
-            ],
-            [
-                'settled_on' => $data->settledOn,
-                'exchange_rate_krw_per_cny' => $data->exchangeRateKrwPerCny,
-                'total_consumption_krw' => $data->totalConsumptionKrw,
-                'total_commission_krw' => $data->totalCommissionKrw,
-                'payout_amount_cny_fen' => $data->payoutAmountCnyFen,
-                'status' => $data->status,
-                'generation_status' => 'not_applicable',
-                'generated_at' => null,
-                'item_count' => 0,
-                'snapshot' => [
-                    'source' => 'historical_import',
-                    ...($data->agentSnapshot === null ? [] : ['agent' => $data->agentSnapshot]),
-                ],
-                'import_batch_id' => $data->importBatchId,
-            ],
-        );
+        $existing = Settlement::query()
+            ->lockForUpdate()
+            ->where('agent_id', $data->agentId)
+            ->whereDate('period_start', $data->periodStart->toDateString())
+            ->whereDate('period_end', $data->periodEnd->toDateString())
+            ->first();
 
-        return $settlement->id;
+        $existingBatchId = $existing?->import_batch_id === null ? null : (string) $existing->import_batch_id;
+        if ($existing !== null && $existingBatchId !== $data->importBatchId) {
+            $isProtected = (string) $existing->status !== 'draft'
+                || (string) $existing->generation_status !== 'not_applicable'
+                || $existing->settlement_run_id !== null
+                || DB::table('settlement_items')->where('settlement_id', $existing->id)->exists()
+                || DB::table('settlement_run_members')->where('settlement_id', $existing->id)->exists()
+                || DB::table('settlement_adjustments')
+                    ->where('source_settlement_id', $existing->id)
+                    ->orWhere('target_settlement_id', $existing->id)
+                    ->exists();
+
+            if ($isProtected) {
+                throw new DomainException(__('settlements.errors.historical_import_conflict', [
+                    'id' => $existing->id,
+                    'status' => (string) $existing->status,
+                ]));
+            }
+        }
+
+        $attributes = [
+            'settled_on' => $data->settledOn,
+            'exchange_rate_krw_per_cny' => $data->exchangeRateKrwPerCny,
+            'total_consumption_krw' => $data->totalConsumptionKrw,
+            'total_commission_krw' => $data->totalCommissionKrw,
+            'payout_amount_cny_fen' => $data->payoutAmountCnyFen,
+            'status' => $data->status,
+            'generation_status' => 'not_applicable',
+            'generated_at' => null,
+            'item_count' => 0,
+            'snapshot' => [
+                'source' => 'historical_import',
+                ...($data->agentSnapshot === null ? [] : ['agent' => $data->agentSnapshot]),
+            ],
+            'import_batch_id' => $data->importBatchId,
+        ];
+
+        if ($existing !== null) {
+            $existing->update($attributes);
+
+            return (int) $existing->id;
+        }
+
+        $settlement = Settlement::query()->create([
+            'agent_id' => $data->agentId,
+            'period_start' => $data->periodStart,
+            'period_end' => $data->periodEnd,
+            ...$attributes,
+        ]);
+
+        return (int) $settlement->id;
     }
 
     public function materializeHistoricalItems(string $importBatchId): void

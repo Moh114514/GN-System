@@ -58,6 +58,11 @@ return [
     'needs_attention' => '확인 필요',
     'empty_owners' => '현재 사업 그룹에 유효한 CS가 없습니다.',
     'empty_groups' => '확인할 수 있는 사업 그룹이 없습니다.',
+    'no_reminder_permission' => '알림 조회 권한 없음',
+    'outside_group_reminders_title' => '선택 월 그룹 소속 외 담당자의 현재 알림',
+    'outside_group_reminders_description' => '아래 알림은 현재 사업 그룹 고객에 속하지만 담당자가 그룹을 이동했거나 선택 월 CS 목록에 없거나 미배정 상태입니다. 팀 현재 알림 합계에 포함되어 있습니다.',
+    'outside_group_unassigned' => '담당자 미배정',
+    'view_group_overdue_reminders' => '기한 초과 내역 보기',
     'attention' => [
         'overdue' => '현재 기한 초과 알림',
         'unassigned' => '담당자 미지정 고객',

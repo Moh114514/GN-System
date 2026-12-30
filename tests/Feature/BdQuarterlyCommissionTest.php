@@ -648,6 +648,70 @@ final class BdQuarterlyCommissionTest extends TestCase
         $service->preview(CarbonImmutable::parse('2026-07-01'));
     }
 
+    public function test_gn_21_drift_between_snapshot_and_live_orders_blocks_review_and_confirm(): void
+    {
+        $service = $this->service();
+        $this->reader->orders = [$this->order(8101, 50000, '2026-07-10', $this->firstBd->id)];
+
+        $period = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $this->assertSame(5000, (int) $period->total_commission_krw);
+
+        // Retroactively add a second order in the same quarter -> live preview is 7,000 while snapshot is 5,000.
+        $this->reader->orders[] = $this->order(8102, 20000, '2026-07-15', $this->firstBd->id);
+        $preview = $service->preview(CarbonImmutable::parse('2026-07-01'));
+        $this->assertSame(7000, $preview['total_commission_krw']);
+        $this->assertSame(5000, $preview['stored_commission_krw']);
+        $this->assertSame(2000, $preview['commission_delta_krw']);
+        $this->assertTrue($preview['has_drift']);
+        $this->assertSame([8102], $preview['added_order_ids']);
+
+        // Review must refuse stale snapshot.
+        try {
+            $service->review((int) $period->id, $this->admin->id, null);
+            $this->fail('Review must fail when live orders drifted from generated snapshot.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.stale_snapshot_regenerate_required', [
+                'stored' => '5,000',
+                'current' => '7,000',
+            ]), $exception->getMessage());
+        }
+        $this->assertSame('generated', $period->fresh()->status);
+
+        // UI displays drift warnings on both preview and detail.
+        Livewire::actingAs($this->admin)
+            ->test(BdQuarterlyCommissionCenter::class)
+            ->set('quarterStart', '2026-07-01')
+            ->set('selectedPeriodId', (int) $period->id)
+            ->call('preview')
+            ->assertSee('data-test="bd-commission-preview-drift"', false)
+            ->assertSee('data-test="bd-commission-detail-drift"', false);
+
+        // Regenerate -> drift clears -> review succeeds.
+        $period = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $this->assertSame(7000, (int) $period->total_commission_krw);
+        $this->assertFalse($service->preview(CarbonImmutable::parse('2026-07-01'))['has_drift']);
+        $service->review((int) $period->id, $this->admin->id, null);
+        $this->assertSame('reviewed', $period->fresh()->status);
+
+        // Drift after review -> confirm must be blocked.
+        $this->reader->orders[] = $this->order(8103, 20000, '2026-07-20', $this->firstBd->id);
+        try {
+            $service->confirm((int) $period->id, $this->admin->id, null);
+            $this->fail('Confirm must fail when live orders drifted from reviewed snapshot.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.stale_snapshot_confirm_blocked', [
+                'stored' => '7,000',
+                'current' => '9,000',
+            ]), $exception->getMessage());
+        }
+        $this->assertSame('reviewed', $period->fresh()->status);
+
+        // Without drift, confirm succeeds.
+        array_pop($this->reader->orders);
+        $service->confirm((int) $period->id, $this->admin->id, null);
+        $this->assertSame('confirmed', $period->fresh()->status);
+    }
+
     private function service(): BdQuarterlyCommissionService
     {
         return app(BdQuarterlyCommissionService::class);

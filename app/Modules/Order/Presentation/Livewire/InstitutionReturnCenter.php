@@ -46,9 +46,33 @@ class InstitutionReturnCenter extends Component
     /** @var array<int, array{id: int, code: string, name: string}> */
     public array $institutions = [];
 
+    public int $uploadResetKey = 0;
+
+    public bool $uploadsClearedNotice = false;
+
     public function mount(InstitutionReturnAccess $access): void
     {
         $this->institutions = array_values($access->activeInstitutions());
+    }
+
+    public function updatedInstitutionId(): void
+    {
+        $this->clearPendingUploads();
+    }
+
+    public function updatedUpload(): void
+    {
+        $this->uploadsClearedNotice = false;
+    }
+
+    public function updatedCommunicationScreenshots(): void
+    {
+        $this->uploadsClearedNotice = false;
+    }
+
+    public function updatedSettlementReceipts(): void
+    {
+        $this->uploadsClearedNotice = false;
     }
 
     public function updatedCustomerSearch(InstitutionReturnAccess $access): void
@@ -58,6 +82,9 @@ class InstitutionReturnCenter extends Component
 
     public function selectCustomer(int $customerId, InstitutionReturnAccess $access): void
     {
+        if ((string) $customerId !== $this->customerId || $this->hasPendingUploads()) {
+            $this->clearPendingUploads();
+        }
         $this->selectedCustomer = $access->customer($customerId);
         $this->customerId = (string) $customerId;
         $this->customerSearch = '';
@@ -67,6 +94,7 @@ class InstitutionReturnCenter extends Component
 
     public function clearCustomer(): void
     {
+        $this->clearPendingUploads();
         $this->reset('customerId', 'selectedCustomer');
         $this->customerCandidates = [];
     }
@@ -127,18 +155,58 @@ class InstitutionReturnCenter extends Component
         }
 
         $this->reset('upload', 'communicationScreenshots', 'settlementReceipts');
+        $this->uploadsClearedNotice = false;
+        $this->uploadResetKey++;
         Flux::toast(variant: 'success', text: __('orders.messages.institution_return_processed', ['id' => $orderId]));
     }
 
-    public function render(CustomerOrderRegistrationWorkspace $workspace): View
+    public function render(CustomerOrderRegistrationWorkspace $workspace, InstitutionReturnAccess $access): View
     {
         $capabilities = $this->selectedCustomer !== null
             ? $workspace->capabilities((int) $this->selectedCustomer['id'])
             : $workspace->globalReturnCapabilities();
 
+        if ($access->allowsAny(['direct.orders.view', 'offline.orders.view'])) {
+            $backHref = route('orders.index');
+            $backLabel = __('orders.back.order_center');
+        } elseif ($access->allows('dashboard.view')) {
+            $backHref = route('dashboard');
+            $backLabel = __('orders.back.dashboard');
+        } else {
+            $backHref = route('access.index');
+            $backLabel = __('orders.back.access');
+        }
+
         return view('livewire.orders.institution-return-center', [
             'capabilities' => $capabilities,
+            'hasPendingUploads' => $this->hasPendingUploads(),
+            'backHref' => $backHref,
+            'backLabel' => $backLabel,
         ])->title(__('orders.institution_return.title'));
+    }
+
+    private function hasPendingUploads(): bool
+    {
+        return $this->upload !== null
+            || $this->communicationScreenshots !== []
+            || $this->settlementReceipts !== [];
+    }
+
+    private function clearPendingUploads(): void
+    {
+        $hadUploads = $this->hasPendingUploads();
+        $this->reset('upload', 'communicationScreenshots', 'settlementReceipts');
+        $this->resetValidation([
+            'upload',
+            'communicationScreenshots',
+            'communicationScreenshots.*',
+            'settlementReceipts',
+            'settlementReceipts.*',
+        ]);
+        $this->uploadResetKey++;
+        if ($hadUploads) {
+            $this->uploadsClearedNotice = true;
+        }
     }
 
     /**

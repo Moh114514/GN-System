@@ -44,9 +44,94 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         $this->access->current()->authorize('bd_commissions.preview');
         $period = $this->period($quarterStart);
 
-        return $period?->status === 'confirmed'
-            ? $this->storedCalculation($period)
-            : $this->calculate($quarterStart, $period);
+        if ($period?->status === 'confirmed') {
+            return [
+                ...$this->storedCalculation($period),
+                'period_id' => (int) $period->id,
+                'period_status' => 'confirmed',
+                'stored_item_count' => $period->items()->count(),
+                'stored_basis_krw' => (int) $period->total_basis_krw,
+                'stored_commission_krw' => (int) $period->total_commission_krw,
+                'has_drift' => false,
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+            ];
+        }
+
+        $live = $this->calculate($quarterStart, $period);
+        if ($period === null) {
+            return [
+                ...$live,
+                'period_id' => null,
+                'period_status' => null,
+                'stored_item_count' => null,
+                'stored_basis_krw' => null,
+                'stored_commission_krw' => null,
+                'has_drift' => false,
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+            ];
+        }
+
+        $drift = $this->driftSummary($period, $live);
+
+        return [
+            ...$live,
+            'period_id' => (int) $period->id,
+            'period_status' => (string) $period->status,
+            'stored_item_count' => $drift['stored_item_count'],
+            'stored_basis_krw' => $drift['stored_basis_krw'],
+            'stored_commission_krw' => $drift['stored_commission_krw'],
+            'has_drift' => $drift['has_drift'],
+            'commission_delta_krw' => $drift['commission_delta_krw'],
+            'added_order_ids' => $drift['added_order_ids'],
+            'removed_order_ids' => $drift['removed_order_ids'],
+            'changed_order_ids' => $drift['changed_order_ids'],
+        ];
+    }
+
+    /**
+     * @return array{
+     *   has_drift: bool,
+     *   stored_item_count: int,
+     *   live_item_count: int,
+     *   stored_basis_krw: int,
+     *   live_basis_krw: int,
+     *   stored_commission_krw: int,
+     *   live_commission_krw: int,
+     *   commission_delta_krw: int,
+     *   added_order_ids: list<int>,
+     *   removed_order_ids: list<int>,
+     *   changed_order_ids: list<int>
+     * }
+     */
+    public function driftForPeriod(BdQuarterlyCommission $period): array
+    {
+        if ($period->status === 'confirmed') {
+            $itemCount = $period->items()->count();
+
+            return [
+                'has_drift' => false,
+                'stored_item_count' => $itemCount,
+                'live_item_count' => $itemCount,
+                'stored_basis_krw' => (int) $period->total_basis_krw,
+                'live_basis_krw' => (int) $period->total_basis_krw,
+                'stored_commission_krw' => (int) $period->total_commission_krw,
+                'live_commission_krw' => (int) $period->total_commission_krw,
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+            ];
+        }
+
+        $live = $this->calculate(CarbonImmutable::parse($period->quarter_start), $period);
+
+        return $this->driftSummary($period, $live);
     }
 
     public function saveRule(
@@ -169,24 +254,42 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     {
         abort_unless($this->access->current()->isSuperAdmin(), 403);
         $this->access->current()->authorize('bd_commissions.approve');
-        $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
-        if ($period->status !== 'generated') {
-            throw new DomainException(__('settlements.bd_commission.errors.review_status_invalid'));
-        }
-        $period->update(['status' => 'reviewed', 'reviewed_by' => $actorId, 'reviewed_at' => now()]);
-        $this->recordLifecycleAudit($period, 'reviewed', $actorId, $ipAddress, __('settlements.bd_commission.audit.reviewed'));
+        DB::transaction(function () use ($periodId, $actorId, $ipAddress): void {
+            $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
+            if ($period->status !== 'generated') {
+                throw new DomainException(__('settlements.bd_commission.errors.review_status_invalid'));
+            }
+            $drift = $this->driftForPeriod($period);
+            if ($drift['has_drift']) {
+                throw new DomainException(__('settlements.bd_commission.errors.stale_snapshot_regenerate_required', [
+                    'stored' => number_format($drift['stored_commission_krw']),
+                    'current' => number_format($drift['live_commission_krw']),
+                ]));
+            }
+            $period->update(['status' => 'reviewed', 'reviewed_by' => $actorId, 'reviewed_at' => now()]);
+            $this->recordLifecycleAudit($period, 'reviewed', $actorId, $ipAddress, __('settlements.bd_commission.audit.reviewed'));
+        });
     }
 
     public function confirm(int $periodId, int $actorId, ?string $ipAddress): void
     {
         abort_unless($this->access->current()->isSuperAdmin(), 403);
         $this->access->current()->authorize('bd_commissions.confirm');
-        $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
-        if ($period->status !== 'reviewed') {
-            throw new DomainException(__('settlements.bd_commission.errors.confirm_status_invalid'));
-        }
-        $period->update(['status' => 'confirmed', 'confirmed_by' => $actorId, 'confirmed_at' => now()]);
-        $this->recordLifecycleAudit($period, 'confirmed', $actorId, $ipAddress, __('settlements.bd_commission.audit.confirmed'));
+        DB::transaction(function () use ($periodId, $actorId, $ipAddress): void {
+            $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
+            if ($period->status !== 'reviewed') {
+                throw new DomainException(__('settlements.bd_commission.errors.confirm_status_invalid'));
+            }
+            $drift = $this->driftForPeriod($period);
+            if ($drift['has_drift']) {
+                throw new DomainException(__('settlements.bd_commission.errors.stale_snapshot_confirm_blocked', [
+                    'stored' => number_format($drift['stored_commission_krw']),
+                    'current' => number_format($drift['live_commission_krw']),
+                ]));
+            }
+            $period->update(['status' => 'confirmed', 'confirmed_by' => $actorId, 'confirmed_at' => now()]);
+            $this->recordLifecycleAudit($period, 'confirmed', $actorId, $ipAddress, __('settlements.bd_commission.audit.confirmed'));
+        });
     }
 
     public function addAdjustment(
@@ -547,6 +650,85 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             'item_count' => count($items),
             'items' => $items,
             'rule_snapshots' => array_values($ruleSnapshots),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $live
+     * @return array{
+     *   has_drift: bool,
+     *   stored_item_count: int,
+     *   live_item_count: int,
+     *   stored_basis_krw: int,
+     *   live_basis_krw: int,
+     *   stored_commission_krw: int,
+     *   live_commission_krw: int,
+     *   commission_delta_krw: int,
+     *   added_order_ids: list<int>,
+     *   removed_order_ids: list<int>,
+     *   changed_order_ids: list<int>
+     * }
+     */
+    private function driftSummary(BdQuarterlyCommission $period, array $live): array
+    {
+        $storedByOrder = [];
+        foreach ($period->items()->orderBy('order_id')->get() as $item) {
+            $storedByOrder[(int) $item->order_id] = [
+                'bd_user_id' => $item->bd_user_id === null ? null : (int) $item->bd_user_id,
+                'business_group_id' => $item->business_group_id === null ? null : (int) $item->business_group_id,
+                'occurred_on' => $item->occurred_on->format('Y-m-d'),
+                'basis_krw' => (int) $item->basis_krw,
+                'rate_bps' => (int) $item->rate_bps,
+                'commission_krw' => (int) $item->commission_krw,
+            ];
+        }
+
+        $liveByOrder = [];
+        foreach ($live['items'] as $item) {
+            $liveByOrder[(int) $item['order_id']] = [
+                'bd_user_id' => $item['bd_user_id'] === null ? null : (int) $item['bd_user_id'],
+                'business_group_id' => $item['business_group_id'] === null ? null : (int) $item['business_group_id'],
+                'occurred_on' => (string) $item['occurred_on'],
+                'basis_krw' => (int) $item['basis_krw'],
+                'rate_bps' => (int) $item['rate_bps'],
+                'commission_krw' => (int) $item['commission_krw'],
+            ];
+        }
+
+        $addedOrderIds = array_values(array_diff(array_keys($liveByOrder), array_keys($storedByOrder)));
+        $removedOrderIds = array_values(array_diff(array_keys($storedByOrder), array_keys($liveByOrder)));
+        $changedOrderIds = [];
+        foreach (array_intersect(array_keys($storedByOrder), array_keys($liveByOrder)) as $orderId) {
+            if ($storedByOrder[$orderId] !== $liveByOrder[$orderId]) {
+                $changedOrderIds[] = (int) $orderId;
+            }
+        }
+        sort($addedOrderIds);
+        sort($removedOrderIds);
+        sort($changedOrderIds);
+
+        $storedBasis = (int) $period->total_basis_krw;
+        $liveBasis = (int) $live['basis_krw'];
+        $storedCommission = (int) $period->total_commission_krw;
+        $liveCommission = (int) $live['total_commission_krw'];
+        $hasDrift = $addedOrderIds !== []
+            || $removedOrderIds !== []
+            || $changedOrderIds !== []
+            || $storedBasis !== $liveBasis
+            || $storedCommission !== $liveCommission;
+
+        return [
+            'has_drift' => $hasDrift,
+            'stored_item_count' => count($storedByOrder),
+            'live_item_count' => count($liveByOrder),
+            'stored_basis_krw' => $storedBasis,
+            'live_basis_krw' => $liveBasis,
+            'stored_commission_krw' => $storedCommission,
+            'live_commission_krw' => $liveCommission,
+            'commission_delta_krw' => $liveCommission - $storedCommission,
+            'added_order_ids' => array_map('intval', $addedOrderIds),
+            'removed_order_ids' => array_map('intval', $removedOrderIds),
+            'changed_order_ids' => $changedOrderIds,
         ];
     }
 

@@ -58,6 +58,11 @@ return [
     'needs_attention' => '需关注',
     'empty_owners' => '当前业务组暂无有效客服。',
     'empty_groups' => '当前没有可查看的业务组。',
+    'no_reminder_permission' => '无权查看提醒',
+    'outside_group_reminders_title' => '非当前所选月份组内客服负责的当前提醒',
+    'outside_group_reminders_description' => '以下提醒属于当前业务组客户，但当前负责人已转组、不在所选月份客服名单中或尚未分配；团队当前提醒总数已包含这些记录。',
+    'outside_group_unassigned' => '未分配负责人',
+    'view_group_overdue_reminders' => '查看逾期明细',
     'attention' => [
         'overdue' => '当前逾期提醒',
         'unassigned' => '暂无负责人客户',

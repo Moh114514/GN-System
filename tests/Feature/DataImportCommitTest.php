@@ -7,9 +7,11 @@ use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\DataImport\Application\Services\ImportBatchCommitter;
 use App\Modules\DataImport\Application\Services\ImportBatchRollback;
+use App\Modules\DataImport\Application\Services\SpreadsheetImportParser;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
 use App\Modules\DataImport\Domain\ImportProfile;
 use App\Modules\DataImport\Domain\ImportRowStatus;
+use App\Modules\DataImport\Infrastructure\EncryptedImportStorage;
 use App\Modules\DataImport\Infrastructure\Models\ImportBatch;
 use App\Modules\DataImport\Infrastructure\Models\ImportFile;
 use App\Modules\DataImport\Infrastructure\Models\ImportRow;
@@ -22,7 +24,11 @@ use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
+use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use RuntimeException;
@@ -111,7 +117,7 @@ class DataImportCommitTest extends TestCase
         [, $batch, $file] = $this->batch();
         $this->agentRow($batch, $file);
         $this->customerOrderRow($batch, $file, ['occurred_on' => null, 'commission_krw' => null]);
-        $batch->update(['summary' => ['stages' => ['dry_run' => ['status' => 'passed']]]]);
+        $batch->update(['summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION, 'stages' => ['dry_run' => ['status' => 'passed']]]]);
 
         try {
             app(ImportBatchCommitter::class)->commit($batch);
@@ -154,7 +160,7 @@ class DataImportCommitTest extends TestCase
         $this->agentRow($batch, $file);
         $this->detailRow($batch, $file, 'SZ-JG');
         $this->detailRow($batch, $file, 'UNKNOWN-JG', 'UNKNOWN-JG-0001', 4);
-        $batch->update(['summary' => ['stages' => ['dry_run' => ['status' => 'passed']]]]);
+        $batch->update(['summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION, 'stages' => ['dry_run' => ['status' => 'passed']]]]);
 
         try {
             app(ImportBatchCommitter::class)->commit($batch);
@@ -307,6 +313,179 @@ class DataImportCommitTest extends TestCase
         $this->assertNull(Settlement::query()->findOrFail($settlementId)->payment_due_on);
     }
 
+    public function test_gn_14_legacy_pre_upgrade_validated_batch_is_blocked_until_reparsed(): void
+    {
+        Storage::fake('local');
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+        $batch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Validated,
+            'total_rows' => 6,
+            'valid_rows' => 6,
+            'summary' => ['stages' => ['dry_run' => ['status' => 'passed']]],
+        ]);
+
+        $storage = app(EncryptedImportStorage::class);
+        $attachCsv = function (string $name, string $content) use ($batch, $storage): ImportFile {
+            $upload = UploadedFile::fake()->createWithContent($name, $content);
+            $stored = $storage->store($batch->id, $upload);
+
+            return ImportFile::query()->create([
+                'import_batch_id' => $batch->id,
+                'original_name' => $name,
+                'extension' => 'csv',
+                'mime_type' => 'text/csv',
+                'size_bytes' => $stored['size'],
+                'sha256' => $stored['sha256'],
+                'encrypted_path' => $stored['path'],
+                'status' => 'parsed',
+            ]);
+        };
+
+        $attachCsv(
+            '代理商档案.csv',
+            "代理商编号,代理商名称,代理类型\n"
+            ."OLD-JG,旧批次代理A,旅行社\n"
+            ."OKP-JG,对照已结清代理,旅行社\n"
+            ."OKD-JG,对照空白代理,旅行社\n",
+        );
+        $summaryFile = $attachCsv(
+            '代理商月结汇总.csv',
+            "代理商编号,代理商名称,代理商等级,月客户总数,消费总额（KRW),推广费总额（KRW),结算日期,结算汇率,推广费总额（RMB 元）,结算状态,备注\n"
+            ."OLD-JG,旧批次代理A,黄金代理商,0,0,0,2026/8/5,224,0,未结清,\n"
+            ."OKP-JG,对照已结清代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+            ."OKD-JG,对照空白代理,黄金代理商,0,0,0,2026/8/5,224,0,,\n",
+        );
+
+        ImportRow::query()->create([
+            'import_batch_id' => $batch->id,
+            'import_file_id' => $summaryFile->id,
+            'source_row' => 2,
+            'profile' => ImportProfile::SettlementSummary,
+            'status' => ImportRowStatus::Valid,
+            'raw_payload_encrypted' => ['values' => ['代理商编号' => 'OLD-JG', '结算状态' => '未结清']],
+            'normalized_data' => [
+                'agent_code' => 'OLD-JG',
+                'period_start' => '2026-07-01',
+                'period_end' => '2026-07-31',
+                'settled_on' => '2026-08-05',
+                'exchange_rate_krw_per_cny' => '224',
+                'consumption_krw' => 0,
+                'commission_krw' => 0,
+                'payout_cny_fen' => 0,
+                'status' => 'paid',
+            ],
+        ]);
+
+        Livewire::actingAs($user)
+            ->test(ImportManager::class)
+            ->set('selectedBatchId', $batch->id)
+            ->assertSee('data-test="import-batch-reparse-required"', false)
+            ->assertSee(__('imports.historical.record.reparse'))
+            ->assertDontSee('wire:click="commitBatch"', false);
+
+        try {
+            app(ImportBatchCommitter::class)->dryRun($batch);
+            $this->fail('Legacy batch without parser_version must fail dryRun.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(__('imports.errors.parser_version_outdated'), $exception->getMessage());
+        }
+
+        try {
+            app(ImportBatchCommitter::class)->commit($batch);
+            $this->fail('Legacy batch without parser_version must fail commit.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(__('imports.errors.parser_version_outdated'), $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('settlements', 0);
+
+        // Reparsing updates parser_version, rejects "未结清", and accepts valid "已结清" and blank.
+        app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+        $reparsed = $batch->fresh();
+        $this->assertSame(SpreadsheetImportParser::PARSER_VERSION, $reparsed->summary['parser_version']);
+        $this->assertSame(ImportBatchStatus::NeedsReview, $reparsed->status);
+        $this->assertSame(1, $reparsed->error_rows);
+
+        $rows = $reparsed->rows()
+            ->where('profile', ImportProfile::SettlementSummary)
+            ->orderBy('source_row')
+            ->get()
+            ->keyBy(fn (ImportRow $row): string => (string) ($row->normalized_data['agent_code'] ?? $row->raw_payload_encrypted['values']['代理商编号'] ?? ''));
+
+        $this->assertSame(ImportRowStatus::Error, $rows['OLD-JG']->status);
+        $this->assertStringContainsString('未结清', implode(' ', $rows['OLD-JG']->errors ?? []));
+        $this->assertSame(ImportRowStatus::Valid, $rows['OKP-JG']->status);
+        $this->assertSame('paid', $rows['OKP-JG']->normalized_data['status']);
+        $this->assertSame(ImportRowStatus::Valid, $rows['OKD-JG']->status);
+        $this->assertSame('draft', $rows['OKD-JG']->normalized_data['status']);
+        $this->assertDatabaseCount('settlements', 0);
+    }
+
+    public function test_gn_15_historical_import_cannot_overwrite_existing_settled_settlement(): void
+    {
+        [$user, $existingBatch] = $this->committedHistoricalSummary('settled');
+        $existing = Settlement::query()->where('import_batch_id', $existingBatch->id)->firstOrFail();
+        $originalItemIds = DB::table('settlement_items')->where('settlement_id', $existing->id)->pluck('id')->all();
+        $originalSnapshot = $existing->snapshot;
+
+        $newBatch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Validated,
+            'total_rows' => 1,
+            'valid_rows' => 1,
+            'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
+        ]);
+        $newFile = ImportFile::query()->create([
+            'import_batch_id' => $newBatch->id,
+            'original_name' => 'zero-overwrite.csv',
+            'extension' => 'csv',
+            'mime_type' => 'text/csv',
+            'size_bytes' => 10,
+            'sha256' => str_repeat('c', 64),
+            'encrypted_path' => 'imports/zero-overwrite.enc',
+            'status' => 'parsed',
+        ]);
+        ImportRow::query()->create([
+            'import_batch_id' => $newBatch->id,
+            'import_file_id' => $newFile->id,
+            'source_row' => 2,
+            'profile' => ImportProfile::SettlementSummary,
+            'status' => ImportRowStatus::Valid,
+            'normalized_data' => [
+                'agent_code' => 'SZ-JG',
+                'period_start' => '2026-07-01',
+                'period_end' => '2026-07-31',
+                'settled_on' => '2026-08-05',
+                'exchange_rate_krw_per_cny' => '224',
+                'consumption_krw' => 0,
+                'commission_krw' => 0,
+                'payout_cny_fen' => 0,
+                'status' => 'draft',
+            ],
+        ]);
+
+        try {
+            app(ImportBatchCommitter::class)->dryRun($newBatch);
+            $this->fail('Importing a zero draft over an existing settled bill must fail.');
+        } catch (DomainException $exception) {
+            $this->assertStringContainsString('禁止覆盖', $exception->getMessage());
+        }
+
+        $after = $existing->fresh();
+        $this->assertSame('settled', $after->status);
+        $this->assertSame(12000000, $after->total_consumption_krw);
+        $this->assertSame(1350000, $after->total_commission_krw);
+        $this->assertSame(7105263, $after->payout_amount_cny_fen);
+        $this->assertSame($existingBatch->id, $after->import_batch_id);
+        $this->assertSame($originalSnapshot, $after->snapshot);
+        $this->assertSame(
+            $originalItemIds,
+            DB::table('settlement_items')->where('settlement_id', $existing->id)->pluck('id')->all(),
+        );
+    }
+
     /** @return array{User, ImportBatch, ImportFile} */
     private function batch(): array
     {
@@ -317,6 +496,7 @@ class DataImportCommitTest extends TestCase
             'status' => ImportBatchStatus::Validated,
             'total_rows' => 2,
             'valid_rows' => 2,
+            'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
         ]);
         $file = ImportFile::query()->create([
             'import_batch_id' => $batch->id,

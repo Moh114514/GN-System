@@ -3,6 +3,7 @@
 namespace App\Modules\DataImport\Infrastructure\Models;
 
 use App\Models\User;
+use App\Modules\DataImport\Application\Services\SpreadsheetImportParser;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
 use App\Modules\DataImport\Domain\ImportOperationMode;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -83,6 +84,15 @@ class ImportBatch extends Model
     public function committer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'committed_by');
+    }
+
+    public function requiresReparseForCurrentParser(): bool
+    {
+        if (($this->kind ?? 'historical') !== 'historical') {
+            return false;
+        }
+
+        return (int) ($this->summary['parser_version'] ?? 0) < SpreadsheetImportParser::PARSER_VERSION;
     }
 
     public function canRollback(): bool

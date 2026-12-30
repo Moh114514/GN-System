@@ -168,9 +168,22 @@ class BdQuarterlyCommissionCenter extends Component
             ->sortBy([['month', 'asc'], ['bd_name', 'asc']])
             ->values();
 
+        $canManageQuarter = $access->isSuperAdmin();
+        $detailDrift = null;
+        $detailDriftError = null;
+        if ($detail !== null && $canManageQuarter && in_array((string) $detail['period']->status, ['generated', 'reviewed'], true)) {
+            try {
+                $detailDrift = $service->driftForPeriod($detail['period']);
+            } catch (DomainException $exception) {
+                $detailDriftError = $exception->getMessage();
+            }
+        }
+
         return view('livewire.settlements.bd-quarterly-commission-center', [
             'periods' => $periods,
             'detail' => $detail,
+            'detailDrift' => $detailDrift,
+            'detailDriftError' => $detailDriftError,
             'rules' => $canManageRules ? $service->rules() : collect(),
             'users' => $canManageRules ? $service->eligibleBdUsers() : [],
             'availableBdUsers' => $availableBdUsers,
@@ -179,7 +192,7 @@ class BdQuarterlyCommissionCenter extends Component
             'monthlyPerformance' => $monthlyPerformance,
             'canFilterBd' => $canFilterBd,
             'canManageRules' => $canManageRules,
-            'canManageQuarter' => $access->isSuperAdmin(),
+            'canManageQuarter' => $canManageQuarter,
             'canPreview' => $canPreview,
             'canExportBdCommissions' => $access->allows('bd_commissions.export'),
         ])->title(__('settlements.bd_commission.title'));

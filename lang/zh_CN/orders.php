@@ -10,6 +10,8 @@ return [
         'order_center' => '返回订单管理',
         'customer_detail' => '返回客户详情',
         'order_detail' => '返回订单详情',
+        'dashboard' => '返回总览',
+        'access' => '返回业务访问',
     ],
     'center' => [
         'description' => '统一录入和查询订单；订单完成时同步固化推广费与术后提醒。',
@@ -573,6 +575,8 @@ return [
         'file' => '回传文件',
         'submit' => '校验并生成订单',
         'security_hint' => '原始回传文件保存在私有加密存储中，仅有权限的内部人员可以下载。',
+        'switch_clears_uploads_confirm' => '切换客户或机构将清空已选择的回传表和业务凭证，确认继续吗？',
+        'uploads_cleared_notice' => '客户或机构已变更，此前选择的回传表和业务凭证已自动清空，请重新选择当前客户的文件。',
     ],
     'appointment_schedule' => [
         'title' => '预约与到院时间',

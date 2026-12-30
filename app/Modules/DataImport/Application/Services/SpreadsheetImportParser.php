@@ -26,6 +26,8 @@ use Throwable;
 
 final readonly class SpreadsheetImportParser
 {
+    public const int PARSER_VERSION = 2;
+
     public function __construct(
         private EncryptedImportStorage $storage,
         private AgentImportGateway $agents,
@@ -829,6 +831,7 @@ final readonly class SpreadsheetImportParser
         $errors = (int) ($counts[ImportRowStatus::Error->value] ?? 0);
 
         $summary = $batch->summary ?? [];
+        $summary['parser_version'] = self::PARSER_VERSION;
         $summary['profiles'] = $batch->rows()->selectRaw('profile, COUNT(*) AS count')->groupBy('profile')->pluck('count', 'profile');
         $fieldIssues = $batch->issues()->where('stage', 'field_validation');
         $fieldErrorIssues = (clone $fieldIssues)->where('severity', 'error');
@@ -1127,7 +1130,7 @@ final readonly class SpreadsheetImportParser
         };
     }
 
-    private function settlementStatus(?string $value): string
+    public static function parseSettlementStatus(?string $value): string
     {
         $raw = trim((string) $value);
         if ($raw === '') {
@@ -1136,11 +1139,16 @@ final readonly class SpreadsheetImportParser
         $normalized = mb_strtolower((string) preg_replace('/\s+/u', ' ', $raw));
 
         return match ($normalized) {
-            '已结清', '已结算', '已付款', 'paid', 'settled' => 'paid',
+            '已结清', '已付款', 'paid', 'settled' => 'paid',
             '已对账', 'reconciled' => 'reconciled',
             '草稿', 'draft' => 'draft',
             default => throw new InvalidArgumentException("结算状态“{$raw}”无法识别；请填写已结清、已对账、草稿或留空。"),
         };
+    }
+
+    private function settlementStatus(?string $value): string
+    {
+        return self::parseSettlementStatus($value);
     }
 
     private function nullableContractNumber(?string $value): ?string

@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Agent\Application\Services\AgentConfigurationCoordinator;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
+use App\Modules\Agent\Infrastructure\Models\AgentGradeAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
 use App\Modules\Agent\Infrastructure\Models\PolicyGrade;
 use App\Modules\Agent\Infrastructure\Models\PolicySystem;
@@ -20,9 +21,11 @@ use App\Modules\Customer\Presentation\Livewire\CustomerOverview;
 use App\Modules\Order\Application\Contracts\OrderLifecycleGateway;
 use App\Modules\Order\Application\Contracts\OrderRegistrationDraftGateway;
 use App\Modules\Order\Application\Data\OrderUpdateData;
+use App\Modules\Order\Application\Services\InstitutionFormTemplateService;
 use App\Modules\Order\Application\Services\OrderManagementWorkspace;
 use App\Modules\Order\Infrastructure\Models\Appointment;
 use App\Modules\Order\Infrastructure\Models\Order;
+use App\Modules\Order\Infrastructure\Models\OrderEvidenceFile;
 use App\Modules\Order\Presentation\Livewire\CustomerOrderRegistration;
 use App\Modules\Order\Presentation\Livewire\CustomerOrders;
 use App\Modules\Order\Presentation\Livewire\InstitutionReturnCenter;
@@ -35,10 +38,13 @@ use App\Modules\Settlement\Infrastructure\Models\CommissionRule;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Mockery;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 final class Worker2OrderAndAgentRegressionsTest extends TestCase
@@ -703,5 +709,157 @@ final class Worker2OrderAndAgentRegressionsTest extends TestCase
             ->assertSee('data-test="missing-template-permission-notice"', false)
             ->assertSee('data-test="missing-evidence-permission-notice"', false)
             ->assertSee('data-test="missing-return-permission-notice"', false);
+    }
+
+    public function test_institution_return_center_clears_uploads_when_switching_customer_or_institution(): void
+    {
+        $type = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $system = PolicySystem::query()->create(['name' => '回传清证政策', 'is_active' => true]);
+        $grade = PolicyGrade::query()->create(['policy_system_id' => $system->id, 'name' => '标准级', 'sort_order' => 1, 'is_active' => true]);
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => $type->id,
+            'code' => 'AGT-RET-CLR',
+            'name' => '回传清证代理',
+            'cooperation_status' => 'active',
+            'cooperation_started_on' => '2026-01-01',
+        ]);
+        AgentGradeAssignment::query()->create([
+            'agent_id' => $agent->id,
+            'policy_grade_id' => $grade->id,
+            'effective_month' => '2026-01-01',
+            'approved_by' => $this->admin->id,
+        ]);
+        CommissionRule::query()->create([
+            'policy_grade_id' => $grade->id,
+            'institution_id' => $this->institution->id,
+            'rate_bps' => 1000,
+            'effective_month' => '2026-01-01',
+            'is_active' => true,
+        ]);
+        $arrivedStatus = CustomerStatus::query()->where('key', 'arrived')->firstOrFail();
+
+        $arrivedAt = CarbonImmutable::now()->subMinutes(30);
+        $makeCustomer = function (string $code, string $name) use ($agent, $arrivedStatus, $arrivedAt): Customer {
+            $customer = Customer::query()->create([
+                'code' => $code,
+                'name' => $name,
+                'source_type' => 'agent',
+                'source_agent_id' => $agent->id,
+                'owner_id' => $this->admin->id,
+                'current_status_id' => $arrivedStatus->id,
+                'arrived_at' => $arrivedAt,
+            ]);
+            Appointment::query()->create([
+                'customer_id' => $customer->id,
+                'institution_id' => $this->institution->id,
+                'scheduled_at' => $arrivedAt->subMinutes(30),
+                'arrived_at' => $arrivedAt,
+                'status' => 'arrived',
+                'owner_id' => $this->admin->id,
+            ]);
+
+            return $customer;
+        };
+
+        $customerA = $makeCustomer('CUS-RET-A', '客户甲');
+        $customerB = $makeCustomer('CUS-RET-B', '客户乙');
+
+        $generatedB = app(InstitutionFormTemplateService::class)->generate($this->institution->id, $customerB->id);
+        $spreadsheet = IOFactory::load($generatedB['path']);
+        $sheet = $spreadsheet->getSheetByName('机构回传') ?? $spreadsheet->getActiveSheet();
+        $sheet->fromArray([
+            $sheet->getCell('A2')->getValue(),
+            $arrivedAt->toDateString(),
+            '皮肤项目',
+            1,
+            100000,
+            '回传清证测试',
+        ], null, 'A2');
+        (new Xlsx($spreadsheet))->save($generatedB['path']);
+        $excelBContents = (string) file_get_contents($generatedB['path']);
+        $excelB = UploadedFile::fake()->createWithContent($generatedB['filename'], $excelBContents);
+
+        $evidenceA = UploadedFile::fake()->image('customer-a-receipt.png');
+        $evidenceB = UploadedFile::fake()->image('customer-b-receipt.png');
+        $shotB = UploadedFile::fake()->image('customer-b-shot.png');
+
+        $component = Livewire::actingAs($this->admin)->test(InstitutionReturnCenter::class)
+            ->set('institutionId', (string) $this->institution->id)
+            ->call('selectCustomer', $customerA->id)
+            ->set('communicationScreenshots', [$evidenceA])
+            ->set('settlementReceipts', [UploadedFile::fake()->image('customer-a-shot.png')]);
+
+        $initialKey = (int) $component->get('uploadResetKey');
+
+        // Switching via clearCustomer wipes pending evidence and shows cleared notice.
+        $component->call('clearCustomer')
+            ->assertSet('upload', null)
+            ->assertSet('communicationScreenshots', [])
+            ->assertSet('settlementReceipts', [])
+            ->assertSet('uploadsClearedNotice', true)
+            ->assertSee('data-test="institution-return-uploads-cleared-notice"', false);
+        $this->assertGreaterThan($initialKey, (int) $component->get('uploadResetKey'));
+
+        // Select B with ONLY B's return Excel -> blocked for missing B's evidence.
+        $component->call('selectCustomer', $customerB->id)
+            ->set('upload', $excelB)
+            ->call('uploadReturn')
+            ->assertHasErrors(['communicationScreenshots', 'settlementReceipts']);
+        $this->assertSame(0, Order::query()->where('customer_id', $customerB->id)->count());
+
+        // Changing institution also clears pending uploads.
+        $otherInstitution = Institution::query()->where('id', '!=', $this->institution->id)->firstOrFail();
+        $component->set('institutionId', (string) $otherInstitution->id)
+            ->assertSet('upload', null)
+            ->assertSet('uploadsClearedNotice', true);
+
+        // Restore institution, upload B's Excel + B's evidence -> order created with ONLY B's evidence.
+        $excelB2 = UploadedFile::fake()->createWithContent($generatedB['filename'], $excelBContents);
+        $component->set('institutionId', (string) $this->institution->id)
+            ->set('upload', $excelB2)
+            ->set('communicationScreenshots', [$evidenceB])
+            ->set('settlementReceipts', [$shotB])
+            ->call('uploadReturn')
+            ->assertHasNoErrors();
+
+        $orderB = Order::query()->where('customer_id', $customerB->id)->firstOrFail();
+        $evidenceNames = OrderEvidenceFile::query()->where('order_id', $orderB->id)->pluck('original_name')->all();
+        $this->assertEqualsCanonicalizing(['customer-b-receipt.png', 'customer-b-shot.png'], $evidenceNames);
+        $this->assertNotContains('customer-a-receipt.png', $evidenceNames);
+        $this->assertNotContains('customer-a-shot.png', $evidenceNames);
+    }
+
+    public function test_institution_return_center_back_link_is_always_reachable(): void
+    {
+        $permissions = app(PermissionManagementGateway::class);
+        $makeUser = function (string $key, array $grants) use ($permissions): User {
+            $roleId = $permissions->saveRole(null, $key, $key, '', $grants, '回传返回测试', $this->admin->id);
+            $user = User::factory()->create();
+            $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+
+            return $user;
+        };
+
+        $returnOnly = $makeUser('ret_back_only', ['institutions.returns.view' => ['own']]);
+        $this->actingAs($returnOnly)->get(route('institution-returns.index'))
+            ->assertOk()
+            ->assertSee(__('orders.back.access'))
+            ->assertSee('href="'.route('access.index').'"', false);
+
+        $withDash = $makeUser('ret_back_dash', ['institutions.returns.view' => ['own'], 'dashboard.view' => ['own']]);
+        $this->actingAs($withDash)->get(route('institution-returns.index'))
+            ->assertOk()
+            ->assertSee(__('orders.back.dashboard'))
+            ->assertSee('href="'.route('dashboard').'"', false);
+
+        $withOrders = $makeUser('ret_back_orders', [
+            'institutions.returns.view' => ['own'],
+            'offline.customers.view' => ['own'],
+            'offline.orders.view' => ['own'],
+        ]);
+        $this->actingAs($withOrders)->get(route('institution-returns.index'))
+            ->assertOk()
+            ->assertSee(__('orders.back.order_center'))
+            ->assertSee('href="'.route('orders.index').'"', false);
     }
 }

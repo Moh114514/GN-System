@@ -160,6 +160,7 @@ return [
         'dry_run_failed' => '事务预演失败，请查看错误报告后重试。',
         'database_constraint_exception' => '导入写入失败，请检查数据关联和唯一性约束。',
         'commit_failed' => '导入写入失败，请查看错误报告后重试。',
+        'parser_version_outdated' => '该批次由旧版解析规则生成，提交前必须先点击“重新检查”完成重新解析和事务预演。',
         'optional_field_warning' => '存在可忽略的字段警告。',
         'batch_failure' => '导入处理失败，详细信息请下载错误报告查看。',
         'generic' => '导入处理失败，请查看错误代码和错误报告。',

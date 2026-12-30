@@ -57,6 +57,8 @@
                 <strong class="mt-3 block text-2xl font-bold text-zinc-900 dark:text-zinc-50">
                     @if ($key === 'amount_krw')
                         ₩ {{ number_format($overview[$key]) }}
+                    @elseif ($overview[$key] === null)
+                        <span class="text-sm font-normal text-zinc-500 dark:text-zinc-400" data-test="team-overview-reminders-no-permission">{{ __('team.no_reminder_permission') }}</span>
                     @else
                         {{ number_format($overview[$key]) }}
                     @endif
@@ -90,7 +92,7 @@
                 @else
                     <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/20">
                         <span class="text-sm text-amber-800 dark:text-amber-200">{{ __('team.attention.overdue') }}</span>
-                        <strong class="mt-1 block text-2xl text-amber-900 dark:text-amber-100">{{ number_format($selectedGroup['overdue_reminders']) }}</strong>
+                        <span class="mt-2 block text-sm text-amber-900/80 dark:text-amber-100/80" data-test="team-overview-reminders-no-permission">{{ __('team.no_reminder_permission') }}</span>
                     </div>
                 @endif
                 @if ($selectedGroup['can_view_customers'] ?? false)
@@ -183,8 +185,8 @@
                             <tr wire:key="team-owner-{{ $owner['id'] }}">
                                 <td class="font-semibold">{{ $owner['name'] }}</td>
                                 <td>{{ number_format($owner['customers']) }}</td>
-                                <td>{{ number_format($owner['pending_reminders']) }}</td>
-                                <td><span class="crm-pill {{ $owner['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($owner['overdue_reminders']) }}</span></td>
+                                <td>{{ $owner['pending_reminders'] === null ? '—' : number_format($owner['pending_reminders']) }}</td>
+                                <td>@if ($owner['overdue_reminders'] === null)<span class="text-zinc-400">—</span>@else<span class="crm-pill {{ $owner['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($owner['overdue_reminders']) }}</span>@endif</td>
                                 <td>{{ number_format($owner['new_customers']) }}</td>
                                 <td>₩ {{ number_format($owner['amount_krw']) }}</td>
                                 <td>@if ($selectedGroup['can_view_customers'] ?? false)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $selectedGroup['id'], 'ownerId' => $owner['id']]) }}" wire:navigate>{{ __('team.view_customers') }} →</a>@else<span class="text-zinc-400">—</span>@endif</td>
@@ -194,6 +196,32 @@
                         @endforelse
                     </tbody>
                 </table>
+                @php
+                    $outsideReminders = $selectedGroup['outside_group_reminders'] ?? ['pending' => 0, 'overdue' => 0, 'assignees' => []];
+                @endphp
+                @if (($selectedGroup['can_view_reminders'] ?? false) && (int) ($outsideReminders['pending'] ?? 0) > 0)
+                    <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900 dark:bg-amber-950/20" data-test="team-outside-group-reminders">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                                <h5 class="text-sm font-semibold text-amber-900 dark:text-amber-100">{{ __('team.outside_group_reminders_title') }}</h5>
+                                <p class="mt-1 text-xs text-amber-800 dark:text-amber-200">{{ __('team.outside_group_reminders_description') }}</p>
+                            </div>
+                            <a href="{{ route('reminders.index', ['businessGroupId' => $selectedGroup['id'], 'overdue' => 1]) }}" wire:navigate class="shrink-0 text-xs font-semibold text-amber-900 underline underline-offset-2 dark:text-amber-100">{{ __('team.view_group_overdue_reminders') }} →</a>
+                        </div>
+                        <table class="crm-table mt-3 min-w-[420px]">
+                            <thead><tr><th>{{ __('team.owner') }}</th><th>{{ __('team.pending_followups') }}</th><th>{{ __('team.overdue') }}</th></tr></thead>
+                            <tbody>
+                                @foreach ($outsideReminders['assignees'] as $outsideAssignee)
+                                    <tr>
+                                        <td class="font-semibold">{{ $outsideAssignee['name'] }}</td>
+                                        <td>{{ number_format((int) $outsideAssignee['pending']) }}</td>
+                                        <td><span class="crm-pill {{ (int) $outsideAssignee['overdue'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format((int) $outsideAssignee['overdue']) }}</span></td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
             </div>
 
             <div class="mt-6 overflow-x-auto">
@@ -229,8 +257,8 @@
                                 <td>{{ number_format($group['customer_service_count']) }}</td>
                                 <td>{{ number_format($group['agent_count']) }}</td>
                                 <td>@if ($group['can_view_customers'] ?? false)<a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.index', ['businessGroupId' => $group['id']]) }}" wire:navigate>{{ number_format($group['customer_count']) }}</a>@else{{ number_format($group['customer_count']) }}@endif</td>
-                                <td>{{ number_format($group['pending_reminders']) }}</td>
-                                <td><span class="crm-pill {{ $group['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($group['overdue_reminders']) }}</span></td>
+                                <td>{{ $group['pending_reminders'] === null ? '—' : number_format($group['pending_reminders']) }}</td>
+                                <td>@if ($group['overdue_reminders'] === null)<span class="text-zinc-400">—</span>@else<span class="crm-pill {{ $group['overdue_reminders'] > 0 ? 'tone-red' : 'tone-blue' }}">{{ number_format($group['overdue_reminders']) }}</span>@endif</td>
                                 <td>{{ $group['has_attention'] ? __('team.needs_attention') : __('team.normal') }}</td>
                                 <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('team-overview.index', ['groupId' => $group['id'], 'month' => $month]) }}" wire:navigate>{{ __('team.view_group') }} →</a></td>
                             </tr>

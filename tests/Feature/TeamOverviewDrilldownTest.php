@@ -373,8 +373,21 @@ class TeamOverviewDrilldownTest extends TestCase
             'dedupe_key' => hash('sha256', 'ovd-dec'),
         ]);
 
+        $unassignedReminder = Reminder::query()->create([
+            'customer_id' => $customer->id,
+            'assigned_to' => null,
+            'created_by' => $admin->id,
+            'source_type' => 'custom',
+            'reminder_type' => 'custom',
+            'title' => '未分配逾期提醒',
+            'due_at' => CarbonImmutable::parse('2026-12-08 10:00:00', 'Asia/Shanghai'),
+            'status' => 'pending',
+            'notification_status' => 'pending',
+            'dedupe_key' => hash('sha256', 'ovd-unassigned'),
+        ]);
+
         $this->actingAs($admin);
-        $expectedIds = [$novReminder->id, $decReminder->id];
+        $expectedIds = [$novReminder->id, $decReminder->id, $unassignedReminder->id];
 
         $teamNovA = app(TeamOverviewService::class)->snapshot($groupA->id, '2026-11')['selected_group'];
         $teamDecA = app(TeamOverviewService::class)->snapshot($groupA->id, '2026-12')['selected_group'];
@@ -385,13 +398,155 @@ class TeamOverviewDrilldownTest extends TestCase
 
         $this->assertSame($expectedIds, $listA->getCollection()->pluck('id')->all());
         $this->assertSame([], $listB->getCollection()->pluck('id')->all());
-        $this->assertSame(2, $teamNovA['overdue_reminders']);
-        $this->assertSame(2, $teamDecA['overdue_reminders']);
+        $this->assertSame(3, $teamNovA['overdue_reminders']);
+        $this->assertSame(3, $teamDecA['overdue_reminders']);
         $this->assertSame(0, $teamDecB['overdue_reminders']);
+
+        // In December Group A, CS has transferred out -> owners sum is 0, outside_group_reminders carries all 3.
+        $ownersOverdueSum = array_sum(array_column($teamDecA['owners'], 'overdue_reminders'));
+        $outsideOverdue = (int) $teamDecA['outside_group_reminders']['overdue'];
+        $this->assertSame(0, $ownersOverdueSum);
+        $this->assertSame(3, $outsideOverdue);
+        $this->assertSame($teamDecA['overdue_reminders'], $ownersOverdueSum + $outsideOverdue);
+        $outsideNames = array_column($teamDecA['outside_group_reminders']['assignees'], 'name');
+        $this->assertContains('转组客服', $outsideNames);
+        $this->assertContains(__('team.outside_group_unassigned'), $outsideNames);
+
+        $this->actingAs($admin)->get(route('team-overview.index', ['groupId' => $groupA->id, 'month' => '2026-12']))
+            ->assertOk()
+            ->assertSee('data-test="team-outside-group-reminders"', false)
+            ->assertSee(__('team.outside_group_reminders_title'))
+            ->assertSee('转组客服')
+            ->assertSee(__('team.outside_group_unassigned'));
 
         $this->actingAs($admin)->get(route('team-overview.index', ['groupId' => $groupA->id, 'month' => '2026-11']))
             ->assertOk()
             ->assertSee(__('team.metrics.overdue_reminders'))
             ->assertSee(__('team.attention.overdue'));
+    }
+
+    public function test_team_overview_reminder_scope_matrix_matches_reminder_center_and_hides_when_unauthorized(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-30 12:00:00', 'Asia/Shanghai'));
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $group = BusinessGroup::query()->create(['code' => 'MAT-GRP', 'name' => '权限矩阵组', 'is_active' => true, 'created_by' => $admin->id]);
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => AgentTypeCode::query()->firstOrFail()->id,
+            'code' => 'MAT-AGT',
+            'name' => '矩阵代理',
+            'cooperation_status' => 'active',
+        ]);
+        AgentBusinessGroupAssignment::query()->create([
+            'agent_id' => $agent->id,
+            'business_group_id' => $group->id,
+            'effective_from' => '2026-01-01',
+            'effective_until' => null,
+            'assigned_by' => $admin->id,
+            'reason' => 'matrix test',
+        ]);
+
+        $permissions = app(PermissionManagementGateway::class);
+        $makeMember = function (string $key, array $grants) use ($permissions, $group, $admin): User {
+            $roleId = $permissions->saveRole(null, $key, $key, '', $grants, 'team reminder matrix', $admin->id);
+            $user = User::factory()->create();
+            $permissions->assignRoles($user->id, [$roleId], 'test', $admin->id, $user->fresh()->permission_version);
+            BusinessGroupMembership::query()->create([
+                'business_group_id' => $group->id,
+                'user_id' => $user->id,
+                'member_role' => 'customer_service',
+                'effective_from' => '2026-01-01',
+                'effective_until' => null,
+                'assigned_by' => $admin->id,
+                'reason' => 'matrix test',
+            ]);
+
+            return $user;
+        };
+
+        $noRem = $makeMember('tm_no_rem', ['offline.team.view' => ['group']]);
+        $ownCustGroupRem = $makeMember('tm_own_cust_grp_rem', [
+            'offline.team.view' => ['group'],
+            'offline.customers.view' => ['own'],
+            'reminders.view' => ['group'],
+        ]);
+        $groupCustGroupRem = $makeMember('tm_grp_cust_grp_rem', [
+            'offline.team.view' => ['group'],
+            'offline.customers.view' => ['group'],
+            'reminders.view' => ['group'],
+        ]);
+        $orgReader = $makeMember('tm_org_read', [
+            'offline.team.view' => ['organization_read'],
+            'offline.customers.view' => ['organization_read'],
+            'reminders.view' => ['organization_read'],
+        ]);
+
+        $ownCustomer = Customer::query()->create([
+            'code' => 'MAT-C-OWN',
+            'name' => '本人客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $ownCustGroupRem->id,
+        ]);
+        $peerCustomer = Customer::query()->create([
+            'code' => 'MAT-C-PEER',
+            'name' => '同事客户',
+            'source_type' => 'agent',
+            'source_agent_id' => $agent->id,
+            'owner_id' => $groupCustGroupRem->id,
+        ]);
+
+        $ownReminder = Reminder::query()->create([
+            'customer_id' => $ownCustomer->id,
+            'assigned_to' => $ownCustGroupRem->id,
+            'created_by' => $admin->id,
+            'source_type' => 'custom',
+            'reminder_type' => 'custom',
+            'title' => '本人逾期',
+            'due_at' => CarbonImmutable::parse('2026-12-01 10:00:00', 'Asia/Shanghai'),
+            'status' => 'pending',
+            'notification_status' => 'pending',
+            'dedupe_key' => hash('sha256', 'mat-own'),
+        ]);
+        $peerReminder = Reminder::query()->create([
+            'customer_id' => $peerCustomer->id,
+            'assigned_to' => $groupCustGroupRem->id,
+            'created_by' => $admin->id,
+            'source_type' => 'custom',
+            'reminder_type' => 'custom',
+            'title' => '同事逾期',
+            'due_at' => CarbonImmutable::parse('2026-12-02 10:00:00', 'Asia/Shanghai'),
+            'status' => 'pending',
+            'notification_status' => 'pending',
+            'dedupe_key' => hash('sha256', 'mat-peer'),
+        ]);
+
+        // Role A: no reminders.view -> shows no-permission instead of 0.
+        $this->actingAs($noRem)->get(route('team-overview.index', ['groupId' => $group->id, 'month' => '2026-12']))
+            ->assertOk()
+            ->assertSee('data-test="team-overview-reminders-no-permission"', false)
+            ->assertSee(__('team.no_reminder_permission'));
+        $this->assertNull(app(TeamOverviewService::class)->snapshot($group->id, '2026-12')['selected_group']['overdue_reminders']);
+
+        // Role B: own customers + group reminders -> matches ReminderWorkspace exact 1 reminder (no 0, no leak).
+        $this->actingAs($ownCustGroupRem);
+        $ownTeam = app(TeamOverviewService::class)->snapshot($group->id, '2026-12')['selected_group'];
+        $ownList = app(ReminderWorkspace::class)->paginate($ownCustGroupRem, false, null, true, $group->id);
+        $this->assertSame([$ownReminder->id], $ownList->getCollection()->pluck('id')->all());
+        $this->assertSame(1, $ownTeam['overdue_reminders']);
+
+        // Role C: group customers + group reminders -> exact 2 reminders.
+        $this->actingAs($groupCustGroupRem);
+        $grpTeam = app(TeamOverviewService::class)->snapshot($group->id, '2026-12')['selected_group'];
+        $grpList = app(ReminderWorkspace::class)->paginate($groupCustGroupRem, false, null, true, $group->id);
+        $this->assertSame([$ownReminder->id, $peerReminder->id], $grpList->getCollection()->pluck('id')->all());
+        $this->assertSame(2, $grpTeam['overdue_reminders']);
+
+        // Role D: organization_read -> exact 2 reminders and 200 OK on ReminderWorkspace.
+        $this->actingAs($orgReader);
+        $orgTeam = app(TeamOverviewService::class)->snapshot($group->id, '2026-12')['selected_group'];
+        $orgList = app(ReminderWorkspace::class)->paginate($orgReader, false, null, true, $group->id);
+        $this->assertSame([$ownReminder->id, $peerReminder->id], $orgList->getCollection()->pluck('id')->all());
+        $this->assertSame(2, $orgTeam['overdue_reminders']);
     }
 }
