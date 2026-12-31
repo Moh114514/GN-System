@@ -8,7 +8,7 @@ class UploadLimitConfigurationTest extends TestCase
 {
     public function test_test_cli_memory_limit_is_higher_than_web_baseline(): void
     {
-        $this->assertSame('512M', ini_get('memory_limit'));
+        $this->assertSame('1024M', ini_get('memory_limit'));
         $this->assertStringContainsString(
             'memory_limit=256M',
             file_get_contents(base_path('docker/php/php.ini')),

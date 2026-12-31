@@ -22,6 +22,8 @@ interface ReportSettlementReader
      *     review_amount: int,
      *     pending_amount: int,
      *     expected_amount: int,
+     *     positive_expected_amount: int,
+     *     negative_carry_amount: int,
      *     period_start: string,
      *     period_end: string
      *   }

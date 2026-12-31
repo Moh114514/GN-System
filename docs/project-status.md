@@ -1,5 +1,89 @@
 # GN-System 项目状态
 
+## 2026-12-29 服务器运行 v0.10.0 与最新分支 PR #90 状态同步
+
+- **服务器状态（用户 2026-12-29 确认）**：服务器当前运行 `v0.10.0`；本机未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。此前 2026-12-16 只读核验记录（UAT `v0.9.1-rc.1`、Production `v0.9.1`）仅保留为历史记录。
+- **云端标签与分支**：`main` 为 `fdaabe4`，`v0.10.0-rc.1` 与 `v0.10.0` 均指向该提交；`develop` 为 `2838a4f`；`v0.9.2`/`v0.9.2-rc.1` 指向 `8b4b043`。`v0.9.2` 正式发布文档仍在打开的 PR #87 中，`v0.10.0` 尚无独立发布文档记录。
+- **最新分支**：`feature/settlement-reconciliation-late-settlement` 最新提交 `becad9d`（2026-12-29，`fix(settlement): harden reconciliation, late revisions and posting progress`），基于 `main` `fdaabe4` 开发，已推送并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；`mergeable=MERGEABLE`、`mergeStateStatus=CLEAN`。
+- **验证与 CI**：提交前本地 pre-push 门禁通过：`composer ci:check` **1075 passed / 19,995 assertions**，`vite build` 通过；GitHub Actions run [52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci` 与 `production-images` 均成功（`ci` 复核 1075 passed / 19,995 assertions 并通过全部检查）。本机结果不代表目标环境已验证。
+- **未生效范围**：本次月结修复（含 2026-12-28 两份迁移与 2026-12-29 一份迁移）**未合入 `develop`/`main`，未发布 RC**；按当前发布记录，UAT/Production 未执行这些迁移或部署该分支（本轮未连接服务器核验），服务器当前运行的 `v0.10.0` 不包含该分支改动。第二期写入开关 `SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认关闭。
+
+## 2026-12-29 月结修复方案 R01–R16（已推送 PR #90 草稿，未发布）
+
+- 基线：本分支基于 `0a5fbab`，修复前工作区与方案基线一致；按第一阶段（A/B/C）与第二阶段（D/E/F）分开实施、分开验收。
+  **本机实现与自动化验收已完成；最新提交已推送并更新草稿 PR #90（`becad9d`，2026-12-29），CI `ci`/`production-images` 通过；尚未合并、未创建 RC、未部署，UAT/Production 未执行本轮迁移或验收。**
+- 第一阶段：`SettlementRowInspector::FINGERPRINT_VERSION=2` 批次指纹白名单与旧预览失效；`SettlementHeaderConsistency`
+  共享主表一致性；`SettlementWorkflow::assertReadyForFinalization` 与排序上游期间锁覆盖审核/结算/纠正结算；
+  操作结果/重放/重试/提交按当前范围整批拒绝并清理 Livewire 状态；`retryFailedItems` 服务端映射与旧单项兼容校验。
+- 第二阶段：`previewRevision`/`previewReversal` 与 `preview_version=2`；`SettlementRefreshService::captureLateRefreshFacts` /
+  `refreshLockedForLateAdjustment` 逐项差异守卫（兼容旧目标仅 target 的预留补全）；`settlement_late_requests` 请求幂等与
+  结果快照重放；`SettlementLateProgressService` 批量进度/负余额结转证明/多目标与退回处理；只读 `settlements/late/export` CSV。
+- **数据库迁移**：新增 `2026_12_29_000100_create_settlement_late_requests_table.php`（`down()` 在存在请求行时拒绝回滚）；
+  不修改旧迁移、不自动修账；三套环境迁移语义一致，UAT/Production 未执行。`SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认。
+- **定向验证（2026-12-29）**：`SettlementFixPhaseOneTest`（15 tests）、`SettlementFixPhaseTwoTest`（41 tests）、
+  `SettlementLateSettlementTest`（8 tests）、既有 `SettlementReconciliationTest`、`SettlementOrderConcurrencyTest`（含 R06/R08/R09
+  真实 PostgreSQL 并发）、`OrderSettlementConcurrencyTest`、`PhaseFiveSettlementTest`、`OrderDetail*`/`OrderLifecycleFinanceTest`、
+  `LocalizationCompletenessTest`、`ModuleBoundaryTest`、`PermissionCatalogTest` 通过；Pint/PHPStan/docs 检查通过。
+- **完整门禁（2026-12-29）**：`docker compose exec -T app composer ci:check` → **exit 0**（日志 `.local-artifacts/fix-ci-final3.log`，本地忽略）：
+  测试数据库配置检查通过；docs `Documentation checks passed (61 Markdown files, 18 ADRs)`；Pint **789 files PASS**；PHPStan
+  **[OK] No errors**；ModuleBoundary **1 passed (1 assertion)**；全量 PHPUnit **1075 passed / 19,995 assertions**（992.66s，
+  无失败/跳过）。`docker compose exec -T vite npm run build` → **exit 0**（597 modules transformed，`✓ built in 1m 14s`，
+  保留既有 >500 kB 提示）；`git diff --check` exit 0。因新增回归用例使累计测试进程内存超过原 `512M`，`phpunit.xml`
+  测试 CLI 内存上限调整为 `1024M`（Web/PHP-FPM 仍为 `docker/php/php.ini` 的 `256M`，同步更新
+  `UploadLimitConfigurationTest` 与 `docs/development/testing.md`）；不放宽任何断言或跳过测试。
+- **R01–R16 覆盖**：R01–R06、R11–R12（含 R15 旧预览）见 `tests/Feature/SettlementFixPhaseOneTest.php`（15 tests）与
+  `SettlementOrderConcurrencyTest.php` 上游锁并发用例；R07–R10、R13–R16（含修订/冲正预览、请求幂等与真实双进程并发、
+  失败回滚、目标保护、进度及导出）见 `tests/Feature/SettlementFixPhaseTwoTest.php`（41 tests）；既有
+  `SettlementReconciliationTest`（11）、`SettlementLateSettlementTest`（8）继续通过。新增/调整用例未删除或弱化原断言。
+- **本机环境**：本机 `gn_system` 已应用 2026-12-29 迁移；UAT/Production 未连接、未操作；第二期写入默认关闭；
+  上线前须按操作手册在 UAT 完成两阶段业务验收及旧 worker 排空/迁移顺序确认。
+
+
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+- 本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `main` / `fdaabe4`；**本机实现与本机自动化/浏览器验收已完成，尚未合入 `develop`/`main`、未创建 RC、未部署 UAT/Production，也未完成目标环境验收**。
+- 决策与边界见 [ADR-0018](adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)；模块文档见
+  [Phase 5 月结](modules/phase-five-settlement-reminder.md) 与 [模块边界](architecture/module-boundaries.md)。
+- **第一期**：新增 `SettlementReconciliationService`/`SettlementRowInspector`/`SettlementInspectionDataLoader` 只读核对与差异向量；
+  月结中心“检查并更新”页面、详情区分权限/锁定/缺推广费/已结清核查、已结清漏单核查只读列表与 CSV 导出；
+  `settlement_update_previews/operations/items` 短期凭证、持久化操作项、队列 `ExecuteSettlementUpdateItem`、
+  `app:reconcile-settlement-updates` 恢复命令；共享 `SettlementRefreshService`/`SettlementWriteSupport`/`SettlementSupplementService`
+  支持批量刷新、补生成、补关联、历史草稿确认刷新，保留导入/批次标识并同步所有引用批次汇总且不重复通知；
+  `SettlementAdjustmentEligibility` 统一目标/预留资格；已审核回退校验可再生成成员、保留原文档标识和差额预留、
+  下游已锁负余额结转阻断；审批/结清校验上游待处理依赖；订单/账单/补结占用与导入回滚接入检查。
+- **第二期**：`SettlementCoverageReader` 已结清覆盖分类；`settlement_late_cases`/`settlement_late_case_events` 个案与不可变历史；
+  `settlement_adjustments` 新增 `kind`/`late_case_id`/`revision`/`reserved_target_settlement_id`，迁移仅分类可证明旧记录，
+  其余保留 `unknown`；个案提交/退回/重新提交、禁止自审、线下全额已付结案（部分付款/收款方不一致/缺凭据阻断）、
+  批准待选目标、明确选择与目标预览、`late_order` 入账、按修订号追加差额、撤销/冲正、目标已结清后续调整；
+  `OrderFinancialReader` 暴露 `late_locked`/`late_cases` 并锁定批准/线下已付/已入账订单，Order 状态守卫/更新/提成/导入回滚识别占用；
+  `app:business-anomalies` 增加周期重叠、成员错链、跨账单重复订单、待处理个案与未分配补结调整只读盘点。
+- **配置与数据库**：新增 migration `2026_12_28_000100_create_settlement_update_operation_tables.php`、
+  `2026_12_28_000200_extend_settlement_adjustments_and_create_late_case_tables.php`（存在业务数据时 `down()` 拒绝回滚）；
+  四套环境模板新增 `SETTLEMENT_LATE_WRITE_ENABLED=false`，可选 `SETTLEMENT_PREVIEW_TTL_MINUTES=30`、
+  `SETTLEMENT_OPERATION_ITEM_TIMEOUT_MINUTES=15`；新增 7 个权限键（`settlements.refresh.batch`、`settlements.runs.supplement`、
+  `settlements.reconciliation.export`、`settlements.late.submit/review/post/reverse`），不自动授予旧普通角色；中韩文案同步。
+- **本机验证记录**：
+  - **完整门禁（2026-12-28）**：`docker compose exec -T app composer ci:check` → **exit 0**（日志 `.local-artifacts/settlement-ci-final3.log`，本地忽略）：
+    测试数据库配置检查通过；docs `Documentation checks passed (61 Markdown files, 18 ADRs)`；Pint PASS **781 files**；
+    PHPStan **631/631 [OK] No errors**；ModuleBoundary **1 passed (1 assertion)**；全量 PHPUnit **1018 passed / 18,781 assertions**
+    （684.62s；无失败/跳过）。`docker compose exec -T vite npm run build` → **exit 0**（597 modules transformed，`✓ built in 1m 10s`，
+    JS 1,118.59 kB / gzip 370.71 kB，CSS 303.79 kB / gzip 43.11 kB，保留既有 >500 kB 提示）；`git diff --check` exit 0。
+  - 定向测试：`SettlementReconciliationTest`、`SettlementLateSettlementTest`、`SettlementOrderConcurrencyTest`（新增批量预览等待
+    在途订单写入并判过期的真实 PostgreSQL 并发测试）、`PhaseFiveSettlementTest`（81 passed / 564 assertions）、
+    `OrderLifecycleFinanceTest`/`OrderDetailActionsTest`/`DataImportCommitTest`/`DataImportRollbackTest`/`DataImportConcurrencyTest`/
+    `OrderRecoveryInspectorTest`、`SettlementOrderConcurrencyTest`、`OrderSettlementConcurrencyTest`、`LocalizationCompletenessTest`、
+    `PermissionCatalogTest`、`ModuleBoundaryTest` 均通过；期间修复受控回退误清汇率状态与生命周期锁定事实多余字段两处回归。
+  - 本机浏览器验收（仅本机 dev `gn_system`，隔离验收数据 `ACC-SET-*`（临时本地验收前缀），使用临时本地验收账号/角色与临时同步队列配置，
+    验收后已恢复本地 `.env` 开关与队列连接）：`node .local-artifacts/settlement-browser/run.mjs` → **51/51 检查通过**，
+    覆盖 A–F 算例检查/确认/刷新/补生成、双窗口并发（一成功一“无变化”）、已审核受控回退与再生、只读权限角色、
+    已结清覆盖清单、提交核查、复核、目标预览与补结入账、目标账单溯源、线下全额已付结案、CSV 导出、
+    0 console/page error / 0 失败请求 / 0 4xx/5xx；13 张截图位于被忽略的 `.local-artifacts/settlement-browser/shots/`（不提交）。
+- **本机开发环境状态**：本机 `gn_system` 已执行两份新 migration；为本地浏览器验收创建了 `ACC-SET-*` 前缀临时代理商/订单/账单/个案及临时验收账号角色（仅本机开发库，不提交、不代表目标环境）；验收后已恢复本地 `.env` 的 `QUEUE_CONNECTION=redis` 并移除临时 `SETTLEMENT_LATE_WRITE_ENABLED=true`，新开关恢复默认 `false`。UAT/Production 未连接、未迁移、未操作。
+- **残余/限制**：UAT/Production 未迁移、未部署、未验收；第二期写入默认关闭，线下付款证据/目标选择/撤销冲正/自审规则
+  仍待业务确认后再由 UAT 显式开启；已审核更正仍需逐单受控回退，不提供批量回退；下游已锁定负余额结转会阻断源账单；
+  本机浏览器验收使用隔离本地数据与临时同步队列，不代表目标环境异步队列/真实历史数据/性能已验证；历史 `unknown` 调整和
+  疑似重复导入只转人工核查，不自动归类。
+
 ## 2026-12-26 订单操作异常重试与财务预览一致性修复（第七轮，本机分支，未发布）
 
 - 本机分支 `feature/order-lifecycle-date-consistency` 工作区在第六轮（下方 2026-12-25 记录，保留不删）之后继续第七轮。

@@ -8,6 +8,7 @@ use App\Modules\Auth\Infrastructure\Notifications\InternalUserInvitationNotifica
 use App\Modules\Auth\Infrastructure\Notifications\UserPasswordResetNotification;
 use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -386,7 +387,9 @@ class PasswordResetTest extends TestCase
         $user = User::factory()->create(['invitation_status' => 'pending']);
 
         $this->get(route('account.invitation', ['token' => 'invalid', 'email' => $user->email]))
-            ->assertNotFound();
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
 
         $token = Password::broker()->createToken($user);
         $this->post(route('account.invitation.store', $token), [
@@ -398,7 +401,9 @@ class PasswordResetTest extends TestCase
         $this->get(route('account.invitation.accepted'))->assertOk()->assertSee($user->email);
 
         $this->get(route('account.invitation', ['token' => $token, 'email' => $user->email]))
-            ->assertNotFound();
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
     }
 
     public function test_expired_invitation_token_cannot_be_used(): void
@@ -409,13 +414,56 @@ class PasswordResetTest extends TestCase
         $this->travel(61)->minutes();
 
         $this->get(route('account.invitation', ['token' => $token, 'email' => $user->email]))
-            ->assertNotFound();
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
 
         $this->post(route('account.invitation.store', $token), [
             'email' => $user->email,
             'password' => 'password',
             'password_confirmation' => 'password',
-        ])->assertNotFound();
+        ])->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->get(route('account.invitation.accepted'))
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->travelBack();
+    }
+
+    public function test_invalid_or_expired_password_reset_links_render_friendly_gone_page(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $user = User::factory()->create(['invitation_status' => 'accepted']);
+
+        $this->get(route('account.password-reset', ['token' => 'invalid', 'email' => $user->email]))
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->get(route('account.password-reset', ['token' => 'invalid', 'email' => 'missing@example.test']))
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $token = Password::broker()->createToken($user);
+        $this->travel(61)->minutes();
+
+        $this->get(route('account.password-reset', ['token' => $token, 'email' => $user->email]))
+            ->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
+
+        $this->post(route('account.password-reset.store', $token), [
+            'email' => $user->email,
+            'password' => 'password',
+            'password_confirmation' => 'password',
+        ])->assertStatus(410)
+            ->assertSee(__('auth.invalid_link.title'))
+            ->assertSee(route('login'), false);
 
         $this->travelBack();
     }

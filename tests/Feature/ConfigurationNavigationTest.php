@@ -523,4 +523,18 @@ class ConfigurationNavigationTest extends TestCase
             ->assertSee('代理商配置')
             ->assertSee('href="'.route('agent-configuration.index').'"', false);
     }
+
+    public function test_mobile_sidebar_isolates_focus_and_restores_menu_button_focus_on_escape(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+
+        $this->actingAs($admin)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('x-bind:inert="isMobile && !sidebarOpen"', false)
+            ->assertSee('x-bind:aria-hidden="(isMobile && !sidebarOpen).toString()"', false)
+            ->assertSee('x-ref="menuButton"', false)
+            ->assertSee(':aria-expanded="sidebarOpen.toString()"', false)
+            ->assertSee('tabindex="-1"', false)
+            ->assertSee('$refs.menuButton?.focus()', false);
+    }
 }

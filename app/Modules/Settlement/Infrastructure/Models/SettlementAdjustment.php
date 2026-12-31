@@ -12,7 +12,11 @@ use Illuminate\Support\Carbon;
  * @property int|null $order_commission_id
  * @property int|null $original_settlement_id
  * @property int|null $target_settlement_id
+ * @property int|null $reserved_target_settlement_id
  * @property string $adjustment_key
+ * @property string $kind
+ * @property int|null $late_case_id
+ * @property int|null $revision
  * @property Carbon $eligible_period_start
  * @property int $consumption_delta_krw
  * @property int $commission_delta_krw

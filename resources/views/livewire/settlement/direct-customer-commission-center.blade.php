@@ -1,5 +1,4 @@
 <div>
-    <x-page-back :href="route('direct-customers.index')" :label="__('settlements.direct_commission.back')" class="mb-4" />
     <section class="crm-section-header mb-6">
         <div>
             <h2 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('settlements.direct_commission.title') }}</h2>

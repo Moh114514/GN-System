@@ -23,7 +23,7 @@ ADR 一旦 Accepted 不直接改写决策内容。需要改变决策时新增 AD
 4. 同一编号只能存在一个 ADR 文件。
 5. 合并 Accepted ADR 时同步更新相关当前态架构文档和实现检查。
 
-下一个编号为 `0018`。订单登记与月结差额闭环见
+下一个编号为 `0019`。订单登记与月结差额闭环见
 [ADR-0011](0011-order-registration-and-monthly-settlement-closure.md)；范围权限与系统执行见
 [ADR-0012（Accepted）](0012-scoped-rbac-and-system-execution.md)；经营日期合同、生命周期快照与
 原单恢复见 [ADR-0013（Accepted）](0013-order-date-contract-lifecycle-snapshot-and-recovery.md)；
@@ -35,7 +35,8 @@ ADR 一旦 Accepted 不直接改写决策内容。需要改变决策时新增 AD
 [ADR-0016（Accepted）](0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)；
 第六轮订单生命周期兼容性、旧软删除财务保护、跨动作/Locale 幂等与直客提示覆盖一致性见
 [ADR-0017（Accepted）](0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
+月结核对批量更新、已结清漏单核查与受控补结见 [ADR-0018（Accepted）](0018-settlement-reconciliation-batch-updates-and-late-settlement.md)。
 
-当前共 17 份 Accepted ADR（`0001`–`0017`）；ADR-0016 修订 ADR-0015 中关于统一入口 UI 形态、原因填写规则、
+当前共 18 份 Accepted ADR（`0001`–`0018`）；ADR-0016 修订 ADR-0015 中关于统一入口 UI 形态、原因填写规则、
 回退/作废前到院要求与删除路径校验范围的旧表述；ADR-0017 进一步修订删除动作开关矩阵、软删除财务保护、
 幂等动作识别与原因摘要、直客付款提示覆盖范围，其余决策继续有效。

@@ -99,8 +99,8 @@
                 <div class="crm-table-wrap mt-5"><table class="crm-table"><thead><tr><th>{{ __('config.agent.grade') }}/{{ __('config.agent.institution') }}</th><th>{{ __('config.agent.rate') }}</th><th>{{ __('config.agent.effective_month') }}</th></tr></thead><tbody>
                     @forelse ($state['rules'] as $rule)
                         @php($grade = collect($state['grades'])->firstWhere('id', $rule['policy_grade_id']))
-                        @php($institution = collect($state['institutions'])->firstWhere('id', $rule['institution_id']))
-                        <tr><td>{{ $grade['name'] ?? __('config.agent.unknown_grade') }}<div class="text-xs text-zinc-500">{{ $institution['name'] ?? __('config.agent.unknown_institution') }}</div></td><td>{{ number_format($rule['rate_bps'] / 100, 2) }}%</td><td>{{ \Carbon\CarbonImmutable::parse($rule['effective_month'])->format('Y-m') }}</td></tr>
+                        @php($ruleInstitutionName = $state['institution_names'][(int) $rule['institution_id']] ?? __('config.agent.unknown_institution'))
+                        <tr><td>{{ $grade['name'] ?? __('config.agent.unknown_grade') }}<div class="text-xs text-zinc-500">{{ $ruleInstitutionName }}</div></td><td>{{ number_format($rule['rate_bps'] / 100, 2) }}%</td><td>{{ \Carbon\CarbonImmutable::parse($rule['effective_month'])->format('Y-m') }}</td></tr>
                     @empty<tr><td colspan="3" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.rates') }}</td></tr>@endforelse
                 </tbody></table></div>
             </div>
@@ -130,8 +130,8 @@
                 <div class="crm-table-wrap mt-5"><table class="crm-table"><thead><tr><th>{{ __('config.agent.agent') }}/{{ __('config.agent.institution_scope') }}</th><th>{{ __('config.agent.rate') }}</th><th>{{ __('config.agent.effective_month') }}</th></tr></thead><tbody>
                     @forelse ($state['overrides'] as $override)
                         @php($agent = collect($state['agents'])->firstWhere('id', $override['agent_id']))
-                        @php($institution = $override['institution_id'] ? collect($state['institutions'])->firstWhere('id', $override['institution_id']) : null)
-                        <tr><td><span class="font-semibold">{{ $agent['name'] ?? __('config.agent.unknown_agent') }}</span><div class="text-xs text-zinc-500">{{ $institution['name'] ?? __('config.agent.all_institutions') }} · {{ $override['reason'] }}</div></td><td>{{ number_format($override['rate_bps'] / 100, 2) }}%</td><td>{{ \Carbon\CarbonImmutable::parse($override['effective_from'])->format('Y-m') }}</td></tr>
+                        @php($overrideInstitutionLabel = $override['institution_id'] === null ? __('config.agent.all_institutions') : ($state['institution_names'][(int) $override['institution_id']] ?? __('config.agent.unknown_institution')))
+                        <tr><td><span class="font-semibold">{{ $agent['name'] ?? __('config.agent.unknown_agent') }}</span><div class="text-xs text-zinc-500">{{ $overrideInstitutionLabel }} · {{ $override['reason'] }}</div></td><td>{{ number_format($override['rate_bps'] / 100, 2) }}%</td><td>{{ \Carbon\CarbonImmutable::parse($override['effective_from'])->format('Y-m') }}</td></tr>
                     @empty<tr><td colspan="3" class="py-8 text-center text-zinc-500">{{ __('config.agent.empty.overrides') }}</td></tr>@endforelse
                 </tbody></table></div>
             </div>

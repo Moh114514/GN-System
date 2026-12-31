@@ -59,6 +59,7 @@ final readonly class DatabasePaidOrderCorrectionGateway implements PaidOrderCorr
                 }
                 $previousCorrection = SettlementAdjustment::query()
                     ->where('source_order_id', $data->orderId)
+                    ->where('kind', 'paid_order_correction')
                     ->whereNotNull('original_settlement_id')
                     ->latest('id')
                     ->first();
@@ -82,6 +83,7 @@ final readonly class DatabasePaidOrderCorrectionGateway implements PaidOrderCorr
                     'original_settlement_id' => $data->originalSettlementId,
                     'target_settlement_id' => null,
                     'adjustment_key' => $data->correctionKey,
+                    'kind' => 'paid_order_correction',
                     'eligible_period_start' => $this->clock->now()->startOfMonth()->toDateString(),
                     'consumption_delta_krw' => $consumptionDelta,
                     'commission_delta_krw' => $commissionDelta,

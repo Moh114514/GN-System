@@ -20,6 +20,7 @@ final readonly class DatabaseBdCommissionOrderReader implements BdCommissionOrde
         $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
 
         return Order::query()
+            ->where('source_type', 'agent')
             ->where('status', 'completed')
             ->where('record_status', 'active')
             ->whereNotNull('occurred_on')

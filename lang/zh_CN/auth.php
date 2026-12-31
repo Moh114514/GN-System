@@ -104,6 +104,11 @@ return [
         'success_description' => '您的密码已更新，请重新登录。',
         'login' => '前往登录',
     ],
+    'invalid_link' => [
+        'title' => '链接已失效',
+        'description' => '该链接已失效、已过期或已被使用，请联系系统管理员重新发送。',
+        'back_to_login' => '返回登录页',
+    ],
     'mail' => [
         'salutation' => 'GN-System',
         'invitation' => [

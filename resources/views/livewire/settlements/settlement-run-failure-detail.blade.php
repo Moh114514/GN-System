@@ -9,8 +9,12 @@
         </div>
         <div class="flex flex-wrap gap-2">
             @if ($failures !== [])
-                <a class="rounded-lg px-3 py-2 text-sm font-semibold text-teal-700 hover:bg-teal-50" href="{{ route('settlements.runs.failures.download', $run->id) }}">{{ __('settlements.failure.download_report') }}</a>
-                <flux:button wire:click="retryAll" wire:loading.attr="disabled" wire:target="retryAll" variant="primary">{{ __('settlements.failure.retry_all') }}</flux:button>
+                @if ($canDownload)
+                    <a class="rounded-lg px-3 py-2 text-sm font-semibold text-teal-700 hover:bg-teal-50" href="{{ route('settlements.runs.failures.download', $run->id) }}">{{ __('settlements.failure.download_report') }}</a>
+                @endif
+                @if ($canRetry)
+                    <flux:button wire:click="retryAll" wire:loading.attr="disabled" wire:target="retryAll" variant="primary">{{ __('settlements.failure.retry_all') }}</flux:button>
+                @endif
             @endif
         </div>
     </section>

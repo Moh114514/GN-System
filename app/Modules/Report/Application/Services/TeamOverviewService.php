@@ -115,7 +115,7 @@ final readonly class TeamOverviewService
         $from = $now->setDate($year, $monthNumber, 1)->startOfMonth();
         $to = $from->isSameMonth($now) ? $now : $from->endOfMonth();
         $groupSummaries = array_map(
-            fn (array $group): array => $this->groupSummary($group, $currentMemberships, $context, $from, $to, $eligibleUserIds, $activeAgentIds),
+            fn (array $group): array => $this->groupSummary($group, $currentMemberships, $context, $from, $to, $now, $eligibleUserIds, $activeAgentIds),
             $groups,
         );
         $selectedGroupId = $requestedGroupId;
@@ -153,6 +153,7 @@ final readonly class TeamOverviewService
         AccessContext $viewer,
         CarbonImmutable $from,
         CarbonImmutable $to,
+        CarbonImmutable $now,
         array $eligibleUserIds,
         array $activeAgentIds,
     ): array {
@@ -168,6 +169,7 @@ final readonly class TeamOverviewService
             $currentMembers,
         )));
         $agentIds = $this->agents->agentIdsForBusinessGroups([$groupId], $to->toDateString());
+        $currentAgentIds = $this->agents->agentIdsForBusinessGroups([$groupId], $now->toDateString());
         $activeGroupAgentIds = array_values(array_intersect($agentIds, $activeAgentIds));
         $names = $this->users->namesByIds($memberIds);
         $bdMembership = collect($currentMembers)->first(
@@ -178,7 +180,6 @@ final readonly class TeamOverviewService
         /** @var array{
          *     customers: array<string, mixed>,
          *     agent_customers: array<int, int>,
-         *     reminders: array<string, mixed>,
          *     orders: array<string, mixed>,
          *     agent_performance: list<array{agent_id: int, code: string, name: string, orders: int, amount_krw: int, customers: int}>
          * } $stats
@@ -187,13 +188,48 @@ final readonly class TeamOverviewService
             return [
                 'customers' => $this->customers->teamOverview($ownerIds, $from, $to),
                 'agent_customers' => $this->customers->agentCustomerPortfolio($agentIds),
-                'reminders' => $this->reminders->teamOverview($ownerIds, $to),
                 'orders' => $this->orders->teamOverview($ownerIds, $groupId, $from, $to),
                 'agent_performance' => $this->orders->teamAgentPerformance($agentIds, $groupId, $from, $to),
             ];
         });
+        $canViewReminders = $viewer->canAccess('reminders.view', businessGroupId: $groupId);
+        $reminderStats = $canViewReminders
+            ? $this->reminders->teamOverview($ownerIds, $now, $currentAgentIds)
+            : null;
+        $externalOwnerIds = $reminderStats === null
+            ? []
+            : array_values(array_unique(array_map(
+                static fn (array $row): int => (int) $row['user_id'],
+                $reminderStats['external_owners'],
+            )));
+        $externalNames = $externalOwnerIds === [] ? [] : $this->users->namesByIds($externalOwnerIds);
+        $outsideAssignees = [];
+        if ($reminderStats !== null) {
+            foreach ($reminderStats['external_owners'] as $externalRow) {
+                $extId = (int) $externalRow['user_id'];
+                $outsideAssignees[] = [
+                    'id' => $extId,
+                    'name' => $externalNames[$extId] ?? __('customers.fallback.unknown_owner'),
+                    'pending' => (int) $externalRow['pending'],
+                    'overdue' => (int) $externalRow['overdue'],
+                    'is_unassigned' => false,
+                ];
+            }
+            if ((int) $reminderStats['unassigned']['pending'] > 0) {
+                $outsideAssignees[] = [
+                    'id' => null,
+                    'name' => __('team.outside_group_unassigned'),
+                    'pending' => (int) $reminderStats['unassigned']['pending'],
+                    'overdue' => (int) $reminderStats['unassigned']['overdue'],
+                    'is_unassigned' => true,
+                ];
+            }
+        }
+        $outsidePending = array_sum(array_column($outsideAssignees, 'pending'));
+        $outsideOverdue = array_sum(array_column($outsideAssignees, 'overdue'));
+        $pendingReminders = $reminderStats === null ? null : (int) $reminderStats['pending'];
+        $overdueReminders = $reminderStats === null ? null : (int) $reminderStats['overdue'];
         $customerStats = $stats['customers'];
-        $reminderStats = $stats['reminders'];
         $orderStats = $stats['orders'];
         $agentPerformanceById = [];
         foreach ($stats['agent_performance'] as $performanceRow) {
@@ -215,9 +251,9 @@ final readonly class TeamOverviewService
                 'id' => $agentId,
                 'code' => $row['code'] !== '' ? $row['code'] : ($agentLabels[$agentId]['code'] ?? ''),
                 'name' => $row['name'] !== '' ? $row['name'] : ($agentLabels[$agentId]['name'] ?? __('customers.fallback.unknown_agent')),
-                'can_view_agent' => $viewer->isSuperAdmin()
-                    || $viewer->hasScope('offline.agents.view', 'organization_read')
-                    || in_array($agentId, $viewer->agentIds, true),
+                'can_view_agent' => $viewer->canViewAgent($agentId),
+                'can_view_customers' => $viewer->canAccess('offline.customers.view', agentId: $agentId),
+                'can_view_orders' => $viewer->canAccess('offline.orders.view', agentId: $agentId),
                 'customer_pool' => (int) ($stats['agent_customers'][$agentId] ?? 0),
                 'orders' => (int) $row['orders'],
                 'customers' => (int) $row['customers'],
@@ -235,7 +271,9 @@ final readonly class TeamOverviewService
                 'arrived' => 0,
                 'treatment_completed' => 0,
             ];
-            $reminder = $reminderStats['owners'][$ownerId] ?? ['pending' => 0, 'overdue' => 0];
+            $reminder = $reminderStats === null
+                ? ['pending' => null, 'overdue' => null]
+                : ($reminderStats['owners'][$ownerId] ?? ['pending' => 0, 'overdue' => 0]);
             $order = $orderStats['owners'][$ownerId] ?? ['orders' => 0, 'amount_krw' => 0];
             $owners[] = [
                 'id' => $ownerId,
@@ -252,13 +290,20 @@ final readonly class TeamOverviewService
             'id' => $groupId,
             'code' => (string) $group['code'],
             'name' => (string) $group['name'],
+            'can_view_customers' => $viewer->canAccess('offline.customers.view', businessGroupId: $groupId),
+            'can_view_reminders' => $canViewReminders,
             'bd_name' => $bdMembership === null ? __('customers.fallback.unset') : ($names[(int) $bdMembership['user_id']] ?? __('customers.fallback.unknown_owner')),
             'agent_count' => count($activeGroupAgentIds),
             'customer_service_count' => count($ownerIds),
             'customer_count' => (int) $customerStats['total_customers'],
             'new_customers' => (int) $customerStats['new_customers'],
-            'pending_reminders' => (int) $reminderStats['pending'],
-            'overdue_reminders' => (int) $reminderStats['overdue'],
+            'pending_reminders' => $pendingReminders,
+            'overdue_reminders' => $overdueReminders,
+            'outside_group_reminders' => [
+                'pending' => $outsidePending,
+                'overdue' => $outsideOverdue,
+                'assignees' => $outsideAssignees,
+            ],
             'amount_krw' => (int) $orderStats['amount_krw'],
             'orders' => (int) $orderStats['orders'],
             'month' => $from->format('Y-m'),
@@ -273,14 +318,14 @@ final readonly class TeamOverviewService
             'attention' => [
                 'missing_bd' => $bdMembership === null,
                 'missing_customer_service' => $ownerIds === [],
-                'overdue_reminders' => (int) $reminderStats['overdue'],
+                'overdue_reminders' => $overdueReminders,
                 'unassigned_customers' => (int) $customerStats['unassigned_customers'],
                 'owner_exception_customers' => (int) $customerStats['owner_exception_customers'],
                 'pending_transfer_requests' => (int) $customerStats['pending_transfer_requests'],
             ],
             'has_attention' => $bdMembership === null
                 || $ownerIds === []
-                || (int) $reminderStats['overdue'] > 0
+                || ($overdueReminders !== null && $overdueReminders > 0)
                 || (int) $customerStats['unassigned_customers'] > 0
                 || (int) $customerStats['owner_exception_customers'] > 0
                 || (int) $customerStats['pending_transfer_requests'] > 0,
@@ -289,19 +334,22 @@ final readonly class TeamOverviewService
 
     /**
      * @param  array<string, mixed>  $group
-     * @return array<string, int>
+     * @return array<string, int|bool|null>
      */
     private function groupKpis(array $group): array
     {
+        $canViewReminders = (bool) ($group['can_view_reminders'] ?? false);
+
         return [
             'groups' => 1,
+            'can_view_reminders' => $canViewReminders,
             'agents' => (int) $group['agent_count'],
             'customer_service' => (int) $group['customer_service_count'],
             'agent_customer_count' => (int) $group['agent_customer_count'],
             'customers' => (int) $group['customer_count'],
             'new_customers' => (int) $group['new_customers'],
-            'pending_reminders' => (int) $group['pending_reminders'],
-            'overdue_reminders' => (int) $group['overdue_reminders'],
+            'pending_reminders' => $canViewReminders ? (int) $group['pending_reminders'] : null,
+            'overdue_reminders' => $canViewReminders ? (int) $group['overdue_reminders'] : null,
             'amount_krw' => (int) $group['amount_krw'],
             'unassigned_customers' => (int) $group['unassigned_customers'],
             'owner_exception_customers' => (int) $group['owner_exception_customers'],
@@ -311,19 +359,26 @@ final readonly class TeamOverviewService
 
     /**
      * @param  array<int, array<string, mixed>>  $groups
-     * @return array<string, int>
+     * @return array<string, int|bool|null>
      */
     private function overview(array $groups): array
     {
+        $canViewReminders = collect($groups)->contains(static fn (array $group): bool => (bool) ($group['can_view_reminders'] ?? false));
+
         return [
             'groups' => count($groups),
+            'can_view_reminders' => $canViewReminders,
             'agents' => array_sum(array_column($groups, 'agent_count')),
             'customer_service' => array_sum(array_column($groups, 'customer_service_count')),
             'agent_customer_count' => array_sum(array_column($groups, 'agent_customer_count')),
             'customers' => array_sum(array_column($groups, 'customer_count')),
             'new_customers' => array_sum(array_column($groups, 'new_customers')),
-            'pending_reminders' => array_sum(array_column($groups, 'pending_reminders')),
-            'overdue_reminders' => array_sum(array_column($groups, 'overdue_reminders')),
+            'pending_reminders' => $canViewReminders
+                ? array_sum(array_map(static fn (array $group): int => (int) ($group['pending_reminders'] ?? 0), $groups))
+                : null,
+            'overdue_reminders' => $canViewReminders
+                ? array_sum(array_map(static fn (array $group): int => (int) ($group['overdue_reminders'] ?? 0), $groups))
+                : null,
             'amount_krw' => array_sum(array_column($groups, 'amount_krw')),
             'unassigned_customers' => array_sum(array_column($groups, 'unassigned_customers')),
             'owner_exception_customers' => array_sum(array_column($groups, 'owner_exception_customers')),

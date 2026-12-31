@@ -34,7 +34,14 @@ interface ReportReminderReader
 
     /**
      * @param  list<int>  $ownerIds
-     * @return array{pending: int, overdue: int, owners: array<int, array{pending: int, overdue: int}>}
+     * @param  list<int>|null  $groupAgentIds
+     * @return array{
+     *   pending: int,
+     *   overdue: int,
+     *   owners: array<int, array{pending: int, overdue: int}>,
+     *   external_owners: list<array{user_id: int, pending: int, overdue: int}>,
+     *   unassigned: array{pending: int, overdue: int}
+     * }
      */
-    public function teamOverview(array $ownerIds, CarbonImmutable $now): array;
+    public function teamOverview(array $ownerIds, CarbonImmutable $now, ?array $groupAgentIds = null): array;
 }

@@ -72,14 +72,16 @@ class InstitutionMonthlySalesDetail extends Component
         }
     }
 
-    public function previousPage(): void
+    public function previousPage(InstitutionMonthlySalesService $sales, InstitutionMonthlySalesDetailService $details): void
     {
         $this->page = max(1, $this->page - 1);
+        $this->refreshSnapshot($sales, $details);
     }
 
-    public function nextPage(): void
+    public function nextPage(InstitutionMonthlySalesService $sales, InstitutionMonthlySalesDetailService $details): void
     {
         $this->page = min(max(1, (int) ($this->snapshot['orders_last_page'] ?? 1)), $this->page + 1);
+        $this->refreshSnapshot($sales, $details);
     }
 
     public function render(ReportPermissionAccess $access): View

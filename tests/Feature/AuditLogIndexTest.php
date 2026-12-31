@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Modules\Audit\Presentation\Livewire\AuditLogIndex;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\App;
@@ -148,6 +149,99 @@ class AuditLogIndexTest extends TestCase
             ->assertSee('type="date"', false)
             ->assertSee('data-test="reminder-notification-button"', false)
             ->assertDontSee('calendar-days', false);
+    }
+
+    public function test_audit_only_user_gets_reachable_access_back_link(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $permissions = app(PermissionManagementGateway::class);
+        $roleId = $permissions->saveRole(
+            null,
+            'audit_viewer_only',
+            '仅审计查看',
+            '',
+            ['audit.view' => ['none']],
+            '仅查看审计日志',
+            $admin->id,
+        );
+        $auditor = User::factory()->create();
+        $permissions->assignRoles($auditor->id, [$roleId], '授予审计查看', $admin->id, $auditor->fresh()->permission_version);
+
+        $this->actingAs($auditor)->get(route('dashboard'))
+            ->assertRedirect(route('access.index'));
+
+        $this->actingAs($auditor)->get(route('access.index'))
+            ->assertOk()
+            ->assertSee('data-test="access-audit-logs-link"', false)
+            ->assertSee('data-test="auxiliary-audit-logs"', false)
+            ->assertSee('href="'.route('audit-logs.index').'"', false)
+            ->assertDontSee('data-test="configuration-nav-group"', false);
+
+        $this->actingAs($auditor)->get(route('configuration.users-and-notifications'))->assertForbidden();
+
+        $this->actingAs($auditor)->get(route('audit-logs.index'))
+            ->assertOk()
+            ->assertSee(__('audit.index.back_to_access'))
+            ->assertSee('href="'.route('access.index').'"', false)
+            ->assertDontSee('href="'.route('configuration.users-and-notifications', ['tab' => 'users']).'"', false);
+    }
+
+    public function test_audit_and_notification_manager_and_no_audit_users_see_correct_entries(): void
+    {
+        $admin = User::factory()->superAdmin()->withTwoFactor()->create();
+        $permissions = app(PermissionManagementGateway::class);
+
+        $comboRoleId = $permissions->saveRole(
+            null,
+            'audit_and_notifications',
+            '审计与通知管理',
+            '',
+            [
+                'audit.view' => ['none'],
+                'config.notification_recipients.manage' => ['none'],
+            ],
+            '审计与通知管理',
+            $admin->id,
+        );
+        $comboUser = User::factory()->create();
+        $permissions->assignRoles($comboUser->id, [$comboRoleId], '授权', $admin->id, $comboUser->fresh()->permission_version);
+
+        $this->actingAs($comboUser)->get(route('configuration.users-and-notifications'))
+            ->assertOk()
+            ->assertSee('data-test="users-and-notifications-tab-notifications"', false)
+            ->assertDontSee('data-test="users-and-notifications-tab-users"', false)
+            ->assertSee('href="'.route('audit-logs.index').'"', false)
+            ->assertSee('data-test="auxiliary-audit-logs"', false);
+
+        $this->actingAs($comboUser)->get(route('configuration.users'))->assertForbidden();
+
+        $this->actingAs($comboUser)->get(route('audit-logs.index'))
+            ->assertOk()
+            ->assertSee(__('audit.index.back_to_notifications'))
+            ->assertSee('href="'.e(route('configuration.users-and-notifications', ['tab' => 'notifications'])).'"', false);
+
+        $noAuditRoleId = $permissions->saveRole(
+            null,
+            'notifications_no_audit',
+            '仅通知无审计',
+            '',
+            ['config.notification_recipients.manage' => ['none']],
+            '仅通知无审计',
+            $admin->id,
+        );
+        $noAuditUser = User::factory()->create();
+        $permissions->assignRoles($noAuditUser->id, [$noAuditRoleId], '授权', $admin->id, $noAuditUser->fresh()->permission_version);
+
+        $this->actingAs($noAuditUser)->get(route('access.index'))
+            ->assertOk()
+            ->assertDontSee('data-test="access-audit-logs-link"', false)
+            ->assertDontSee('data-test="auxiliary-audit-logs"', false);
+
+        $this->actingAs($noAuditUser)->get(route('configuration.users-and-notifications'))
+            ->assertOk()
+            ->assertDontSee('href="'.route('audit-logs.index').'"', false);
+
+        $this->actingAs($noAuditUser)->get(route('audit-logs.index'))->assertForbidden();
     }
 
     /** @param array<string, mixed> $properties */

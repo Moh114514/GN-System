@@ -26,6 +26,8 @@ use Throwable;
 
 final readonly class SpreadsheetImportParser
 {
+    public const int PARSER_VERSION = 2;
+
     public function __construct(
         private EncryptedImportStorage $storage,
         private AgentImportGateway $agents,
@@ -636,7 +638,8 @@ final readonly class SpreadsheetImportParser
             }
         }
 
-        foreach ($batch->rows()->where('profile', ImportProfile::SettlementSummary)->get() as $row) {
+        $summaryGroups = [];
+        foreach ($batch->rows()->with('file')->where('profile', ImportProfile::SettlementSummary)->orderBy('id')->get() as $row) {
             if ($row->status === ImportRowStatus::Error) {
                 continue;
             }
@@ -737,7 +740,62 @@ final readonly class SpreadsheetImportParser
                 'resolution' => $resolution,
                 'status' => $errors === [] ? ImportRowStatus::Valid : ImportRowStatus::Error,
             ]);
+
+            $periodStart = $this->cleanText($data['period_start'] ?? null);
+            $periodEnd = $this->cleanText($data['period_end'] ?? null);
+            if ($period !== null && $periodStart !== '' && $periodEnd !== '') {
+                $resolvedAgentId = $resolved->id ?? $this->agents->resolveAgentId($code);
+                $canonicalAgentKey = $resolvedAgentId !== null ? 'id:'.$resolvedAgentId : 'code:'.$code;
+                $summaryGroups["{$canonicalAgentKey}|{$periodStart}|{$periodEnd}"][] = [
+                    'row' => $row,
+                    'code' => $code,
+                    'period' => $period,
+                ];
+            }
         }
+
+        foreach ($summaryGroups as $entries) {
+            if (count($entries) < 2) {
+                continue;
+            }
+            $locations = array_map(
+                fn (array $entry): string => $this->formatImportRowLocation($entry['row']),
+                $entries,
+            );
+            $rowIds = array_map(
+                static fn (array $entry): int => (int) $entry['row']->id,
+                $entries,
+            );
+            $locationText = implode('、', $locations);
+            foreach ($entries as $entry) {
+                /** @var ImportRow $dupRow */
+                $dupRow = $entry['row'];
+                $dupErrors = $dupRow->errors ?? [];
+                $dupErrors[] = __('imports.errors.duplicate_settlement_summary', [
+                    'agent_code' => $entry['code'],
+                    'period' => $entry['period'],
+                    'locations' => $locationText,
+                ]);
+                $dupResolution = $dupRow->resolution ?? [];
+                $dupResolution['duplicate_settlement_summary'] = [
+                    'locations' => $locations,
+                    'row_ids' => $rowIds,
+                ];
+                $dupRow->update([
+                    'errors' => array_values(array_unique($dupErrors)),
+                    'resolution' => $dupResolution,
+                    'status' => ImportRowStatus::Error,
+                ]);
+            }
+        }
+    }
+
+    private function formatImportRowLocation(ImportRow $row): string
+    {
+        $fileName = $row->file->original_name ?? 'unknown';
+        $sheetName = $row->sheet_name ?: __('imports.historical.tables.default_sheet');
+
+        return "{$fileName} / {$sheetName} #{$row->source_row}";
     }
 
     /** @param array<string, string|null> $agentMap */
@@ -829,6 +887,7 @@ final readonly class SpreadsheetImportParser
         $errors = (int) ($counts[ImportRowStatus::Error->value] ?? 0);
 
         $summary = $batch->summary ?? [];
+        $summary['parser_version'] = self::PARSER_VERSION;
         $summary['profiles'] = $batch->rows()->selectRaw('profile, COUNT(*) AS count')->groupBy('profile')->pluck('count', 'profile');
         $fieldIssues = $batch->issues()->where('stage', 'field_validation');
         $fieldErrorIssues = (clone $fieldIssues)->where('severity', 'error');
@@ -1127,17 +1186,25 @@ final readonly class SpreadsheetImportParser
         };
     }
 
+    public static function parseSettlementStatus(?string $value): string
+    {
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return 'draft';
+        }
+        $normalized = mb_strtolower((string) preg_replace('/\s+/u', ' ', $raw));
+
+        return match ($normalized) {
+            '已结清', '已付款', 'paid', 'settled' => 'paid',
+            '已对账', 'reconciled' => 'reconciled',
+            '草稿', 'draft' => 'draft',
+            default => throw new InvalidArgumentException("结算状态“{$raw}”无法识别；请填写已结清、已对账、草稿或留空。"),
+        };
+    }
+
     private function settlementStatus(?string $value): string
     {
-        $value = trim((string) $value);
-
-        return match (true) {
-            $value === '' => 'draft',
-            str_contains($value, '结清') => 'paid',
-            str_contains($value, '对账') => 'reconciled',
-            in_array(mb_strtolower($value), ['草稿', 'draft'], true) => 'draft',
-            default => throw new InvalidArgumentException("结算状态“{$value}”无法识别；请填写已结清、已对账、草稿或留空。"),
-        };
+        return self::parseSettlementStatus($value);
     }
 
     private function nullableContractNumber(?string $value): ?string

@@ -27,14 +27,18 @@ class DirectCustomerConfiguration extends Component
     /** @var array{current: array<string, mixed>|null, history: list<array<string, mixed>>} */
     public array $configuration = ['current' => null, 'history' => []];
 
-    public function mount(DirectCommissionConfigurationGateway $gateway, BusinessClock $clock): void
+    public function mount(DirectCommissionConfigurationGateway $gateway, BusinessClock $clock, SettlementPermissionAccess $access): void
     {
+        abort_unless($access->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage']), 403);
         $this->effectiveFrom = $clock->now()->toDateString();
-        $this->reload($gateway, $clock);
+        if ($access->allows('config.direct_commission_rates.manage')) {
+            $this->reload($gateway, $clock);
+        }
     }
 
-    public function saveRate(DirectCommissionConfigurationGateway $gateway, BusinessClock $clock): void
+    public function saveRate(DirectCommissionConfigurationGateway $gateway, BusinessClock $clock, SettlementPermissionAccess $access): void
     {
+        $access->authorize('config.direct_commission_rates.manage');
         $this->validate([
             'rateBps' => ['required', 'integer', 'between:0,10000'],
             'effectiveFrom' => ['required', 'date'],
@@ -64,9 +68,10 @@ class DirectCustomerConfiguration extends Component
     public function render(): View
     {
         $access = app(SettlementPermissionAccess::class);
-        $access->authorize('config.direct_commission_rates.manage');
+        abort_unless($access->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage']), 403);
 
         return view('livewire.configuration.direct-customer-configuration', [
+            'canManageRates' => $access->allows('config.direct_commission_rates.manage'),
             'canManageChannels' => $access->allows('config.direct_channels.manage'),
         ])
             ->title(__('config.direct_customer.title'));

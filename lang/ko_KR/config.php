@@ -182,11 +182,12 @@ return [
     ],
     'data_maintenance' => [
         'title' => '데이터 가져오기 및 이전', 'description' => '시스템 기본 설정과 과거 업무 데이터를 한곳에서 처리합니다. 처음 이전할 때는 기본 설정을 먼저 가져온 후 과거 데이터를 이전하세요.',
-        'reference_import' => ['title' => '기본 설정 가져오기', 'description' => '기관, 사전, 정책 등급, 요율, 에이전시와 등급 배정을 일괄 가져옵니다. 과거 데이터 이전 전에 먼저 완료하는 것을 권장합니다.', 'action' => '기본 설정 가져가기'],
+        'reference_import' => ['title' => '기본 설정 가져오기', 'description' => '7가지 기본 설정 템플릿(에이전시 유형, 기관, 정책 체계, 정책 등급, 프로모션 요율, 에이전시, 등급 배정)의 일괄 가져오기를 지원합니다. 시술 항목과 번역 언어는 「기관, 사전 및 시스템 매개변수」에서 관리해 주세요. 과거 데이터 이전 전에 먼저 완료하는 것을 권장합니다.', 'action' => '기본 설정 가져가기'],
         'historical_import' => ['title' => '과거 데이터 이전', 'description' => '과거 고객, 에이전시, 주문, 후속 기록, 수수료와 월 정산 데이터를 가져옵니다. 기본 데이터, 파일 구조, 중복과 이상 기록을 먼저 확인합니다.', 'action' => '과거 데이터 이전 열기'],
     ],
-    'settings_heading' => ['back' => '대시보드로 돌아가기', 'title' => '설정', 'description' => '프로필과 계정 설정을 관리합니다'],
+    'settings_heading' => ['back' => '대시보드로 돌아가기', 'back_to_access' => '업무 접근으로 돌아가기', 'title' => '설정', 'description' => '프로필과 계정 설정을 관리합니다'],
     'agent' => [
+        'inactive_institution_suffix' => ' (비활성)',
         'back' => '설정 센터로 돌아가기', 'eyebrow' => '설정 센터 · 에이전시 설정', 'title' => '에이전시 및 수수료 설정', 'description' => '유형, 정책 등급과 월별 적용 기관 수수료율을 설정합니다. 과거 월 및 수수료 스냅샷은 변경되지 않습니다.',
         'type_heading' => '에이전시 유형 코드', 'policy_heading' => '정책 체계', 'grade_heading' => '정책 등급', 'rate_heading' => '등급별 기관 수수료율', 'override_heading' => '에이전시 특별 승인',
         'code' => '코드', 'name' => '이름', 'description_label' => '설명', 'policy_name' => '정책 체계 이름', 'view_sort' => '정렬 보기', 'system' => '체계', 'grade' => '등급', 'sort_order' => '정렬', 'status' => '상태', 'institution' => '기관', 'agent' => '에이전시', 'institution_scope' => '기관 범위', 'rate' => '수수료율', 'effective_month' => '적용 월', 'rate_bps' => '수수료율 베이시스포인트(100bp=1%)', 'override_reason' => '특별 승인 사유', 'default_month_effective' => '기본 적용 월(이번 달): :month',

@@ -60,6 +60,68 @@ function savePageReturnContext(targetUrl) {
     }
 }
 
+function clearPageReturnContext(url = window.location.href) {
+    try {
+        sessionStorage.removeItem(pageNavigationStorageKey('return', url));
+    } catch {
+        // Storage can be unavailable in private browsing; the explicit route remains available.
+    }
+}
+
+function syncDirectPageReturnContext() {
+    const navigationEntry = performance.getEntriesByType?.('navigation')?.[0];
+    if (navigationEntry?.type !== 'navigate') {
+        return;
+    }
+
+    if (! document.referrer) {
+        clearPageReturnContext();
+        return;
+    }
+
+    const referrer = resolvePageNavigationUrl(document.referrer);
+    if (! referrer || referrer.origin !== window.location.origin) {
+        clearPageReturnContext();
+        return;
+    }
+
+    try {
+        const storageKey = pageNavigationStorageKey('return', window.location.href);
+        const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
+        const contexts = Array.isArray(stored) ? stored : (stored ? [stored] : []);
+        const isChildReferrer = referrer.pathname.startsWith(`${window.location.pathname}/`);
+
+        if (! isChildReferrer && ! contexts.includes(referrer.href)) {
+            clearPageReturnContext();
+        }
+    } catch {
+        // Storage can be unavailable in private browsing; the explicit route remains available.
+    }
+}
+
+const drillDownSourcePrefixes = [
+    '/reports/institution-sales',
+    '/team-overview',
+    '/direct-team-overview',
+    '/search',
+];
+
+const drillDownTargetPrefixes = [
+    '/orders/',
+    '/customers/',
+    '/direct-customers/',
+];
+
+function isWhitelistedDrillDown(sourcePathname, targetPathname) {
+    if (! drillDownTargetPrefixes.some((prefix) => targetPathname.startsWith(prefix))) {
+        return false;
+    }
+
+    return drillDownSourcePrefixes.some(
+        (prefix) => sourcePathname === prefix || sourcePathname.startsWith(`${prefix}/`),
+    );
+}
+
 function applyPageReturnContext() {
     const pageBack = document.querySelector('[data-page-back]');
     const fallbackPath = pageBack?.dataset.pageBackPath;
@@ -75,7 +137,12 @@ function applyPageReturnContext() {
         const sourceIndex = contexts.findIndex((url) => {
             const source = resolvePageNavigationUrl(url);
 
-            return source?.origin === window.location.origin && source.pathname === fallbackPath;
+            if (source?.origin !== window.location.origin) {
+                return false;
+            }
+
+            return source.pathname === fallbackPath
+                || isWhitelistedDrillDown(source.pathname, window.location.pathname);
         });
         const source = resolvePageNavigationUrl(contexts[sourceIndex]);
 
@@ -84,6 +151,11 @@ function applyPageReturnContext() {
         }
 
         pageBack.setAttribute('href', source.href);
+        const labelEl = pageBack.querySelector('[data-page-back-label]');
+        const drilldownLabel = pageBack.dataset.pageBackDrilldownLabel;
+        if (source.pathname !== fallbackPath && labelEl && drilldownLabel) {
+            labelEl.textContent = drilldownLabel;
+        }
         // Keep the source stack so an intermediate edit page can return to this
         // detail page without losing the original list filters and scroll state.
     } catch {
@@ -200,6 +272,20 @@ function renderDashboardCharts() {
         const isLine = ['monthly_promotion', 'monthly_consumption'].includes(key);
         const isRate = ['repurchase_rate', 'followup_completion_rate'].includes(key);
         const isRevenueOrders = key === 'monthly_revenue_orders';
+        let seriesLabels = ['', ''];
+        if (isRevenueOrders && element.dataset.seriesLabels) {
+            try {
+                const parsedLabels = JSON.parse(element.dataset.seriesLabels);
+                if (Array.isArray(parsedLabels) && parsedLabels.length >= 2) {
+                    seriesLabels = [
+                        String(parsedLabels[0] || seriesLabels[0]),
+                        String(parsedLabels[1] || seriesLabels[1]),
+                    ];
+                }
+            } catch {
+                // Keep fallback labels if dataset JSON is malformed.
+            }
+        }
         const palette = [colors.primary, colors.blue, '#8b5cf6', '#f59e0b', '#10b981', '#ef4444'];
         const option = isRevenueOrders ? {
             tooltip: { trigger: 'axis' },
@@ -224,13 +310,13 @@ function renderDashboardCharts() {
                 minInterval: 1,
             }],
             series: [{
-                name: '营收（KRW）',
+                name: seriesLabels[0],
                 type: 'bar',
                 data,
                 barMaxWidth: 34,
                 itemStyle: { color: colors.primary, borderRadius: [5, 5, 0, 0] },
             }, {
-                name: '订单数（单）',
+                name: seriesLabels[1],
                 type: 'line',
                 yAxisIndex: 1,
                 data: values.map((row) => row.orders),
@@ -351,7 +437,11 @@ function syncBusinessAlerts() {
     activeBusinessAlertKeys = nextKeys;
 }
 
-document.addEventListener('DOMContentLoaded', scheduleDashboardCharts);
+document.addEventListener('DOMContentLoaded', () => {
+    syncDirectPageReturnContext();
+    applyPageReturnContext();
+    scheduleDashboardCharts();
+});
 document.addEventListener('dashboard-updated', scheduleDashboardCharts);
 document.addEventListener('livewire:navigated', () => {
     activeBusinessAlertKeys = new Set();

@@ -1689,6 +1689,11 @@ class OrderDetail extends Component
             ]);
         }
 
+        $lateCases = is_array($facts['late_cases'] ?? null) ? $facts['late_cases'] : [];
+        if ($lateCases !== []) {
+            $lines[] = (string) __('orders.detail.lock_fact_late_cases', ['count' => count($lateCases)]);
+        }
+
         $bdItems = is_array($facts['bd_items'] ?? null) ? $facts['bd_items'] : [];
         if ($bdItems !== []) {
             $quarters = [];

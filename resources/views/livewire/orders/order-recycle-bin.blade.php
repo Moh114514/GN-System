@@ -60,7 +60,7 @@
                         <tr wire:key="recycle-order-{{ $order['id'] }}">
                             <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('orders.show', $order['id']) }}" wire:navigate>{{ $order['project_name'] }}</a><div class="text-xs text-zinc-500">#{{ $order['id'] }}</div></td>
                             <td><a class="font-semibold text-teal-700 hover:underline" href="{{ route('customers.show', $order['customer_id']) }}" wire:navigate>{{ $order['customer_name'] }}</a><div class="text-xs text-zinc-500">{{ $order['customer_code'] }}</div></td>
-                            <td>{{ $order['institution'] }}<div class="text-xs text-zinc-500">{{ __('orders.sources.agent') }} · {{ $order['source'] }}</div></td>
+                            <td>{{ $order['institution'] }}<div class="text-xs text-zinc-500">{{ ($order['source_type'] ?? 'agent') === 'direct' ? __('orders.sources.direct') : __('orders.sources.agent') }}{{ $order['source'] ? ' · '.$order['source'] : '' }}</div></td>
                             <td>₩ {{ number_format($order['amount_krw']) }}</td>
                             <td><span class="crm-pill tone-red">{{ __('orders.statuses.cancelled') }}</span></td>
                             <td>{{ $order['completed_at'] ?? $order['created_at'] }}<div class="text-xs text-zinc-500">{{ $order['completed_at'] ? __('orders.fields.completed_time') : __('orders.fields.created_at') }}</div></td>

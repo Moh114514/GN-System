@@ -136,7 +136,11 @@
             </form>
 
             @if ($this->selectedBatch)
-                @php($batch = $this->selectedBatch)
+                @php
+                    $batch = $this->selectedBatch;
+                    $requiresReparse = $batch->status === \App\Modules\DataImport\Domain\ImportBatchStatus::Validated
+                        && $batch->requiresReparseForCurrentParser();
+                @endphp
                 <div
                     class="mt-8 border-t border-zinc-200 pt-6 dark:border-zinc-700"
                     @if ($uploads === [] && in_array($batch->status, [
@@ -157,11 +161,13 @@
                             </p>
                         </div>
                         <div class="flex gap-2">
-                            @if ($batch->error_rows > 0 || $batch->warning_rows > 0 || $batch->failure_reason || $batch->issues->isNotEmpty())
-                                <flux:button wire:click="downloadErrors" variant="ghost">{{ __('imports.historical.record.download_errors') }}</flux:button>
+                            @if ($batch->error_rows > 0 || $batch->warning_rows > 0 || $batch->failure_reason || $batch->issues->isNotEmpty() || $requiresReparse)
+                                @if ($batch->error_rows > 0 || $batch->warning_rows > 0 || $batch->failure_reason || $batch->issues->isNotEmpty())
+                                    <flux:button wire:click="downloadErrors" variant="ghost">{{ __('imports.historical.record.download_errors') }}</flux:button>
+                                @endif
                                 <flux:button wire:click="reparse" variant="ghost">{{ __('imports.historical.record.reparse') }}</flux:button>
                             @endif
-                            @if ($batch->status === \App\Modules\DataImport\Domain\ImportBatchStatus::Validated)
+                            @if ($batch->status === \App\Modules\DataImport\Domain\ImportBatchStatus::Validated && ! $requiresReparse)
                                 <flux:button wire:click="commitBatch" variant="primary" :wire:confirm="__('imports.historical.record.confirm_prompt')">
                                     {{ __('imports.historical.record.confirm') }}
                                 </flux:button>
@@ -173,6 +179,10 @@
                             @endif
                         </div>
                     </div>
+
+                    @if ($requiresReparse)
+                        <p class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="import-batch-reparse-required">{{ __('imports.errors.parser_version_outdated') }}</p>
+                    @endif
 
                     @if ($batch->failure_reason)
                         <p class="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{{ app(\App\Modules\DataImport\Application\Services\ImportIssueMessagePresenter::class)->presentBatch($batch) }}</p>

@@ -225,6 +225,8 @@ final readonly class OrderRecoveryInspector
                 'blockers' => $financialBlockers,
                 'settlement_refs' => count($facts['settlement_refs']),
                 'settlement_adjustments' => count($facts['settlement_adjustments']),
+                'late_cases' => count($facts['late_cases']),
+                'late_locked' => $facts['late_locked'],
                 'bd_locked' => $facts['bd_locked'],
                 'direct_active_count' => count($directActive),
                 'direct_voided_count' => count($directVoided),
@@ -383,6 +385,9 @@ final readonly class OrderRecoveryInspector
         $adjustments = is_array($facts['settlement_adjustments'] ?? null) ? $facts['settlement_adjustments'] : [];
         if ($refs !== [] || $adjustments !== []) {
             $blockers[] = 'order_in_settlement';
+        }
+        if (($facts['late_locked'] ?? false) === true) {
+            $blockers[] = 'late_settlement_locked';
         }
         if (($facts['bd_locked'] ?? false) === true) {
             $blockers[] = 'bd_locked';

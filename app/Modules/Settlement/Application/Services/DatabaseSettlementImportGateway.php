@@ -10,11 +10,14 @@ use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use DomainException;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 final class DatabaseSettlementImportGateway implements SettlementImportGateway
 {
+    public function __construct(private readonly SettlementWriteSupport $writeSupport) {}
+
     public function recordCommission(CommissionImportData $data): int
     {
         if (DB::transactionLevel() === 0) {
@@ -22,6 +25,19 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
         }
 
         $order = DB::table('orders')->where('id', $data->orderId)->first(['agent_id', 'occurred_on']);
+        $commissionId = (int) (DB::table('order_commissions')->where('order_id', $data->orderId)->value('id') ?? 0);
+        $lockedLate = DB::table('settlement_late_cases')
+            ->where(function ($query) use ($data, $commissionId): void {
+                $query->where('source_order_id', $data->orderId);
+                if ($commissionId > 0) {
+                    $query->orWhere('order_commission_id', $commissionId);
+                }
+            })
+            ->whereIn('status', ['awaiting_target', 'posted', 'offline_paid'])
+            ->exists();
+        if ($lockedLate) {
+            throw new DomainException(__('settlements.late.errors.order_locked'));
+        }
         if ($order !== null && $order->occurred_on !== null && (string) $order->occurred_on !== '') {
             $orderAgentId = $order->agent_id === null ? null : (int) $order->agent_id;
             $scopes = [];
@@ -57,31 +73,61 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
         SettlementPeriodLock::lockScopes($this->periodScopes($data->agentId, $data->periodStart, $data->periodEnd));
 
-        $settlement = Settlement::query()->updateOrCreate(
-            [
-                'agent_id' => $data->agentId,
-                'period_start' => $data->periodStart,
-                'period_end' => $data->periodEnd,
-            ],
-            [
-                'settled_on' => $data->settledOn,
-                'exchange_rate_krw_per_cny' => $data->exchangeRateKrwPerCny,
-                'total_consumption_krw' => $data->totalConsumptionKrw,
-                'total_commission_krw' => $data->totalCommissionKrw,
-                'payout_amount_cny_fen' => $data->payoutAmountCnyFen,
-                'status' => $data->status,
-                'generation_status' => 'not_applicable',
-                'generated_at' => null,
-                'item_count' => 0,
-                'snapshot' => [
-                    'source' => 'historical_import',
-                    ...($data->agentSnapshot === null ? [] : ['agent' => $data->agentSnapshot]),
-                ],
-                'import_batch_id' => $data->importBatchId,
-            ],
-        );
+        $existing = Settlement::query()
+            ->lockForUpdate()
+            ->where('agent_id', $data->agentId)
+            ->whereDate('period_start', $data->periodStart->toDateString())
+            ->whereDate('period_end', $data->periodEnd->toDateString())
+            ->first();
 
-        return $settlement->id;
+        $existingBatchId = $existing?->import_batch_id === null ? null : (string) $existing->import_batch_id;
+        if ($existing !== null && $existingBatchId !== $data->importBatchId) {
+            $hasDependencies = $this->hasSettlementDependencies($existing);
+            $isProtected = $data->importBatchId !== null
+                || (string) $existing->status !== 'draft'
+                || (string) $existing->generation_status !== 'not_applicable'
+                || $existing->settlement_run_id !== null
+                || $hasDependencies;
+
+            if ($isProtected) {
+                throw new DomainException(__('settlements.errors.historical_import_conflict', [
+                    'id' => $existing->id,
+                    'status' => (string) $existing->status,
+                ]));
+            }
+        }
+
+        $attributes = [
+            'settled_on' => $data->settledOn,
+            'exchange_rate_krw_per_cny' => $data->exchangeRateKrwPerCny,
+            'total_consumption_krw' => $data->totalConsumptionKrw,
+            'total_commission_krw' => $data->totalCommissionKrw,
+            'payout_amount_cny_fen' => $data->payoutAmountCnyFen,
+            'status' => $data->status,
+            'generation_status' => 'not_applicable',
+            'generated_at' => null,
+            'item_count' => 0,
+            'snapshot' => [
+                'source' => 'historical_import',
+                ...($data->agentSnapshot === null ? [] : ['agent' => $data->agentSnapshot]),
+            ],
+            'import_batch_id' => $data->importBatchId,
+        ];
+
+        if ($existing !== null) {
+            $existing->update($attributes);
+
+            return (int) $existing->id;
+        }
+
+        $settlement = Settlement::query()->create([
+            'agent_id' => $data->agentId,
+            'period_start' => $data->periodStart,
+            'period_end' => $data->periodEnd,
+            ...$attributes,
+        ]);
+
+        return (int) $settlement->id;
     }
 
     public function materializeHistoricalItems(string $importBatchId): void
@@ -122,6 +168,7 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
                 }
             }
             foreach ($rows as $row) {
+                $this->writeSupport->assertOrdersNotOccupied((int) $settlement->agent_id, [(int) $row->order_id], (int) $settlement->id);
                 $ruleSnapshot = is_string($row->rule_snapshot) ? json_decode($row->rule_snapshot, true, 512, JSON_THROW_ON_ERROR) : ($row->rule_snapshot ?? []);
                 DB::table('settlement_items')->updateOrInsert(
                     ['settlement_id' => $settlement->id, 'order_commission_id' => $row->order_commission_id],
@@ -166,6 +213,25 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
     public function rollbackBlockers(string $batchId, DateTimeInterface $completedAt): array
     {
         return $this->blockers($batchId, $completedAt);
+    }
+
+    private function hasSettlementDependencies(Settlement $existing): bool
+    {
+        return DB::table('settlement_items')->where('settlement_id', $existing->id)->exists()
+            || DB::table('settlement_run_members')->where('settlement_id', $existing->id)->exists()
+            || DB::table('settlement_adjustments')
+                ->where(function ($query) use ($existing): void {
+                    $query->where('original_settlement_id', $existing->id)
+                        ->orWhere('target_settlement_id', $existing->id)
+                        ->orWhere('reserved_target_settlement_id', $existing->id);
+                })
+                ->exists()
+            || DB::table('settlement_late_cases')
+                ->where(function ($query) use ($existing): void {
+                    $query->where('source_settlement_id', $existing->id)
+                        ->orWhere('target_settlement_id', $existing->id);
+                })
+                ->exists();
     }
 
     /**
@@ -268,6 +334,7 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
         if ($settlementIds !== []) {
             $conditions[] = ['original_settlement_id', $settlementIds];
             $conditions[] = ['target_settlement_id', $settlementIds];
+            $conditions[] = ['reserved_target_settlement_id', $settlementIds];
         }
         if ($commissionIds !== []) {
             $conditions[] = ['order_commission_id', $commissionIds];
@@ -288,6 +355,33 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
             });
             foreach ($adjustments->orderBy('id')->pluck('id') as $adjustmentId) {
                 $blockers[] = 'settlement_adjustments:'.(int) $adjustmentId;
+            }
+        }
+
+        $lateConditions = [];
+        if ($settlementIds !== []) {
+            $lateConditions[] = ['source_order_id', $orderIds];
+            $lateConditions[] = ['source_settlement_id', $settlementIds];
+            $lateConditions[] = ['target_settlement_id', $settlementIds];
+        }
+        if ($commissionIds !== []) {
+            $lateConditions[] = ['order_commission_id', $commissionIds];
+        }
+        if ($lateConditions !== []) {
+            $lateCases = DB::table('settlement_late_cases')->where(function ($query) use ($lateConditions): void {
+                foreach ($lateConditions as $index => [$column, $values]) {
+                    if ($values === []) {
+                        continue;
+                    }
+                    if ($index === 0) {
+                        $query->whereIn($column, $values);
+                    } else {
+                        $query->orWhereIn($column, $values);
+                    }
+                }
+            });
+            foreach ($lateCases->orderBy('id')->pluck('id') as $lateCaseId) {
+                $blockers[] = 'settlement_late_cases:'.(int) $lateCaseId;
             }
         }
 

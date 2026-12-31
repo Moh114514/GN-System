@@ -9,6 +9,7 @@ use App\Modules\Config\Infrastructure\Models\Institution;
 use App\Modules\Customer\Infrastructure\Models\Customer;
 use App\Modules\DataImport\Application\Services\ImportBatchRollback;
 use App\Modules\DataImport\Application\Services\ImportRowAdjudicator;
+use App\Modules\DataImport\Application\Services\SpreadsheetImportParser;
 use App\Modules\DataImport\Domain\ImportBatchStatus;
 use App\Modules\DataImport\Domain\ImportProfile;
 use App\Modules\DataImport\Domain\ImportRowStatus;
@@ -84,6 +85,7 @@ class DataImportRollbackTest extends TestCase
             'status' => ImportBatchStatus::NeedsReview,
             'total_rows' => 1,
             'error_rows' => 1,
+            'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
         ]);
         $file = ImportFile::query()->create([
             'import_batch_id' => $batch->id,
@@ -177,6 +179,7 @@ class DataImportRollbackTest extends TestCase
             'status' => ImportBatchStatus::NeedsReview,
             'total_rows' => 2,
             'error_rows' => 1,
+            'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
         ]);
         $file = ImportFile::query()->create([
             'import_batch_id' => $batch->id,

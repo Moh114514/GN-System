@@ -1,5 +1,8 @@
 <div>
-    <x-page-back :href="route('dashboard')" :label="__('customers.source_list.back_to_dashboard')" class="mb-4" />
+    @php
+        $canViewDashboard = auth()->user()?->hasPermission('dashboard.view') ?? false;
+    @endphp
+    <x-page-back :href="$canViewDashboard ? route('dashboard') : route('access.index')" :label="$canViewDashboard ? __('customers.source_list.back_to_dashboard') : __('config.settings_heading.back_to_access')" class="mb-4" />
 
     <section class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>

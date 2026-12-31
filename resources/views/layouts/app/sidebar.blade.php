@@ -6,12 +6,15 @@
     <body
         class="crm-body"
         data-page-navigation-scope="{{ auth()->check() ? hash('sha256', 'gn-page-navigation:'.auth()->id()) : 'guest' }}"
-        x-data="{ sidebarOpen: false }"
-        @keydown.escape.window="sidebarOpen = false"
+        x-data="{ sidebarOpen: false, isMobile: window.matchMedia('(max-width: 1023px)').matches }"
+        x-init="const mq = window.matchMedia('(max-width: 1023px)'); const sync = () => { isMobile = mq.matches; if (!isMobile) sidebarOpen = false; }; sync(); mq.addEventListener('change', sync);"
+        @keydown.escape.window="if (sidebarOpen) { sidebarOpen = false; $nextTick(() => $refs.menuButton?.focus()); }"
     >
         <aside
             class="crm-sidebar"
             :class="{ 'is-open': sidebarOpen }"
+            x-bind:inert="isMobile && !sidebarOpen"
+            x-bind:aria-hidden="(isMobile && !sidebarOpen).toString()"
             aria-label="{{ __('navigation.main') }}"
         >
             <a href="{{ route('dashboard') }}" class="crm-brand" wire:navigate>
@@ -207,7 +210,7 @@
                                     </a>
                                     @endif
 
-                                    @if ($navigationAccess->allowsAny(['config.direct_commission_rates.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))<a
+                                    @if ($navigationAccess->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))<a
                                         href="{{ route('configuration.index') }}#configuration-commissions"
                                         class="crm-subnav-item {{ $configurationCommissionsActive ? 'is-active' : '' }}"
                                         data-test="configuration-subnav-commissions"
@@ -225,7 +228,9 @@
                                     </a>
                                     @endif
 
-                                    <p class="crm-subnav-section-label">{{ __('navigation.configuration_more_tools') }}</p>
+                                    @if ($navigationAccess->allowsAny(['config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']) || $isSuperAdmin)
+                                        <p class="crm-subnav-section-label">{{ __('navigation.configuration_more_tools') }}</p>
+                                    @endif
                                     @if ($navigationAccess->allowsAny(['config.customer.history.view', 'config.agent.history.view', 'config.settlement.history.view']))
 <a href="{{ route('configuration.history') }}" class="crm-subnav-item {{ request()->routeIs('configuration.history') ? 'is-active' : '' }}" data-test="configuration-subnav-history" wire:navigate>{{ __('navigation.history') }}</a>
 @endif
@@ -257,9 +262,15 @@
                     </div>
                 @endif
 
-                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'audit.view', 'settlements.view']))
+                @php
+                    $canSeeAuxReminders = $navigationAccess->allowsAny(['reminders.view']);
+                    $canSeeAuxReports = $navigationAccess->allows('reports.query');
+                    $canSeeAuxSettlements = $navigationAccess->allowsAny(['settlements.view']);
+                    $canSeeAuxAudit = $navigationAccess->allows('audit.view');
+                @endphp
+                @if ($canSeeAuxReminders || $canSeeAuxReports || $canSeeAuxSettlements || $canSeeAuxAudit)
                     @php
-                        $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*');
+                        $auxiliaryNavigationActive = request()->routeIs('reminders.*', 'reports.search', 'reports.exports.*', 'settlements.*', 'audit-logs.*');
                     @endphp
                     <div class="crm-nav-group" x-data="{ open: @js($auxiliaryNavigationActive) }" data-test="auxiliary-nav-group">
                         <button type="button" class="crm-nav-group-head {{ $auxiliaryNavigationActive ? 'is-active' : '' }}" @click="open = !open" aria-expanded="{{ $auxiliaryNavigationActive ? 'true' : 'false' }}" :aria-expanded="open" aria-controls="auxiliary-subnav" aria-label="{{ __('navigation.toggle_auxiliary') }}" data-test="auxiliary-nav-toggle">
@@ -268,19 +279,18 @@
                         </button>
                         <div id="auxiliary-subnav" class="crm-subnav-collapse {{ $auxiliaryNavigationActive ? 'is-open' : '' }}" aria-hidden="{{ $auxiliaryNavigationActive ? 'false' : 'true' }}" x-bind:class="{ 'is-open': open }" x-bind:aria-hidden="(!open).toString()" @if (! $auxiliaryNavigationActive) inert @endif x-bind:inert="!open" data-test="auxiliary-subnav">
                             <div class="crm-subnav-collapse-inner"><div class="crm-subnav">
-                                @if ($navigationAccess->allowsAny(['reminders.view', 'reports.query', 'search.global.use', 'settlements.view']))
-                                    @if ($navigationAccess->allowsAny(['reminders.view']))
+                                @if ($canSeeAuxReminders)
 <a href="{{ route('reminders.index') }}" class="crm-subnav-item {{ request()->routeIs('reminders.*') ? 'is-active' : '' }}" data-test="auxiliary-reminders" wire:navigate>{{ __('navigation.reminders') }}</a>
 @endif
-                                    @if ($navigationAccess->allows('reports.query'))
+                                @if ($canSeeAuxReports)
 <a href="{{ route('reports.search') }}" class="crm-subnav-item {{ request()->routeIs('reports.search', 'reports.exports.*') ? 'is-active' : '' }}" data-test="auxiliary-reports" wire:navigate>{{ __('navigation.reports') }}</a>
 @endif
-                                @endif
-                                @if ($isSuperAdmin)
-                                    @if ($navigationAccess->allowsAny(['settlements.view']))
+                                @if ($canSeeAuxSettlements)
 <a href="{{ route('settlements.index') }}" class="crm-subnav-item {{ request()->routeIs('settlements.*') ? 'is-active' : '' }}" data-test="auxiliary-settlements" wire:navigate>{{ __('navigation.settlements') }}</a>
 @endif
-                                @endif
+                                @if ($canSeeAuxAudit)
+<a href="{{ route('audit-logs.index') }}" class="crm-subnav-item {{ request()->routeIs('audit-logs.*') ? 'is-active' : '' }}" data-test="auxiliary-audit-logs" wire:navigate>{{ __('navigation.audit_logs') }}</a>
+@endif
                             </div></div>
                         </div>
                     </div>
@@ -303,6 +313,7 @@
         <button
             type="button"
             class="crm-scrim"
+            tabindex="-1"
             :class="{ 'is-visible': sidebarOpen }"
             @click="sidebarOpen = false"
             aria-label="{{ __('navigation.close_nav') }}"
@@ -323,6 +334,8 @@
                 <button
                     type="button"
                     class="crm-icon-button crm-menu-button"
+                    x-ref="menuButton"
+                    :aria-expanded="sidebarOpen.toString()"
                     @click="sidebarOpen = true"
                     aria-label="{{ __('navigation.open_nav') }}"
                 >

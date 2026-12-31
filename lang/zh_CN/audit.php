@@ -3,7 +3,12 @@
 return [
     'legacy_original' => '历史原始记录',
     'index' => [
-        'back' => '返回用户管理', 'eyebrow' => '配置中心 · 安全审计', 'title' => '全局审计日志', 'description' => '仅展示已脱敏的允许字段；不显示密码、令牌、邮箱、联系方式或完整 IP 地址。',
+        'back' => '返回用户管理',
+        'back_to_notifications' => '返回通知设置',
+        'back_to_configuration' => '返回配置中心',
+        'back_to_dashboard' => '返回总览',
+        'back_to_access' => '返回业务访问',
+        'eyebrow' => '配置中心 · 安全审计', 'title' => '全局审计日志', 'description' => '仅展示已脱敏的允许字段；不显示密码、令牌、邮箱、联系方式或完整 IP 地址。',
         'date' => '日期', 'causer' => '操作者', 'target_user' => '目标用户', 'module' => '模块', 'action' => '动作', 'per_page' => '每页', 'all_causers' => '全部操作者', 'all_target_users' => '全部目标用户', 'all_modules' => '全部模块', 'all_actions' => '全部动作', 'per_page_count' => ':count 条', 'clear_filters' => '清除筛选',
         'table' => ['time' => '时间', 'causer' => '操作者', 'target_user' => '目标用户', 'module' => '模块', 'action' => '动作', 'description' => '说明', 'properties' => '允许属性'], 'system' => '系统', 'empty' => '没有符合条件的审计记录。',
     ],

@@ -109,6 +109,9 @@ final readonly class SettlementRunFailureReader
         ], true)) {
             return __($reason['message_key'], is_array($reason['parameters'] ?? null) ? $reason['parameters'] : []);
         }
+        if (! is_string($reason)) {
+            return __('settlements.failure_reasons.legacy_unknown');
+        }
         $legacy = (string) $reason;
         if (preg_match('/^已完成订单\s*(\d+)\s*缺少推广费快照。?$/u', $legacy, $matches) === 1) {
             return __('settlements.failure_reasons.missing_commission_snapshot', ['order_id' => $matches[1]]);

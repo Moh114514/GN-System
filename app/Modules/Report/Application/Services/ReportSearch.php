@@ -124,7 +124,10 @@ final readonly class ReportSearch
         $passport = trim((string) ($criteria['passport'] ?? ''));
         $customerId = $this->nullableInt($criteria['customer_id'] ?? null);
         if ($passport !== '') {
-            $customerId = $this->customers->customerIdForPassport($passport) ?? 0;
+            $passportCustomerId = $this->customers->customerIdForPassport($passport);
+            $customerId = $passportCustomerId === null
+                ? 0
+                : ($customerId === null || $customerId === $passportCustomerId ? $passportCustomerId : 0);
         }
         [$dateField, $legacyDateMode] = $this->resolveDateField($criteria);
         try {

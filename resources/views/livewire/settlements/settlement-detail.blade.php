@@ -19,22 +19,64 @@
             && data_get($settlement->snapshot, 'source') === 'historical_import';
         $refreshableGeneratedSettlement = in_array($settlement->status, ['pending_review', 'rejected'], true)
             && $settlement->generation_status === 'generated';
-        $canRefresh = ($refreshableGeneratedSettlement || $historicalImportDraft) && $freshness?->isStale();
+        $isTerminalSettlement = in_array($settlement->status, ['settled', 'paid', 'reconciled'], true);
+        $missingCommissionOrderIds = collect($reconciliationRow['issues'] ?? [])
+            ->where('code', 'missing_commission_snapshot')
+            ->map(static fn ($issue) => (int) data_get($issue, 'parameters.order_id'))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $hasMissingCommission = $missingCommissionOrderIds !== [];
+        $reconciliationChanged = (bool) ($reconciliationRow['changes_detected'] ?? false);
+        $reconciliationAction = $reconciliationRow['action'] ?? null;
+        $canRefresh = ($refreshableGeneratedSettlement || $historicalImportDraft)
+            && ($freshness?->isStale() || $reconciliationChanged)
+            && ! $hasMissingCommission
+            && ($reconciliationRow === null || in_array($reconciliationAction, ['refresh', 'historical_refresh'], true));
+        $requiresControlledCorrection = $settlement->status === 'approved' && ($freshness?->isStale() || $reconciliationChanged);
     @endphp
-    @if ($canRefresh && $can['refresh'])
+    @if ($isTerminalSettlement)
+        <section id="settlement-settled-review" data-test="settlement-settled-review" class="mb-5 rounded-xl border border-zinc-300 bg-zinc-50 px-5 py-4 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950/30 dark:text-zinc-100">
+            <h3 class="font-semibold">{{ __('settlements.detail.settled_review_heading') }}</h3>
+            <p class="mt-1 text-sm">{{ __('settlements.detail.settled_review_description') }}</p>
+            <div class="mt-3 flex flex-wrap gap-3 text-sm">
+                <a class="font-semibold text-teal-700 hover:underline" href="{{ route('settlements.late.index', ['selectedPeriodEnd' => $settlement->period_end->toDateString()]) }}" wire:navigate data-test="settled-review-link">{{ __('settlements.detail.settled_review_link') }}</a>
+            </div>
+        </section>
+    @elseif ($requiresControlledCorrection)
+        <section id="settlement-freshness-alert" data-business-alert tabindex="-1" class="scroll-mt-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100" data-test="settlement-approved-correction-alert">
+            <h3 class="font-semibold">{{ __('settlements.detail.approved_correction_heading') }}</h3>
+            <p class="mt-1 text-sm">{{ __('settlements.detail.approved_correction_description') }}</p>
+            @if (! $canRollbackToReview)
+                <p class="mt-2 text-sm font-semibold text-red-700 dark:text-red-300">{{ __('settlements.detail.rollback_unavailable') }}</p>
+            @endif
+        </section>
+    @elseif ($hasMissingCommission)
+        <section id="settlement-freshness-alert" data-business-alert data-test="settlement-missing-commission-alert" tabindex="-1" class="scroll-mt-20 mb-5 rounded-xl border border-red-300 bg-red-50 px-5 py-4 text-red-900 dark:border-red-700 dark:bg-red-950/30 dark:text-red-100">
+            <h3 class="font-semibold">{{ __('settlements.detail.missing_commission_heading') }}</h3>
+            <p class="mt-1 text-sm">{{ __('settlements.detail.missing_commission_description') }}</p>
+            <p class="mt-2 text-sm font-semibold">#{{ implode(', #', $missingCommissionOrderIds) }}</p>
+        </section>
+    @elseif (($freshness?->isStale() || $reconciliationChanged) && ! $can['refresh'])
+        <section id="settlement-freshness-alert" data-business-alert tabindex="-1" class="scroll-mt-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100" data-test="settlement-freshness-permission">
+            <h3 class="font-semibold">{{ __('settlements.detail.freshness_heading') }}</h3>
+            <p class="mt-1 text-sm">{{ __('settlements.detail.freshness_permission_description') }}</p>
+        </section>
+    @elseif ($canRefresh && $can['refresh'])
         <section id="settlement-freshness-alert" data-business-alert tabindex="-1" class="scroll-mt-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
             <h3 class="font-semibold">{{ __('settlements.detail.freshness_heading') }}</h3>
             <p class="mt-1 text-sm">{{ __('settlements.detail.freshness_description') }}</p>
             <div class="mt-3 grid gap-3 text-sm sm:grid-cols-2">
-                <div class="rounded-lg bg-white/60 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.detail.current_settlement') }}</strong><br>{{ $freshness->settlementItemCount }} {{ __('settlements.detail.orders_count') }} · ₩{{ number_format($freshness->settlementConsumptionKrw) }} · {{ __('settlements.detail.commission') }} ₩{{ number_format($freshness->settlementCommissionKrw) }}</div>
-                <div class="rounded-lg bg-white/60 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.detail.current_orders') }}</strong><br>{{ $freshness->currentItemCount }} {{ __('settlements.detail.orders_count') }} · ₩{{ number_format($freshness->currentConsumptionKrw) }} · {{ __('settlements.detail.commission') }} ₩{{ number_format($freshness->currentCommissionKrw) }}</div>
+                <div class="rounded-lg bg-white/60 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.detail.current_settlement') }}</strong><br>{{ $freshness?->settlementItemCount ?? $settlement->item_count }} {{ __('settlements.detail.orders_count') }} · ₩{{ number_format((int) ($freshness?->settlementConsumptionKrw ?? $settlement->total_consumption_krw)) }} · {{ __('settlements.detail.commission') }} ₩{{ number_format((int) ($freshness?->settlementCommissionKrw ?? $settlement->total_commission_krw)) }}</div>
+                <div class="rounded-lg bg-white/60 p-3 dark:bg-zinc-900/40"><strong>{{ __('settlements.detail.current_orders') }}</strong><br>{{ $reconciliationRow['after']['item_count'] ?? ($freshness?->currentItemCount ?? 0) }} {{ __('settlements.detail.orders_count') }} · ₩{{ number_format((int) ($reconciliationRow['after']['consumption_krw'] ?? $freshness?->currentConsumptionKrw ?? 0)) }} · {{ __('settlements.detail.commission') }} ₩{{ number_format((int) ($reconciliationRow['after']['commission_krw'] ?? $freshness?->currentCommissionKrw ?? 0)) }}</div>
             </div>
             <form wire:submit="refreshSettlement" class="mt-4 space-y-3">
                 <flux:textarea wire:model="refreshReason" :label="__('settlements.detail.refresh_reason')" rows="2" required />
                 <flux:button type="submit" wire:loading.attr="disabled" wire:target="refreshSettlement" variant="primary">{{ __('settlements.detail.refresh_settlement') }}</flux:button>
             </form>
         </section>
-    @elseif ($freshness?->isStale())
+    @elseif ($freshness?->isStale() || $reconciliationChanged)
         <section id="settlement-freshness-alert" data-business-alert tabindex="-1" class="scroll-mt-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
             <h3 class="font-semibold">{{ __('settlements.detail.freshness_heading') }}</h3>
             <p class="mt-1 text-sm">{{ __('settlements.detail.freshness_locked_description') }}</p>
@@ -45,7 +87,7 @@
             <h3 class="font-semibold">{{ __('settlements.detail.generation_pending_heading') }}</h3>
             <p class="mt-1 text-sm">{{ __('settlements.detail.generation_pending_description') }}</p>
             @if ($can['generation.regenerate'])
-                <flux:button class="mt-3" wire:click="regenerateSettlement" wire:loading.attr="disabled" wire:target="regenerateSettlement" variant="primary">{{ __('settlements.detail.regenerate_settlement') }}</flux:button>
+                <flux:button class="mt-3" wire:click="regenerateSettlement" wire:loading.attr="disabled" wire:target="regenerateSettlement" variant="primary" data-test="regenerate-settlement">{{ __('settlements.detail.regenerate_settlement') }}</flux:button>
             @endif
         </section>
     @endif
@@ -81,7 +123,7 @@
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div><p class="text-xs font-medium text-zinc-400">{{ __('settlements.detail.eyebrow') }}</p><h2 class="mt-1 text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ $agentDisplay['code'] }} {{ $agentDisplay['name'] }}</h2><p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ $settlement->period_start->format('Y-m-d') }} {{ __('settlements.labels.date_to') }} {{ $settlement->period_end->format('Y-m-d') }}</p><p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{{ __('settlements.detail.payment_due_on') }}：{{ $settlement->payment_due_on?->format('Y-m-d') ?? __('settlements.labels.pending') }}</p></div>
             <div class="flex flex-wrap items-center justify-end gap-3">
-                <div class="flex items-center gap-2" :aria-label="__('settlements.detail.batch_navigation')">
+                <div class="flex items-center gap-2" aria-label="{{ __('settlements.detail.batch_navigation') }}">
                     @if ($previousSettlement)
                         <a class="text-sm font-semibold text-teal-700 hover:underline" href="{{ route('settlements.show', ['settlement' => $previousSettlement->id] + $settlementCenterQuery) }}" wire:navigate>{{ __('settlements.detail.previous') }}</a>
                     @else
@@ -146,9 +188,18 @@
     @endif
 
     @if ($can['status.correct'] && $settlement->status === 'approved')
-        <section class="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5 dark:border-amber-900 dark:bg-amber-950/30">
+        <section class="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5 dark:border-amber-900 dark:bg-amber-950/30" data-test="controlled-correction-section">
             <h3 class="font-semibold">{{ __('settlements.detail.controlled_correction') }}</h3><p class="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{{ __('settlements.detail.controlled_correction_description') }}</p>
-            <form wire:submit="correctStatus" class="mt-3 grid gap-3 sm:grid-cols-2"><flux:select wire:model="correctionTarget" :label="__('settlements.detail.target_status')" required><flux:select.option value="pending_review">{{ __('settlements.settlement_statuses.pending_review') }}</flux:select.option><flux:select.option value="settled">{{ __('settlements.settlement_statuses.settled') }}</flux:select.option></flux:select><flux:textarea wire:model="correctionReason" :label="__('settlements.detail.correction_reason')" rows="2" required /><div class="sm:col-span-2"><flux:button type="submit" variant="danger">{{ __('settlements.detail.submit_correction') }}</flux:button></div></form>
+            @if (! $canRollbackToReview)
+                <p class="mt-2 text-sm font-semibold text-red-700 dark:text-red-300">{{ __('settlements.detail.rollback_unavailable') }}</p>
+            @else
+                <div class="mt-2 rounded-lg bg-white/70 p-3 text-xs text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-300" data-test="rollback-impact">
+                    <div>{{ __('settlements.detail.rollback_impact', ['items' => $items->count(), 'documents' => $documents->count(), 'adjustments' => $adjustments->count()]) }}</div>
+                    @if ($adjustments->isNotEmpty())<div class="mt-1">{{ __('settlements.detail.rollback_reserved_adjustments', ['ids' => implode(', ', $adjustments->map(static fn ($a) => '#'.$a->id)->all())]) }}</div>@endif
+                    @if ($documents->isNotEmpty())<div class="mt-1">{{ __('settlements.detail.rollback_documents', ['files' => implode(', ', $documents->map(static fn ($d) => $d->format.'#'.$d->id.' '.substr($d->sha256, 0, 12))->all())]) }}</div>@endif
+                </div>
+            @endif
+            <form wire:submit="correctStatus" class="mt-3 grid gap-3 sm:grid-cols-2"><flux:select wire:model="correctionTarget" :label="__('settlements.detail.target_status')" required>@if ($canRollbackToReview)<flux:select.option value="pending_review">{{ __('settlements.settlement_statuses.pending_review') }}</flux:select.option>@endif<flux:select.option value="settled">{{ __('settlements.settlement_statuses.settled') }}</flux:select.option></flux:select><flux:textarea wire:model="correctionReason" :label="__('settlements.detail.correction_reason')" rows="2" required data-test="correction-reason" /><div class="sm:col-span-2"><flux:button type="submit" variant="danger" :disabled="! $canRollbackToReview && $correctionTarget === 'pending_review'" data-test="submit-correction">{{ __('settlements.detail.submit_correction') }}</flux:button></div></form>
         </section>
     @endif
 
@@ -197,6 +248,7 @@
                                 @else
                                     {{ __('settlements.detail.negative_balance_carry') }}
                                 @endif
+                                <div class="text-xs text-zinc-500">{{ $adjustment->adjustment_key }}</div>
                             </td>
                             <td>{{ $adjustment->reason }}</td>
                             <td>{{ data_get($adjustment->snapshot, 'actor_id') ? __('settlements.detail.actor_id', ['id' => data_get($adjustment->snapshot, 'actor_id')]) : ($adjustment->created_by ? __('settlements.detail.actor_id', ['id' => $adjustment->created_by]) : __('settlements.detail.system_actor')) }}</td>

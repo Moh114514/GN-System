@@ -217,3 +217,11 @@ PR1–PR6 的边界实现仍属于当前 feature worktree，未改变服务器�
   `ReminderSourceReader` 读取有效完成订单与到院冲突。提醒去重键与旧键采纳/冲突跳过在 Reminder 内部完成，Order 不直接写提醒表。
 - Order 的只读核查命令 `orders:inspect-recovery` 只调用自身与只读 Contract，不写表/缓存/文件；`app:business-anomalies` 扩展的只读项
   只读取各模块已公开事实和只读表，不修改数据。跨模块协作仍为同步 Application Contract/Data，不引入事件总线或通用兼容层。
+
+
+## 2026-12-28 月结核对与漏单补结边界
+
+- Order 通过 `SettlementOrderReader` 扩展只读合同 `periodOrderFacts`、`orderFactsByIds` 向 Settlement 提供周期订单事实（含非有效订单审计字段、登记时间、软删除状态），继续不暴露 Order Model/Builder；`SettlementPeriodOrderFactData` 位于 Order `Application/Data`。
+- Settlement 独占 `settlement_update_*`、`settlement_late_cases`、`settlement_late_case_events`、`settlement_late_requests`（修订/冲正请求幂等）、`settlement_adjustments` 新列、`SettlementLateProgressService`（批量抵扣进度）及只读漏单导出与全部对账/补结写事务；跨模块仍只消费 Order `SettlementOrderReader`、Agent `SettlementAgentGateway`/`AgentReferenceReader` 等 Application 合同，不新增直接跨模块写表或模型导入。
+- Settlement 通过 `OrderFinancialReader` 向 Order 暴露 `late_locked`/`late_cases` 只读锁定事实，Order 生命周期评估器、状态守卫、更新网关、提成网关和导入回滚据此失败关闭；Order 仍不读取 Settlement 表判断业务状态，现有 `settlement_adjustments` 阻断读取仅作为同步合同之外的只读安全补充沿用。
+- 新控制器、Livewire、队列任务只调用本模块 Application Service；导出与页面下钻均重新校验权限与代理商范围；模块边界测试保持对 Application 层跨模块 `Contracts`/`Data` 的定向白名单。

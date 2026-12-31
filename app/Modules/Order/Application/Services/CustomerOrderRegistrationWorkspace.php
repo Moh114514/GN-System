@@ -121,6 +121,92 @@ final readonly class CustomerOrderRegistrationWorkspace
         }
     }
 
+    public function canManageDrafts(int $customerId): bool
+    {
+        $customer = $this->customers->customerForOrder($customerId);
+        $context = $this->access->current();
+
+        return $context->canAccess(
+            AccessContext::businessPrefix((string) $customer['source_type']).'.orders.draft.manage',
+            $customer['owner_id'],
+            $customer['source_agent_id'],
+        );
+    }
+
+    /**
+     * @return array{
+     *     can_create_order: bool,
+     *     can_download_template: bool,
+     *     can_upload_evidence: bool,
+     *     can_upload_return_file: bool,
+     *     can_process_return: bool,
+     * }
+     */
+    public function capabilities(int $customerId): array
+    {
+        $customer = $this->customers->customerForOrder($customerId);
+        $context = $this->access->current();
+        $prefix = AccessContext::businessPrefix((string) $customer['source_type']);
+        $ownerId = $customer['owner_id'];
+        $agentId = $customer['source_agent_id'];
+
+        $canCreateOrder = $context->canAccess($prefix.'.orders.create', $ownerId, $agentId);
+        $canDownloadTemplate = $context->canAccess('institutions.returns.template.download', $ownerId, $agentId);
+        $canUploadEvidence = $context->canAccess($prefix.'.order_evidence.upload', $ownerId, $agentId);
+        $canUploadReturnFile = $context->canAccess('institutions.returns.upload', $ownerId, $agentId)
+            && $context->canAccess('institutions.returns.process', $ownerId, $agentId);
+
+        return [
+            'can_create_order' => $canCreateOrder,
+            'can_download_template' => $canDownloadTemplate,
+            'can_upload_evidence' => $canUploadEvidence,
+            'can_upload_return_file' => $canUploadReturnFile,
+            'can_process_return' => $canCreateOrder && $canUploadEvidence && $canUploadReturnFile,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     can_create_order: bool,
+     *     can_download_template: bool,
+     *     can_upload_evidence: bool,
+     *     can_upload_return_file: bool,
+     *     can_process_return: bool,
+     * }
+     */
+    public function globalReturnCapabilities(): array
+    {
+        $context = $this->access->current();
+        $canCreateOrder = $context->allowsAny(['offline.orders.create', 'direct.orders.create']);
+        $canDownloadTemplate = $context->allows('institutions.returns.template.download');
+        $canUploadEvidence = $context->allowsAny(['offline.order_evidence.upload', 'direct.order_evidence.upload']);
+        $canUploadReturnFile = $context->allows('institutions.returns.upload')
+            && $context->allows('institutions.returns.process');
+
+        return [
+            'can_create_order' => $canCreateOrder,
+            'can_download_template' => $canDownloadTemplate,
+            'can_upload_evidence' => $canUploadEvidence,
+            'can_upload_return_file' => $canUploadReturnFile,
+            'can_process_return' => $canCreateOrder && $canUploadEvidence && $canUploadReturnFile,
+        ];
+    }
+
+    public function canDownloadTemplate(int $customerId): bool
+    {
+        return $this->capabilities($customerId)['can_download_template'];
+    }
+
+    public function canUploadEvidence(int $customerId): bool
+    {
+        return $this->capabilities($customerId)['can_upload_evidence'];
+    }
+
+    public function canUploadInstitutionReturn(int $customerId): bool
+    {
+        return $this->capabilities($customerId)['can_process_return'];
+    }
+
     public function assertCanSaveDraft(int $customerId): void
     {
         $customer = $this->customers->customerForOrder($customerId);
