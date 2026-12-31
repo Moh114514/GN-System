@@ -907,6 +907,282 @@ final class BdQuarterlyCommissionTest extends TestCase
             ->assertSet('selectedMonth', '');
     }
 
+    public function test_cross_quarter_carry_is_visible_in_target_quarter_list_detail_preview_and_export_for_owner_group(): void
+    {
+        $this->app->instance(BdCommissionOrderReader::class, new DatabaseBdCommissionOrderReader(app(AccessContextResolver::class)));
+        $service = $this->service();
+        $q3Start = CarbonImmutable::parse('2026-07-01');
+        $q4Start = CarbonImmutable::parse('2026-10-01');
+
+        // Q3 Group A order (7,000) generated & reviewed.
+        $this->order(9101, 70000, '2026-07-10', $this->firstBd->id, (int) $this->firstGroup->id);
+        $q3 = $service->generate($q3Start, $this->admin->id, null);
+        $service->review((int) $q3->id, $this->admin->id, null);
+
+        // Late Group A order in Q3 (2,000), carried to Q4 (retry idempotent), then Q3 confirmed at 7,000.
+        $this->order(8103, 20000, '2026-07-20', $this->firstBd->id, (int) $this->firstGroup->id);
+        $carry = $service->carryReviewedDriftToNextQuarter((int) $q3->id, 'Q3补录结转至Q4', $this->admin->id, null);
+        $this->assertSame(1, $carry['created_count']);
+        $this->assertSame(2000, $carry['total_delta_krw']);
+        $retry = $service->carryReviewedDriftToNextQuarter((int) $q3->id, '重复结转', $this->admin->id, null);
+        $this->assertSame(0, $retry['created_count']);
+        $service->confirm((int) $q3->id, $this->admin->id, null);
+        $q4 = BdQuarterlyCommission::query()->findOrFail($carry['target_period_id']);
+
+        $this->assertDatabaseHas('bd_commission_adjustments', [
+            'quarterly_commission_id' => $q4->id,
+            'source_quarterly_commission_id' => $q3->id,
+            'source_order_id' => 8103,
+            'bd_user_id' => $this->firstBd->id,
+            'business_group_id' => $this->firstGroup->id,
+            'amount_krw' => 2000,
+            'source' => 'reviewed_drift_carry',
+        ]);
+
+        // Group A still sees carried-out 2,000 on confirmed Q3 preview.
+        $this->actingAs($this->firstBd);
+        $q3PreviewA = $service->preview($q3Start);
+        $this->assertSame(7000, $q3PreviewA['total_commission_krw']);
+        $this->assertSame(2000, $q3PreviewA['carried_commission_krw']);
+        $this->assertCount(1, $q3PreviewA['carried_adjustments']);
+        $this->assertSame(8103, $q3PreviewA['carried_adjustments'][0]['source_order_id']);
+
+        // Q4 with ONLY the carry adjustment (zero regular Q4 orders): Group A sees 2,000 everywhere; Group B sees nothing.
+        $visiblePeriodsA = $service->visiblePeriods()->keyBy('id');
+        $this->assertTrue($visiblePeriodsA->has($q4->id));
+        $this->assertSame(2000, (int) $visiblePeriodsA->get($q4->id)->total_commission_krw);
+
+        $q4DetailA = $service->visibleDetail((int) $q4->id);
+        $this->assertCount(0, $q4DetailA['items']);
+        $this->assertCount(1, $q4DetailA['adjustments']);
+        $this->assertSame(2000, (int) $q4DetailA['period']->total_commission_krw);
+
+        $q4PreviewA = $service->preview($q4Start);
+        $this->assertSame(2000, $q4PreviewA['adjustment_krw']);
+        $this->assertSame(2000, $q4PreviewA['total_commission_krw']);
+
+        $exportOnlyCarry = $service->exportDetail((int) $q4->id, $this->firstBd->id);
+        $docOnlyCarry = app(BdQuarterlyCommissionDocumentGenerator::class)->data($exportOnlyCarry, $this->firstBd->id);
+        $this->assertSame(2000, $docOnlyCarry->primaryAmount);
+
+        $this->actingAs($this->secondBd);
+        $this->assertFalse($service->visiblePeriods()->contains('id', $q4->id));
+        $this->assertSame(0, $service->preview($q4Start)['total_commission_krw']);
+        try {
+            $service->visibleDetail((int) $q4->id);
+            $this->fail('Group B must not access Group A carry-only Q4 detail.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+
+        // Now add a regular Q4 order (3,000) for Group A -> 5,000 across draft, generated, reviewed, and confirmed.
+        $this->actingAs($this->admin);
+        $this->order(9102, 30000, '2026-10-08', $this->firstBd->id, (int) $this->firstGroup->id);
+
+        foreach (['draft', 'generated', 'reviewed', 'confirmed'] as $stage) {
+            if ($stage === 'generated') {
+                $this->actingAs($this->admin);
+                $service->generate($q4Start, $this->admin->id, null);
+            } elseif ($stage === 'reviewed') {
+                $this->actingAs($this->admin);
+                $service->review((int) $q4->id, $this->admin->id, null);
+            } elseif ($stage === 'confirmed') {
+                $this->actingAs($this->admin);
+                $service->confirm((int) $q4->id, $this->admin->id, null);
+            }
+
+            $this->actingAs($this->firstBd);
+            $expectedSnapshotTotal = $stage === 'draft' ? 2000 : 5000;
+            $this->assertSame(5000, $service->preview($q4Start)['total_commission_krw'], "stage={$stage}");
+            $this->assertSame($expectedSnapshotTotal, (int) $service->visiblePeriods()->firstWhere('id', $q4->id)->total_commission_krw, "stage={$stage}");
+            $detail = $service->visibleDetail((int) $q4->id);
+            $this->assertSame($expectedSnapshotTotal, (int) $detail['period']->total_commission_krw, "stage={$stage}");
+            $export = $service->exportDetail((int) $q4->id, $this->firstBd->id);
+            $doc = app(BdQuarterlyCommissionDocumentGenerator::class)->data($export, $this->firstBd->id);
+            $this->assertSame($expectedSnapshotTotal, $doc->primaryAmount, "stage={$stage}");
+
+            $this->actingAs($this->secondBd);
+            $this->assertSame(0, $service->preview($q4Start)['total_commission_krw'], "stage={$stage}");
+            $this->assertFalse($service->visiblePeriods()->contains('id', $q4->id), "stage={$stage}");
+        }
+    }
+
+    public function test_cross_group_order_swap_isolates_carry_adjustments_per_business_group(): void
+    {
+        $this->app->instance(BdCommissionOrderReader::class, new DatabaseBdCommissionOrderReader(app(AccessContextResolver::class)));
+        $service = $this->service();
+        $q3Start = CarbonImmutable::parse('2026-07-01');
+        $q4Start = CarbonImmutable::parse('2026-10-01');
+
+        // Order 8202 (2,000) starts in Group A (firstBd).
+        $this->order(8202, 20000, '2026-07-12', $this->firstBd->id, (int) $this->firstGroup->id);
+        $q3 = $service->generate($q3Start, $this->admin->id, null);
+        $service->review((int) $q3->id, $this->admin->id, null);
+
+        // Move Order 8202 to Group B (secondBd) with the exact same 2,000 commission.
+        $this->order(8202, 20000, '2026-07-12', $this->secondBd->id, (int) $this->secondGroup->id);
+
+        $carry = $service->carryReviewedDriftToNextQuarter((int) $q3->id, '跨组换归属结转', $this->admin->id, null);
+        $this->assertSame(2, $carry['created_count']);
+        $this->assertSame(0, $carry['total_delta_krw']);
+        $q4 = BdQuarterlyCommission::query()->findOrFail($carry['target_period_id']);
+
+        $this->assertDatabaseHas('bd_commission_adjustments', [
+            'quarterly_commission_id' => $q4->id,
+            'bd_user_id' => $this->firstBd->id,
+            'business_group_id' => $this->firstGroup->id,
+            'amount_krw' => -2000,
+            'source' => 'reviewed_drift_carry',
+        ]);
+        $this->assertDatabaseHas('bd_commission_adjustments', [
+            'quarterly_commission_id' => $q4->id,
+            'bd_user_id' => $this->secondBd->id,
+            'business_group_id' => $this->secondGroup->id,
+            'amount_krw' => 2000,
+            'source' => 'reviewed_drift_carry',
+        ]);
+
+        // Group A sees ONLY -2,000 on both Q3 and Q4, no false drift, and zero Group B / secondBd rows.
+        $this->actingAs($this->firstBd);
+        $q3PreviewA = $service->preview($q3Start);
+        $this->assertFalse($q3PreviewA['has_drift']);
+        $this->assertSame(-2000, $q3PreviewA['carried_commission_krw']);
+        $this->assertCount(1, $q3PreviewA['carried_adjustments']);
+        $this->assertSame($this->firstGroup->id, $q3PreviewA['carried_adjustments'][0]['business_group_id']);
+        $this->assertSame($this->firstBd->id, $q3PreviewA['carried_adjustments'][0]['bd_user_id']);
+        $q4PreviewA = $service->preview($q4Start);
+        $this->assertSame(-2000, $q4PreviewA['adjustment_krw']);
+        $this->assertSame(-2000, $q4PreviewA['total_commission_krw']);
+        $this->assertSame(-2000, (int) $service->visibleDetail((int) $q4->id)['period']->total_commission_krw);
+
+        // Group B sees ONLY +2,000 on both Q3 and Q4, no false drift, and zero Group A / firstBd rows.
+        $this->actingAs($this->secondBd);
+        $q3PreviewB = $service->preview($q3Start);
+        $this->assertFalse($q3PreviewB['has_drift']);
+        $this->assertSame(2000, $q3PreviewB['carried_commission_krw']);
+        $this->assertCount(1, $q3PreviewB['carried_adjustments']);
+        $this->assertSame($this->secondGroup->id, $q3PreviewB['carried_adjustments'][0]['business_group_id']);
+        $this->assertSame($this->secondBd->id, $q3PreviewB['carried_adjustments'][0]['bd_user_id']);
+        $q4PreviewB = $service->preview($q4Start);
+        $this->assertSame(2000, $q4PreviewB['adjustment_krw']);
+        $this->assertSame(2000, $q4PreviewB['total_commission_krw']);
+        $this->assertSame(2000, (int) $service->visibleDetail((int) $q4->id)['period']->total_commission_krw);
+
+        // Admin sees both rows summing to net 0 and can confirm Q3.
+        $this->actingAs($this->admin);
+        $adminPreviewQ3 = $service->preview($q3Start);
+        $this->assertFalse($adminPreviewQ3['has_drift']);
+        $this->assertSame(0, $adminPreviewQ3['carried_commission_krw']);
+        $this->assertCount(2, $adminPreviewQ3['carried_adjustments']);
+        $service->confirm((int) $q3->id, $this->admin->id, null);
+        $this->assertSame('confirmed', $q3->fresh()->status);
+    }
+
+    public function test_changing_quarter_start_without_preview_or_after_failed_preview_cannot_act_on_previous_quarter(): void
+    {
+        $service = $this->service();
+        $this->reader->orders = [
+            $this->order(8501, 50000, '2026-07-10', $this->firstBd->id),
+        ];
+        $q3 = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+
+        // Changing quarterStart WITHOUT calling preview clears selection and blocks submitReview.
+        $component = Livewire::actingAs($this->admin)
+            ->test(BdQuarterlyCommissionCenter::class)
+            ->set('quarterStart', '2026-07-01')
+            ->set('selectedPeriodId', (int) $q3->id)
+            ->set('quarterStart', '2026-10-01')
+            ->assertSet('selectedPeriodId', null)
+            ->assertSet('previewData', [])
+            ->call('submitReview')
+            ->assertSet('error', __('settlements.bd_commission.errors.period_required'));
+        $this->assertSame('generated', $q3->fresh()->status);
+
+        // Calling preview with an invalid date fails and leaves selection empty.
+        $component->set('selectedPeriodId', (int) $q3->id)
+            ->set('quarterStart', '2026-99-99')
+            ->call('preview')
+            ->assertSet('selectedPeriodId', null)
+            ->assertSet('error', __('settlements.bd_commission.errors.date_invalid'));
+        $this->assertSame('generated', $q3->fresh()->status);
+
+        // Selecting Q3 syncs quarterStart to Q3; changing quarterStart to Q4 clears selection and blocks confirm/carry.
+        $service->review((int) $q3->id, $this->admin->id, null);
+        $this->reader->orders[] = $this->order(8502, 20000, '2026-07-20', $this->firstBd->id);
+        $component->set('quarterStart', '2026-10-01')
+            ->set('selectedPeriodId', (int) $q3->id)
+            ->assertSet('quarterStart', '2026-07-01')
+            ->assertSee('data-test="bd-commission-confirm-button"', false);
+        $this->assertMatchesRegularExpression(
+            '/<button\b(?=[^>]*data-test="bd-commission-confirm-button")(?=[^>]*\sdisabled="disabled")[^>]*>/s',
+            $component->html(),
+        );
+        $component->set('quarterStart', '2026-10-01')
+            ->assertSet('selectedPeriodId', null)
+            ->call('confirm')
+            ->assertSet('error', __('settlements.bd_commission.errors.period_required'))
+            ->set('driftCarryReason', '误操作测试')
+            ->call('carryReviewedDrift')
+            ->assertSet('error', __('settlements.bd_commission.errors.period_required'));
+
+        // Server-side guard also rejects a forged/stale quarterStart + selectedPeriodId mismatch.
+        $forged = new BdQuarterlyCommissionCenter;
+        $forged->quarterStart = '2026-10-01';
+        $forged->selectedPeriodId = (int) $q3->id;
+        $method = new \ReflectionMethod($forged, 'selectedPeriodIdOrFail');
+        try {
+            $method->invoke($forged, $service);
+            $this->fail('Server-side guard must reject mismatched quarterStart and selectedPeriodId.');
+        } catch (DomainException $exception) {
+            $this->assertSame(__('settlements.bd_commission.errors.quarter_mismatch'), $exception->getMessage());
+        }
+        $this->assertSame('reviewed', $q3->fresh()->status);
+        $this->assertSame(0, BdCommissionAdjustment::query()->where('source', 'reviewed_drift_carry')->count());
+    }
+
+    public function test_reviewed_quarter_preview_carry_and_confirm_refreshes_top_summary_and_uses_reviewed_notice(): void
+    {
+        $service = $this->service();
+        $this->reader->orders = [
+            $this->order(8601, 70000, '2026-07-10', $this->firstBd->id),
+        ];
+        $q3 = $service->generate(CarbonImmutable::parse('2026-07-01'), $this->admin->id, null);
+        $service->review((int) $q3->id, $this->admin->id, null);
+
+        // Late order adds 2,000 after review -> top preview banner must use reviewed notice (not regenerate).
+        $this->reader->orders[] = $this->order(8602, 20000, '2026-07-20', $this->firstBd->id);
+
+        $component = Livewire::actingAs($this->admin)
+            ->test(BdQuarterlyCommissionCenter::class)
+            ->set('quarterStart', '2026-07-01')
+            ->call('preview')
+            ->assertSee('data-test="bd-commission-preview-drift"', false)
+            ->assertSee(__('settlements.bd_commission.drift_reviewed_notice', [
+                'stored' => '7,000',
+                'current' => '9,000',
+                'delta' => '2,000',
+            ]))
+            ->assertDontSee('请先重新生成季度提成后再提交审核或确认');
+
+        // Carry drift -> preview refreshes showing carried 2,000 separately.
+        $component->set('driftCarryReason', '审后补录结转')
+            ->call('carryReviewedDrift')
+            ->assertDontSee('data-test="bd-commission-preview-drift"', false)
+            ->assertSee('data-test="bd-commission-preview-carried"', false)
+            ->assertSee('2,000');
+
+        // Confirm without manually clicking preview again -> top summary automatically refreshes to confirmed 7,000!
+        $component->call('confirm')
+            ->assertSet('error', null)
+            ->assertSet('previewData.period_status', 'confirmed')
+            ->assertSet('previewData.total_commission_krw', 7000)
+            ->assertSet('previewData.carried_commission_krw', 2000)
+            ->assertSee('data-test="bd-commission-preview-carried"', false)
+            ->assertSee('7,000')
+            ->assertSee('2,000');
+        $this->assertSame('confirmed', $q3->fresh()->status);
+    }
+
     private function service(): BdQuarterlyCommissionService
     {
         return app(BdQuarterlyCommissionService::class);

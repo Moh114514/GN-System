@@ -21,10 +21,18 @@
     @if ($previewData !== [])
         @if (! empty($previewData['has_drift']))
             <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="bd-commission-preview-drift">
-                {{ __('settlements.bd_commission.drift_preview_notice', [
+                {{ __(($previewData['period_status'] ?? null) === 'reviewed' ? 'settlements.bd_commission.drift_reviewed_notice' : 'settlements.bd_commission.drift_preview_notice', [
                     'stored' => number_format((int) ($previewData['stored_commission_krw'] ?? 0)),
                     'current' => number_format((int) ($previewData['total_commission_krw'] ?? 0)),
                     'delta' => number_format((int) ($previewData['commission_delta_krw'] ?? 0)),
+                ]) }}
+            </div>
+        @endif
+        @if (((int) ($previewData['carried_commission_krw'] ?? 0)) !== 0 || ! empty($previewData['carried_adjustments']))
+            <div class="rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-sm text-teal-900 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-100" data-test="bd-commission-preview-carried">
+                {{ __('settlements.bd_commission.preview_carried_notice', [
+                    'stored' => number_format((int) ($previewData['stored_commission_krw'] ?? 0)),
+                    'carried' => number_format((int) ($previewData['carried_commission_krw'] ?? 0)),
                 ]) }}
             </div>
         @endif
@@ -131,6 +139,7 @@
             @if ($canManageQuarter && $signoffPeriod !== null)
                 @php
                     $hasDetailDrift = ! empty($detailDrift['has_drift']) || $detailDriftError !== null;
+                    $disableSignoff = $hasDetailDrift || ! $quarterMatchesSelection;
                     $carriedRows = $detailDrift['carried_adjustments'] ?? [];
                     $unresolvedDeltas = $detailDrift['unresolved_deltas'] ?? [];
                 @endphp
@@ -164,7 +173,7 @@
                             <p class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{{ __('settlements.bd_commission.carry_drift_title') }}</p>
                             <div class="mt-3 grid gap-3 md:grid-cols-4 md:items-end">
                                 <div class="md:col-span-3"><flux:input wire:model="driftCarryReason" label="{{ __('settlements.bd_commission.carry_drift_reason') }}" /></div>
-                                <div><flux:button wire:click="carryReviewedDrift" variant="primary" data-test="bd-commission-carry-drift-button">{{ __('settlements.bd_commission.carry_drift_button') }}</flux:button></div>
+                                <div><flux:button wire:click="carryReviewedDrift" variant="primary" :disabled="! $quarterMatchesSelection" data-test="bd-commission-carry-drift-button">{{ __('settlements.bd_commission.carry_drift_button') }}</flux:button></div>
                             </div>
                         </div>
                     @endif
@@ -172,8 +181,8 @@
                 <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
                     <span class="text-xs text-zinc-500" data-test="bd-commission-signoff-target">{{ __('settlements.bd_commission.signoff_target', ['start' => $signoffPeriod->quarter_start->format('Y-m-d'), 'end' => $signoffPeriod->quarter_end->format('Y-m-d'), 'total' => number_format((int) $signoffPeriod->total_commission_krw)]) }}</span>
                     <div class="flex flex-wrap justify-end gap-2">
-                        @if ($signoffPeriod->status === 'generated')<flux:button wire:click="submitReview" :disabled="$hasDetailDrift" data-test="bd-commission-review-button">{{ __('settlements.bd_commission.review') }}</flux:button>@endif
-                        @if ($signoffPeriod->status === 'reviewed')<flux:button wire:click="confirm" variant="primary" :disabled="$hasDetailDrift" data-test="bd-commission-confirm-button">{{ __('settlements.bd_commission.confirm') }}</flux:button>@endif
+                        @if ($signoffPeriod->status === 'generated')<flux:button wire:click="submitReview" :disabled="$disableSignoff" data-test="bd-commission-review-button">{{ __('settlements.bd_commission.review') }}</flux:button>@endif
+                        @if ($signoffPeriod->status === 'reviewed')<flux:button wire:click="confirm" variant="primary" :disabled="$disableSignoff" data-test="bd-commission-confirm-button">{{ __('settlements.bd_commission.confirm') }}</flux:button>@endif
                     </div>
                 </div>
             @endif
