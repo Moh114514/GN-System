@@ -191,6 +191,20 @@
                         </dl>
                         <p class="mt-4 text-xs text-zinc-500">{{ __('orders.detail.promotion_snapshot_description') }}</p>
                         @include('livewire.orders._commission-corrections', ['corrections' => $corrections])
+                        @if (($financial['late_cases'] ?? []) !== [])
+                            <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="late-case-notice">
+                                <h4 class="font-semibold">{{ __('orders.detail.late_case_notice_title') }}</h4>
+                                <ul class="mt-2 space-y-1">
+                                    @foreach ($financial['late_cases'] as $lateCase)
+                                        <li data-test="late-case-item">
+                                            <a class="font-semibold underline" href="{{ route('settlements.late.show', $lateCase['id']) }}" wire:navigate>#{{ $lateCase['id'] }}</a>
+                                            · <span data-test="late-case-progress">{{ ($lateCase['posting_progress'] ?? null) !== null ? __($lateCase['posting_progress']['label_key']) : __('settlements.late.statuses.'.$lateCase['derived_status']) }}</span>
+                                            · ₩{{ number_format((int) $lateCase['confirmed_commission_krw']) }}
+                                        </li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endif
                     @else
                         <p class="mt-4 text-sm text-zinc-500">{{ __('orders.detail.no_promotion_snapshot') }}</p>
                     @endif

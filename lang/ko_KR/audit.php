@@ -3,7 +3,12 @@
 return [
     'legacy_original' => '과거 원문 기록',
     'index' => [
-        'back' => '사용자 관리로 돌아가기', 'eyebrow' => '설정 센터 · 보안 감사', 'title' => '전역 감사 로그', 'description' => '마스킹된 허용 필드만 표시하며 비밀번호, 토큰, 이메일, 연락처 또는 전체 IP 주소는 표시하지 않습니다.',
+        'back' => '사용자 관리로 돌아가기',
+        'back_to_notifications' => '알림 설정으로 돌아가기',
+        'back_to_configuration' => '설정 센터로 돌아가기',
+        'back_to_dashboard' => '개요로 돌아가기',
+        'back_to_access' => '업무 접근으로 돌아가기',
+        'eyebrow' => '설정 센터 · 보안 감사', 'title' => '전역 감사 로그', 'description' => '마스킹된 허용 필드만 표시하며 비밀번호, 토큰, 이메일, 연락처 또는 전체 IP 주소는 표시하지 않습니다.',
         'date' => '날짜', 'causer' => '작업자', 'target_user' => '대상 사용자', 'module' => '모듈', 'action' => '작업', 'per_page' => '페이지당', 'all_causers' => '모든 작업자', 'all_target_users' => '모든 대상 사용자', 'all_modules' => '모든 모듈', 'all_actions' => '모든 작업', 'per_page_count' => ':count개', 'clear_filters' => '필터 지우기',
         'table' => ['time' => '시간', 'causer' => '작업자', 'target_user' => '대상 사용자', 'module' => '모듈', 'action' => '작업', 'description' => '설명', 'properties' => '허용 속성'], 'system' => '시스템', 'empty' => '조건에 맞는 감사 기록이 없습니다.',
     ],

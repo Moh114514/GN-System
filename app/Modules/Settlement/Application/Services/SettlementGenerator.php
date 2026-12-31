@@ -6,7 +6,6 @@ use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Modules\Auth\Application\Contracts\PermissionChecker;
 use App\Modules\Settlement\Domain\SettlementDueDate;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
-use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Carbon\CarbonImmutable;
 use DomainException;
@@ -19,6 +18,7 @@ final readonly class SettlementGenerator
     public function __construct(
         private SettlementCalculationService $calculation,
         private SettlementRunSummaryUpdater $summary,
+        private SettlementWriteSupport $support,
     ) {}
 
     /** Generate the settlement represented by one run member. */
@@ -58,7 +58,32 @@ final readonly class SettlementGenerator
                 || $settlement->settlement_run_id === null) {
                 throw new DomainException(__('settlements.toasts.regeneration_unavailable'));
             }
-            $this->generateAuthorized((string) $settlement->settlement_run_id, (int) $settlement->agent_id);
+            $member = SettlementRunMember::query()
+                ->where('settlement_run_id', $settlement->settlement_run_id)
+                ->where('agent_id', $settlement->agent_id)
+                ->lockForUpdate()
+                ->first();
+            if ($member === null || ! in_array($member->outcome, ['pending', 'generated'], true)) {
+                throw new DomainException(__('settlements.toasts.regeneration_unavailable'));
+            }
+            if ($member->settlement_id !== null && (int) $member->settlement_id !== (int) $settlement->id) {
+                throw new DomainException(__('settlements.toasts.regeneration_unavailable'));
+            }
+            $run = $member->run()->firstOrFail();
+            if ($run->period_start->toDateString() !== $settlement->period_start->toDateString()
+                || $run->period_end->toDateString() !== $settlement->period_end->toDateString()) {
+                throw new DomainException(__('settlements.toasts.regeneration_unavailable'));
+            }
+            if ($member->outcome === 'generated') {
+                $member->update([
+                    'settlement_id' => null,
+                    'outcome' => 'pending',
+                    'error_message_key' => null,
+                    'error_parameters' => null,
+                    'processed_at' => null,
+                ]);
+            }
+            $this->generateAuthorized((string) $member->id, null);
         });
     }
 
@@ -120,8 +145,12 @@ final readonly class SettlementGenerator
             $orders = $calculation['orders'];
             $commissions = $calculation['commissions'];
             $adjustments = $calculation['adjustments'];
-            $totalConsumption = $calculation['total_consumption_krw'];
-            $totalCommission = $calculation['total_commission_krw'];
+            $totalConsumption = (int) $calculation['total_consumption_krw'];
+            $totalCommission = (int) $calculation['total_commission_krw'];
+            $orderIds = array_values(array_map(static fn ($order): int => (int) $order->orderId, $orders));
+            $this->support->assertOrdersNotOccupied((int) $member->agent_id, $orderIds, $existing?->id === null ? null : (int) $existing->id);
+
+            $now = now();
             $settlement = Settlement::query()->updateOrCreate(
                 ['agent_id' => $member->agent_id, 'period_start' => $periodStart, 'period_end' => $periodEnd],
                 [
@@ -132,22 +161,16 @@ final readonly class SettlementGenerator
                     'payout_amount_cny_fen' => 0,
                     'status' => 'pending_review',
                     'generation_status' => 'generated',
-                    'generated_at' => now(),
+                    'generated_at' => $now,
                     'item_count' => $calculation['item_count'],
                     'snapshot' => [
                         'source' => 'phase_five_generation',
                         'agent' => ['id' => $agent->id, 'code' => $agent->code, 'name' => $agent->name],
                         'policy_system_id' => $agent->policySystemId,
                         'policy_grade' => ['id' => $agent->currentGradeId, 'name' => $agent->currentGradeName],
-                        'generated_at' => now()->toIso8601String(),
+                        'generated_at' => $now->toIso8601String(),
                         'adjustment_count' => $adjustments->count(),
-                        'adjustments' => $adjustments->map(static fn (SettlementAdjustment $adjustment): array => [
-                            'id' => (int) $adjustment->id,
-                            'key' => (string) $adjustment->adjustment_key,
-                            'consumption_delta_krw' => (int) $adjustment->consumption_delta_krw,
-                            'commission_delta_krw' => (int) $adjustment->commission_delta_krw,
-                            'reason' => (string) $adjustment->reason,
-                        ])->all(),
+                        'adjustments' => $this->support->adjustmentFacts($adjustments),
                     ],
                     'reviewed_by' => null,
                     'reviewed_at' => null,
@@ -155,34 +178,29 @@ final readonly class SettlementGenerator
                 ],
             );
             if ($adjustments->isNotEmpty()) {
-                SettlementAdjustment::query()
-                    ->whereKey($adjustments->modelKeys())
-                    ->update(['target_settlement_id' => $settlement->id]);
+                SettlementAdjustmentEligibility::claimForSettlement($settlement, $adjustments);
             }
-            $this->updateCarryForward($settlement, $totalCommission, $periodEnd);
-            DB::table('settlement_items')->where('settlement_id', $settlement->id)->delete();
-            foreach ($orders as $order) {
-                $commission = $commissions[$order->orderId];
-                DB::table('settlement_items')->insert([
-                    'settlement_id' => $settlement->id,
-                    'order_commission_id' => $commission->id,
-                    'consumption_krw' => $order->amountKrw,
-                    'commission_krw' => $commission->amount_krw,
-                    'rule_snapshot' => json_encode([
-                        ...$commission->rule_snapshot,
-                        'order' => ['id' => $order->orderId, 'customer_id' => $order->customerId, 'project_name' => $order->projectName, 'occurred_on' => $order->completedOn->toDateString(), 'completed_on' => $order->completedOn->toDateString()],
-                    ], JSON_THROW_ON_ERROR),
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            }
+            $this->support->updateCarryForward($settlement, $totalCommission, $periodEnd);
+            $this->support->replaceItems(
+                $settlement,
+                array_map(static fn ($order): array => [
+                    'order_id' => (int) $order->orderId,
+                    'customer_id' => (int) $order->customerId,
+                    'project_name' => (string) $order->projectName,
+                    'amount_krw' => (int) $order->amountKrw,
+                    'occurred_on' => $order->completedOn->toDateString(),
+                    'completed_on' => $order->completedOn->toDateString(),
+                ], $orders),
+                $commissions,
+                $now,
+            );
 
             $member->update([
                 'settlement_id' => $settlement->id,
                 'outcome' => 'generated',
                 'error_message_key' => null,
                 'error_parameters' => null,
-                'processed_at' => now(),
+                'processed_at' => $now,
             ]);
             $this->summary->update($run);
             $generated = true;
@@ -191,55 +209,6 @@ final readonly class SettlementGenerator
         if ($generated) {
             app(ReportDataVersion::class)->bumpAfterCommit();
         }
-    }
-
-    private function updateCarryForward(Settlement $settlement, int $netCommission, CarbonImmutable $periodEnd): void
-    {
-        $key = 'carry:settlement:'.$settlement->id;
-        $carry = SettlementAdjustment::query()->where('adjustment_key', $key)->lockForUpdate()->first();
-        $nextPeriodStart = $periodEnd->addDay()->startOfMonth()->toDateString();
-        if ($carry !== null) {
-            $target = $carry->target_settlement_id === null
-                ? null
-                : Settlement::query()->lockForUpdate()->find($carry->target_settlement_id);
-            $expectedCarry = min(0, $netCommission);
-            if ($target !== null && ! in_array($target->status, ['pending_review', 'rejected'], true)
-                && (int) $carry->commission_delta_krw !== $expectedCarry) {
-                throw new DomainException(__('settlements.errors.carry_forward_target_locked'));
-            }
-            if ((int) $carry->commission_delta_krw !== $expectedCarry
-                || $carry->eligible_period_start->toDateString() !== $nextPeriodStart) {
-                $carry->update([
-                    'commission_delta_krw' => $expectedCarry,
-                    'eligible_period_start' => $nextPeriodStart,
-                    'snapshot' => [...(array) $carry->snapshot, 'balance_krw' => $expectedCarry],
-                ]);
-            }
-
-            return;
-        }
-        if ($netCommission >= 0) {
-            return;
-        }
-
-        SettlementAdjustment::query()->create([
-            'agent_id' => $settlement->agent_id,
-            'source_order_id' => null,
-            'order_commission_id' => null,
-            'original_settlement_id' => $settlement->id,
-            'target_settlement_id' => null,
-            'adjustment_key' => $key,
-            'eligible_period_start' => $nextPeriodStart,
-            'consumption_delta_krw' => 0,
-            'commission_delta_krw' => $netCommission,
-            'reason' => __('settlements.adjustments.negative_balance_carry'),
-            'created_by' => null,
-            'snapshot' => [
-                'source' => 'negative_balance_carry',
-                'source_settlement_id' => (int) $settlement->id,
-                'balance_krw' => $netCommission,
-            ],
-        ]);
     }
 
     /** Supports the pre-member API during the compatibility window. */

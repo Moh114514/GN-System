@@ -13,30 +13,61 @@
         </span>
     </div>
 
+    @php
+        $canViewReminders = (bool) ($overview['can_view_reminders'] ?? false);
+    @endphp
     <div class="grid gap-4 md:grid-cols-2">
-        <a class="crm-card block transition hover:border-teal-300" href="{{ route('reminders.index') }}" wire:navigate>
+        @if ($canViewReminders)
+            <a class="crm-card block transition hover:border-teal-300" href="{{ route('reminders.index') }}" wire:navigate data-test="customer-overview-pending-followups">
+        @else
+            <div class="crm-card block" data-test="customer-overview-pending-followups">
+        @endif
             <div class="flex items-center justify-between gap-3">
                 <span class="text-sm font-medium text-zinc-500 dark:text-zinc-400">{{ __('customers.overview.pending_followups') }}</span>
-                <span class="crm-pill tone-amber">{{ __('customers.overview.view_all') }}</span>
+                @if ($canViewReminders)
+                    <span class="crm-pill tone-amber">{{ __('customers.overview.view_all') }}</span>
+                @endif
             </div>
-            <strong class="mt-3 block text-3xl font-semibold text-zinc-900 dark:text-zinc-50">{{ number_format($overview['pending_reminders']) }}</strong>
-        </a>
-        <a class="crm-card block transition hover:border-teal-300" href="{{ route('reminders.index') }}" wire:navigate>
+            @if ($canViewReminders)
+                <strong class="mt-3 block text-3xl font-semibold text-zinc-900 dark:text-zinc-50">{{ number_format((int) $overview['pending_reminders']) }}</strong>
+            @else
+                <p class="mt-3 text-sm text-zinc-500 dark:text-zinc-400" data-test="customer-overview-reminders-no-permission">{{ __('customers.overview.no_reminder_permission') }}</p>
+            @endif
+        @if ($canViewReminders)
+            </a>
+        @else
+            </div>
+        @endif
+        @if ($canViewReminders)
+            <a class="crm-card block transition hover:border-teal-300" href="{{ route('reminders.index') }}" wire:navigate data-test="customer-overview-today-tasks">
+        @else
+            <div class="crm-card block" data-test="customer-overview-today-tasks">
+        @endif
             <div class="flex items-center justify-between gap-3">
                 <span class="text-sm font-medium text-zinc-500 dark:text-zinc-400">{{ __('customers.overview.today_tasks') }}</span>
-                <span class="crm-pill tone-red">{{ count($overview['today_tasks']) }}</span>
+                @if ($canViewReminders)
+                    <span class="crm-pill tone-red">{{ count($overview['today_tasks']) }}</span>
+                @endif
             </div>
             <div class="mt-3 space-y-2">
-                @forelse ($overview['today_tasks'] as $task)
-                    <div class="flex items-center gap-2 text-sm">
-                        <time class="crm-number text-zinc-500">{{ $task['time'] }}</time>
-                        <span class="truncate font-medium">{{ $task['customer_name'] }} · {{ $task['title'] }}</span>
-                    </div>
-                @empty
-                    <span class="text-sm text-zinc-500">{{ __('customers.overview.no_tasks') }}</span>
-                @endforelse
+                @if ($canViewReminders)
+                    @forelse ($overview['today_tasks'] as $task)
+                        <div class="flex items-center gap-2 text-sm">
+                            <time class="crm-number text-zinc-500">{{ $task['time'] }}</time>
+                            <span class="truncate font-medium">{{ $task['customer_name'] }} · {{ $task['title'] }}</span>
+                        </div>
+                    @empty
+                        <span class="text-sm text-zinc-500">{{ __('customers.overview.no_tasks') }}</span>
+                    @endforelse
+                @else
+                    <p class="text-sm text-zinc-500 dark:text-zinc-400" data-test="customer-overview-reminders-no-permission">{{ __('customers.overview.no_reminder_permission') }}</p>
+                @endif
             </div>
-        </a>
+        @if ($canViewReminders)
+            </a>
+        @else
+            </div>
+        @endif
     </div>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">

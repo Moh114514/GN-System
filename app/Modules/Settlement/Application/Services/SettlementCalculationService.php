@@ -11,6 +11,7 @@ use App\Modules\Settlement\Application\Exceptions\StructuredSettlementFailure;
 use App\Modules\Settlement\Infrastructure\Models\OrderCommission;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
+use App\Modules\Settlement\Infrastructure\Models\SettlementLateCase;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -24,16 +25,29 @@ final readonly class SettlementCalculationService
     /** @return array<int, int> */
     public function eligibleAgentIds(CarbonImmutable $periodStart, CarbonImmutable $periodEnd): array
     {
+        $pendingLateAgentIds = SettlementLateCase::query()
+            ->where('status', 'awaiting_target')
+            ->whereDate('source_period_end', '<', $periodStart)
+            ->pluck('agent_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
         $ids = array_values(array_unique([
             ...$this->agents->eligibleForPeriod($periodStart, $periodEnd),
             ...SettlementAdjustment::query()
                 ->whereDate('eligible_period_start', '<=', $periodStart)
                 ->where(function ($query) use ($periodStart, $periodEnd): void {
-                    $query->whereNull('target_settlement_id')->orWhereIn('target_settlement_id',
-                        Settlement::query()->select('id')
-                            ->whereDate('period_start', $periodStart)->whereDate('period_end', $periodEnd));
+                    $periodSettlementIds = Settlement::query()->select('id')
+                        ->whereDate('period_start', $periodStart)->whereDate('period_end', $periodEnd);
+                    $query->where(function ($unclaimed): void {
+                        $unclaimed->whereNull('target_settlement_id')->whereNull('reserved_target_settlement_id');
+                    })->orWhereIn('target_settlement_id', $periodSettlementIds)
+                        ->orWhere(function ($reserved) use ($periodSettlementIds): void {
+                            $reserved->whereNull('target_settlement_id')
+                                ->whereIn('reserved_target_settlement_id', $periodSettlementIds);
+                        });
                 })
                 ->pluck('agent_id')->map(static fn ($id): int => (int) $id)->all(),
+            ...$pendingLateAgentIds,
         ]));
         sort($ids);
 
@@ -127,15 +141,12 @@ final readonly class SettlementCalculationService
 
         $settlementId = Settlement::query()->where('agent_id', $agentId)
             ->whereDate('period_start', $periodStart)->whereDate('period_end', $periodEnd)->value('id');
-        $adjustments = SettlementAdjustment::query()
-            ->where('agent_id', $agentId)
-            ->whereDate('eligible_period_start', '<=', $periodStart)
-            ->where(function ($query) use ($settlementId): void {
-                $query->whereNull('target_settlement_id');
-                if ($settlementId !== null) {
-                    $query->orWhere('target_settlement_id', $settlementId);
-                }
-            })
+        $adjustments = SettlementAdjustmentEligibility::claimable(
+            SettlementAdjustment::query(),
+            $agentId,
+            $periodStart,
+            $settlementId === null ? null : (int) $settlementId,
+        )
             ->orderBy('id')
             ->when($lockAdjustments, fn ($query) => $query->lockForUpdate())
             ->get();

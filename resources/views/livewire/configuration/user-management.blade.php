@@ -9,7 +9,7 @@
             <h2 class="mt-1 text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('config.user_management.title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('config.user_management.description') }}</p>
         </div>
-        @if (auth()->user()->isSuperAdmin())
+        @if (auth()->user()->hasPermission('audit.view'))
             <a href="{{ route('audit-logs.index') }}" class="inline-flex items-center gap-1 text-sm font-semibold text-teal-700 hover:underline dark:text-teal-300" wire:navigate>
                 {{ __('config.user_management.audit_link') }}
                 <flux:icon.arrow-right class="size-4" aria-hidden="true" />

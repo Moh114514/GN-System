@@ -1,5 +1,29 @@
 # GN-System CRM
 
+## 2026-12-29 服务器运行 v0.10.0，最新分支 PR #90 草稿已推送
+
+用户于 2026-12-29 确认服务器当前运行 `v0.10.0`；本轮未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。`main` 为 `fdaabe4`（`v0.10.0-rc.1` 与 `v0.10.0` 均指向该提交），`develop` 为 `2838a4f`，`v0.9.2`/`v0.9.2-rc.1` 指向 `8b4b043`。
+
+最新开发分支 `feature/settlement-reconciliation-late-settlement` 的 `becad9d` 已推送并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；提交前本地 `composer ci:check`（1075 passed / 19,995 assertions）与 `vite build` 通过，GitHub Actions [run 52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci` 与 `production-images` 成功。该分支包含月结核对批量更新、受控补结与 R01–R16 修复，**未部署到 UAT/Production**，服务器 `v0.10.0` 不包含这些改动；第二期写入开关默认关闭。详细规则见 [ADR-0018](docs/adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)，完整状态、验证与未验证项见[项目状态](docs/project-status.md)顶部。
+
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `main` / `fdaabe4`，新增月结核对与更新、
+已结清漏单核查，以及受治理且默认关闭的补结写入；详细规则见 [ADR-0018](docs/adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)
+和 [Phase 5 月结文档](docs/modules/phase-five-settlement-reminder.md)，完整状态、测试结果与未验证项见
+[项目状态](docs/project-status.md)顶部。
+
+- **第一期（可用）**：月结中心新增“检查并更新”和“已结清漏单核查与补结”入口、只读周期核对、新旧金额与逐单差异/
+  调整/下游影响、短期预览凭证、持久化操作项与队列执行、逐项结果与重试、批量刷新、补生成/补关联、历史导入草稿刷新、
+  已审核受控回退指引、已结清漏单候选只读清单与 CSV 导出；保留原生成防重、单张刷新、审批与结清流程。新增付款/预留
+  统一资格谓词、订单/账单/补结占用阻断、下游负结转锁定失败关闭及批次汇总同步（不重复通知）。
+- **第二期（写入默认关闭）**：漏单个案提交/复核/退回、线下全额已付结案、目标账单明确选择、补结入账、修订追加与撤销/冲正、
+  不可变事件历史、`late_order`/`late_reversal` 调整与稳定防重键、目标已结清后的后续调整；由 `SETTLEMENT_LATE_WRITE_ENABLED`
+  （默认 `false`）控制，关闭时只读核查和已有记录仍可用。
+- 新增 2 个 migration 与 7 个权限键（`settlements.refresh.batch`、`settlements.runs.supplement`、
+  `settlements.reconciliation.export`、`settlements.late.submit/review/post/reverse`），不默认授予旧普通角色；
+  中韩文案同步。**UAT/Production 未操作、未部署、未迁移、未验收**；本机自动化与浏览器验收结果不代表目标环境已验证。
+
 ## 2026-12-26 订单操作异常重试与财务预览一致性修复（第七轮，本机分支，未发布）
 
 本机分支 `feature/order-lifecycle-date-consistency` 在第六轮基础上完成第七轮（缺陷修复，不新增业务功能、不新增 ADR/迁移/环境变量/权限键/依赖）：详细门禁、提交/CI 与环境状态见[项目状态](docs/project-status.md)顶部，决策补充见 [ADR-0017](docs/adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
@@ -444,6 +468,7 @@ Sentry DSN、钉钉 Webhook/Secret 或云存储凭据。模板已包含 PostgreS
 订单生命周期恢复开关 `ORDER_LIFECYCLE_RECOVERY_ENABLED` 与
 `ORDER_LIFECYCLE_COMBINED_ACTIONS_ENABLED` 在 `.env.example`、`.env.testing.example`、`.env.uat.example`、`.env.production.example` 四套模板中默认 `false`；开启/回退步骤见
 [上线手册](docs/operations/order-lifecycle-date-rollout.md)。
+月结核对/漏单补结开关 `SETTLEMENT_LATE_WRITE_ENABLED` 在 `.env.example`、`.env.testing.example`、`.env.uat.example`、`.env.production.example` 四套模板中默认 `false`；第二期写入须在业务规则确认后按环境显式开启，关闭只读核查仍可用。预览有效期与超时可选配置为 `SETTLEMENT_PREVIEW_TTL_MINUTES`（默认 30）和 `SETTLEMENT_OPERATION_ITEM_TIMEOUT_MINUTES`（默认 15）。
 本地和 UAT 模板默认开启 `APP_IMPERSONATION_ENABLED`，允许超级管理员在网页中以启用且已接受邀请的 BD/客服用户身份测试权限；Production 模板明确关闭，代码还会按 `APP_DEPLOYMENT_ENV=production` 硬关闭。该功能只保存会话中的真实账号和目标账号 ID，不修改任何用户角色或权限数据。
 
 ## 分支规范

@@ -36,6 +36,8 @@ class BdQuarterlyCommissionCenter extends Component
 
     public string $adjustmentReason = '';
 
+    public string $driftCarryReason = '';
+
     /** @var array<string, mixed> */
     public array $previewData = [];
 
@@ -47,11 +49,28 @@ class BdQuarterlyCommissionCenter extends Component
         $this->ruleEffectiveFrom = CarbonImmutable::now('Asia/Shanghai')->startOfQuarter()->toDateString();
     }
 
+    public function updatedQuarterStart(): void
+    {
+        $this->previewData = [];
+        $this->selectedPeriodId = null;
+        $this->selectedBdUserId = '';
+        $this->selectedMonth = '';
+        $this->driftCarryReason = '';
+        $this->error = null;
+    }
+
     public function preview(BdQuarterlyCommissionService $service): void
     {
+        $this->previewData = [];
+        $this->selectedPeriodId = null;
+        $this->selectedBdUserId = '';
+        $this->selectedMonth = '';
+        $this->driftCarryReason = '';
+
         $this->run(function () use ($service): void {
-            $this->previewData = $service->preview($this->date($this->quarterStart));
-            $this->selectedPeriodId = $this->selectedPeriodId ?? $this->periodId($service);
+            $quarterDate = $this->date($this->quarterStart);
+            $this->previewData = $service->preview($quarterDate);
+            $this->selectedPeriodId = $this->periodIdForDate($service, $quarterDate);
         });
     }
 
@@ -59,6 +78,38 @@ class BdQuarterlyCommissionCenter extends Component
     {
         $this->selectedBdUserId = '';
         $this->selectedMonth = '';
+        $this->driftCarryReason = '';
+
+        if ($this->selectedPeriodId === null) {
+            return;
+        }
+
+        $period = app(BdQuarterlyCommissionService::class)
+            ->visiblePeriods()
+            ->firstWhere('id', $this->selectedPeriodId);
+        if ($period !== null) {
+            $periodStart = $period->quarter_start->format('Y-m-d');
+            $this->quarterStart = $periodStart;
+            if (($this->previewData['period_start'] ?? null) !== $periodStart) {
+                $this->previewData = [];
+            }
+        }
+    }
+
+    public function carryReviewedDrift(BdQuarterlyCommissionService $service): void
+    {
+        $this->run(function () use ($service): void {
+            $service->carryReviewedDriftToNextQuarter(
+                $this->selectedPeriodIdOrFail($service),
+                $this->driftCarryReason,
+                $this->user()->id,
+                request()->ip(),
+            );
+            $this->driftCarryReason = '';
+            if ($this->previewData !== []) {
+                $this->previewData = $service->preview($this->date($this->quarterStart));
+            }
+        });
     }
 
     public function generate(BdQuarterlyCommissionService $service): void
@@ -75,6 +126,9 @@ class BdQuarterlyCommissionCenter extends Component
     {
         $this->run(function () use ($service): void {
             $service->review($this->selectedPeriodIdOrFail($service), $this->user()->id, request()->ip());
+            if ($this->previewData !== []) {
+                $this->previewData = $service->preview($this->date($this->quarterStart));
+            }
         });
     }
 
@@ -82,6 +136,9 @@ class BdQuarterlyCommissionCenter extends Component
     {
         $this->run(function () use ($service): void {
             $service->confirm($this->selectedPeriodIdOrFail($service), $this->user()->id, request()->ip());
+            if ($this->previewData !== []) {
+                $this->previewData = $service->preview($this->date($this->quarterStart));
+            }
         });
     }
 
@@ -114,6 +171,9 @@ class BdQuarterlyCommissionCenter extends Component
             );
             $this->adjustmentAmountKrw = '';
             $this->adjustmentReason = '';
+            if ($this->previewData !== []) {
+                $this->previewData = $service->preview($this->date($this->quarterStart));
+            }
         });
     }
 
@@ -168,9 +228,34 @@ class BdQuarterlyCommissionCenter extends Component
             ->sortBy([['month', 'asc'], ['bd_name', 'asc']])
             ->values();
 
+        $canManageQuarter = $access->isSuperAdmin();
+        $signoffPeriod = $fullDetail['period'] ?? null;
+        $quarterMatchesSelection = false;
+        if ($signoffPeriod !== null) {
+            try {
+                $expectedStart = $service->quarter($this->date($this->quarterStart))['start']->toDateString();
+                $quarterMatchesSelection = $signoffPeriod->quarter_start->format('Y-m-d') === $expectedStart;
+            } catch (DomainException) {
+                $quarterMatchesSelection = false;
+            }
+        }
+        $detailDrift = null;
+        $detailDriftError = null;
+        if ($signoffPeriod !== null && $canManageQuarter && in_array((string) $signoffPeriod->status, ['generated', 'reviewed', 'confirmed'], true)) {
+            try {
+                $detailDrift = $service->driftForPeriod($signoffPeriod);
+            } catch (DomainException $exception) {
+                $detailDriftError = $exception->getMessage();
+            }
+        }
+
         return view('livewire.settlements.bd-quarterly-commission-center', [
             'periods' => $periods,
             'detail' => $detail,
+            'signoffPeriod' => $signoffPeriod,
+            'quarterMatchesSelection' => $quarterMatchesSelection,
+            'detailDrift' => $detailDrift,
+            'detailDriftError' => $detailDriftError,
             'rules' => $canManageRules ? $service->rules() : collect(),
             'users' => $canManageRules ? $service->eligibleBdUsers() : [],
             'availableBdUsers' => $availableBdUsers,
@@ -179,7 +264,7 @@ class BdQuarterlyCommissionCenter extends Component
             'monthlyPerformance' => $monthlyPerformance,
             'canFilterBd' => $canFilterBd,
             'canManageRules' => $canManageRules,
-            'canManageQuarter' => $access->isSuperAdmin(),
+            'canManageQuarter' => $canManageQuarter,
             'canPreview' => $canPreview,
             'canExportBdCommissions' => $access->allows('bd_commissions.export'),
         ])->title(__('settlements.bd_commission.title'));
@@ -210,24 +295,27 @@ class BdQuarterlyCommissionCenter extends Component
         return $date;
     }
 
-    private function periodId(BdQuarterlyCommissionService $service): ?int
+    private function periodIdForDate(BdQuarterlyCommissionService $service, CarbonImmutable $date): ?int
     {
-        $period = $service->visiblePeriods()->first(fn ($period): bool => $period->quarter_start->format('Y-m-d') === $this->quarterStart);
+        $targetStart = $service->quarter($date)['start']->toDateString();
+        $period = $service->visiblePeriods()->first(fn ($period): bool => $period->quarter_start->format('Y-m-d') === $targetStart);
 
         return $period?->id === null ? null : (int) $period->id;
     }
 
     private function selectedPeriodIdOrFail(BdQuarterlyCommissionService $service): int
     {
-        if ($this->selectedPeriodId !== null) {
-            return $this->selectedPeriodId;
-        }
-        $id = $this->periodId($service);
-        if ($id === null) {
+        if ($this->selectedPeriodId === null) {
             throw new DomainException(__('settlements.bd_commission.errors.period_required'));
         }
+        $quarterDate = $this->date($this->quarterStart);
+        $expectedStart = $service->quarter($quarterDate)['start']->toDateString();
+        $period = $service->visiblePeriods()->firstWhere('id', $this->selectedPeriodId);
+        if ($period === null || $period->quarter_start->format('Y-m-d') !== $expectedStart) {
+            throw new DomainException(__('settlements.bd_commission.errors.quarter_mismatch'));
+        }
 
-        return $id;
+        return (int) $period->id;
     }
 
     private function user(): User

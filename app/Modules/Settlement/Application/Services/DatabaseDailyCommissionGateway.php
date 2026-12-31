@@ -134,6 +134,7 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
             if (DB::table('settlement_items')->where('order_commission_id', $commission->id)->exists()) {
                 throw new DomainException(__('settlements.errors.order_in_settlement'));
             }
+            $this->assertNoLockedLateCase($data->orderId, (int) $commission->id);
 
             $snapshot = $this->validatedSnapshot(
                 $commission,
@@ -577,6 +578,23 @@ final readonly class DatabaseDailyCommissionGateway implements DailyCommissionGa
 
         if ($hasItems || $hasAdjustments) {
             throw new DomainException(__('settlements.errors.order_in_settlement'));
+        }
+        $this->assertNoLockedLateCase($orderId, $orderCommissionId);
+    }
+
+    private function assertNoLockedLateCase(int $orderId, ?int $orderCommissionId): void
+    {
+        $exists = DB::table('settlement_late_cases')
+            ->where(function ($query) use ($orderId, $orderCommissionId): void {
+                $query->where('source_order_id', $orderId);
+                if ($orderCommissionId !== null) {
+                    $query->orWhere('order_commission_id', $orderCommissionId);
+                }
+            })
+            ->whereIn('status', ['awaiting_target', 'posted', 'offline_paid'])
+            ->exists();
+        if ($exists) {
+            throw new DomainException(__('settlements.late.errors.order_locked'));
         }
     }
 

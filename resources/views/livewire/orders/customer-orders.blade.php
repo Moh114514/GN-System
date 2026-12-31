@@ -1,5 +1,6 @@
 <div class="mx-auto max-w-6xl space-y-6">
-    <x-page-back :href="route('customers.show', $customerId)" :label="__('orders.customer.back')" />
+    @php($backHref = ($context['customer']['source_type'] ?? 'agent') === 'direct' ? route('direct-customers.show', $customerId) : route('customers.show', $customerId))
+    <x-page-back :href="$backHref" :label="__('orders.customer.back')" />
 
     <section class="crm-section-header">
         <div>

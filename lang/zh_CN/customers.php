@@ -98,6 +98,7 @@ return [
         'view_all' => '查看全部',
         'updated_at' => '更新于',
         'no_tasks' => '今天没有待办提醒。',
+        'no_reminder_permission' => '当前账号无权查看主动提醒，相关任务统计未展示。',
         'no_customers' => '尚无客户记录。',
         'columns' => [
             'customer' => '客户',

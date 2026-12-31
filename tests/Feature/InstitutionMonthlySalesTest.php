@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Agent\Infrastructure\Models\Agent;
 use App\Modules\Agent\Infrastructure\Models\AgentBusinessGroupAssignment;
 use App\Modules\Agent\Infrastructure\Models\AgentTypeCode;
+use App\Modules\Auth\Application\Contracts\PermissionManagementGateway;
 use App\Modules\Auth\Domain\UserRole;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroup;
 use App\Modules\Auth\Infrastructure\Models\BusinessGroupMembership;
@@ -18,6 +19,7 @@ use App\Modules\Report\Application\Services\InstitutionMonthlySalesDetailService
 use App\Modules\Report\Application\Services\InstitutionMonthlySalesService;
 use App\Modules\Report\Application\Services\ReportExportManager;
 use App\Modules\Report\Presentation\Livewire\InstitutionMonthlySales;
+use App\Modules\Report\Presentation\Livewire\InstitutionMonthlySalesDetail;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PhaseTwoReferenceDataSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -625,6 +627,143 @@ class InstitutionMonthlySalesTest extends TestCase
                 route('reports.institution-sales.show', ['institution' => $this->institutionA->id, 'month' => '2026-07']),
                 false,
             );
+    }
+
+    public function test_institution_detail_pagination_switches_rows_on_next_and_previous_page(): void
+    {
+        $customer = $this->customer('分页客户');
+        for ($day = 1; $day <= 21; $day++) {
+            $this->order(
+                $customer,
+                $this->institutionA,
+                $day * 10000,
+                sprintf('2026-08-%02d', $day),
+                'completed',
+                'active',
+            );
+        }
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(InstitutionMonthlySalesDetail::class, [
+            'institution' => $this->institutionA->id,
+            'month' => '2026-08',
+        ])
+            ->assertSet('page', 1)
+            ->assertSee('2026-08-21')
+            ->assertDontSee('2026-08-01');
+
+        $component->call('nextPage')
+            ->assertSet('page', 2)
+            ->assertSee('2026-08-01')
+            ->assertDontSee('2026-08-21');
+
+        $component->call('previousPage')
+            ->assertSet('page', 1)
+            ->assertSee('2026-08-21')
+            ->assertDontSee('2026-08-01');
+    }
+
+    public function test_gn_89_institution_sales_list_gates_detail_links_and_export_buttons_by_permission(): void
+    {
+        Storage::fake('local');
+        $customer = $this->customer('机构列表权限客户');
+        $this->order($customer, $this->institutionA, 800_000, '2026-08-12', 'completed', 'active');
+        $permissions = app(PermissionManagementGateway::class);
+        $detailHref = route('reports.institution-sales.show', ['institution' => $this->institutionA->id, 'month' => '2026-08']);
+
+        $makeUser = function (string $key, array $grants) use ($permissions): User {
+            $roleId = $permissions->saveRole(null, $key, $key, '', $grants, '机构列表权限测试', $this->admin->id);
+            $user = User::factory()->create();
+            $permissions->assignRoles($user->id, [$roleId], '测试', $this->admin->id, $user->fresh()->permission_version);
+
+            return $user;
+        };
+
+        $listOnly = $makeUser('inst_list_only_page', [
+            'dashboard.view' => ['organization_read'],
+            'direct.customers.view' => ['organization_read'],
+            'direct.orders.view' => ['organization_read'],
+            'institutions.sales.view' => ['organization_read'],
+        ]);
+        $this->actingAs($listOnly)
+            ->get(route('reports.institution-sales', ['month' => '2026-08']))
+            ->assertOk()
+            ->assertSee($this->institutionA->name)
+            ->assertDontSee($detailHref, false)
+            ->assertDontSee('data-test="institution-sales-export-xlsx"', false)
+            ->assertDontSee('data-test="institution-sales-export-pdf"', false);
+        $this->actingAs($listOnly)->get($detailHref)->assertForbidden();
+        try {
+            app(ReportExportManager::class)->startInstitutionMonthlySales($listOnly, '2026-08');
+            $this->fail('List-only role must not export institution sales.');
+        } catch (AuthorizationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $listAndDetail = $makeUser('inst_list_detail_page', [
+            'dashboard.view' => ['organization_read'],
+            'direct.customers.view' => ['organization_read'],
+            'direct.orders.view' => ['organization_read'],
+            'institutions.sales.view' => ['organization_read'],
+            'institutions.sales.detail' => ['organization_read'],
+        ]);
+        $this->actingAs($listAndDetail)
+            ->get(route('reports.institution-sales', ['month' => '2026-08']))
+            ->assertOk()
+            ->assertSee($detailHref, false)
+            ->assertDontSee('data-test="institution-sales-export-xlsx"', false)
+            ->assertDontSee('data-test="institution-sales-export-pdf"', false);
+        $this->actingAs($listAndDetail)->get($detailHref)->assertOk();
+
+        $exportNoDownload = $makeUser('inst_export_no_download', [
+            'dashboard.view' => ['organization_read'],
+            'direct.customers.view' => ['organization_read'],
+            'direct.orders.view' => ['organization_read'],
+            'institutions.sales.view' => ['organization_read'],
+            'institutions.sales.export' => ['organization_read'],
+            'reports.query' => ['organization_read'],
+            'reports.export.create' => ['organization_read'],
+        ]);
+        $this->actingAs($exportNoDownload)
+            ->get(route('reports.institution-sales', ['month' => '2026-08']))
+            ->assertOk()
+            ->assertDontSee('data-test="institution-sales-export-xlsx"', false)
+            ->assertDontSee('data-test="institution-sales-export-pdf"', false);
+
+        $fullExporter = $makeUser('inst_export_full', [
+            'dashboard.view' => ['organization_read'],
+            'offline.customers.view' => ['organization_read'],
+            'offline.orders.view' => ['organization_read'],
+            'institutions.sales.view' => ['organization_read'],
+            'institutions.sales.detail' => ['organization_read'],
+            'institutions.sales.export' => ['organization_read'],
+            'reports.query' => ['organization_read'],
+            'reports.export.create' => ['organization_read'],
+            'reports.export.download' => ['organization_read'],
+        ]);
+        $this->actingAs($fullExporter)
+            ->get(route('reports.institution-sales', ['month' => '2026-08']))
+            ->assertOk()
+            ->assertSee($detailHref, false)
+            ->assertSee('data-test="institution-sales-export-xlsx"', false)
+            ->assertSee('data-test="institution-sales-export-pdf"', false);
+
+        $xlsxComponent = Livewire::actingAs($fullExporter)
+            ->withQueryParams(['month' => '2026-08'])
+            ->test(InstitutionMonthlySales::class)
+            ->call('downloadExport', 'xlsx');
+        $xlsxRedirect = $xlsxComponent->effects['redirect'] ?? '';
+        $this->assertStringContainsString('/reports/exports/', $xlsxRedirect);
+        $this->actingAs($fullExporter)->get($xlsxRedirect)->assertOk()->assertHeader('content-disposition');
+
+        $pdfComponent = Livewire::actingAs($fullExporter)
+            ->withQueryParams(['month' => '2026-08'])
+            ->test(InstitutionMonthlySales::class)
+            ->call('downloadExport', 'pdf');
+        $pdfRedirect = $pdfComponent->effects['redirect'] ?? '';
+        $this->assertStringContainsString('/reports/exports/', $pdfRedirect);
+        $pdfResponse = $this->actingAs($fullExporter)->get($pdfRedirect)->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdfResponse->streamedContent());
     }
 
     private function customer(string $name, ?Agent $agent = null): Customer

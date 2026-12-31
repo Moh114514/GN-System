@@ -1,5 +1,74 @@
 # GN-System 完整运维手册
 
+## 2026-12-29 服务器版本与 PR #90 草稿状态同步
+
+- **服务器版本（用户 2026-12-29 确认）**：服务器当前运行 `v0.10.0`；本轮未连接服务器，未单独核验 UAT/Production 的镜像 digest、发布台账、备份与健康接口。2026-12-16 的只读核验（UAT `v0.9.1-rc.1`、Production `v0.9.1`）仅保留为历史记录，§2.1、§2.3、§2.4 的当前状态已按本次确认同步。
+- **最新分支与 PR**：`feature/settlement-reconciliation-late-settlement` 已推送 `becad9d` 并更新草稿 PR #90（base `develop`，未合并、未创建 RC）；GitHub Actions [run 52521919539](https://github.com/Moh114514/GN-System/actions/runs/52521919539) 的 `ci`/`production-images` 成功。分支包含 2026-12-28 两份迁移与 2026-12-29 一份迁移；按当前发布记录，**UAT/Production 未执行这些迁移、未部署或验收该分支**（本轮未连接服务器核验），服务器运行的 `v0.10.0` 不包含该分支改动，`SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认关闭。
+
+## 2026-12-29 月结修复方案 R01–R16 实施与发布说明（已推送 PR #90 草稿，未发布）
+
+- 状态：本机分支 `feature/settlement-reconciliation-late-settlement` 基于 `0a5fbab` 完成第一阶段（A/B/C）与
+  第二阶段（D/E/F）修复及 R01–R16 回归；本机实现与自动化验收已完成，最新提交 `becad9d` 已推送并更新草稿 PR #90，CI `ci`/`production-images` 通过；**尚未合并、未创建 RC、未部署；UAT 与 Production 未执行本轮迁移或验收**，本机结果不代表
+  目标环境已验证。完整验证与剩余风险见[项目状态](../project-status.md)顶部；业务规则见
+  [Phase 5 月结模块](../modules/phase-five-settlement-reminder.md)与 [ADR-0018](../adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md) 2026-12-29 补充。
+- **新增迁移**：`2026_12_29_000100_create_settlement_late_requests_table.php`（补差修订/冲正请求幂等表，
+  `(actor_id, request_id)` 唯一，保存载荷摘要、期望/结果版本、结果事件/调整与原始结果快照）。
+  该迁移 `down()` 在存在请求记录时抛异常拒绝回滚；不修改 2026-12-28 两份迁移，不自动修复历史数据或历史差额。
+  升级顺序：三套环境备份 PostgreSQL 与私有文件目录 → 只读盘点/演练 → 停止旧队列 worker 接收新任务并排空在途项
+  （或隔离旧版本）→ 部署同版本 app/queue/scheduler 并执行 `php artisan migrate --force` → 核对 `migrate:status`。
+  不得在服务器修改业务表或源码临时构建；已有请求/补结记录时禁止盲目 `migrate:rollback`。
+- **默认开关与版本兼容**：`SETTLEMENT_LATE_WRITE_ENABLED=false` 保持默认；第一阶段常规月结修复（批量指纹、
+  审核/结算阻断、权限与重试）不依赖该开关，第二阶段补差修订/冲正仍仅在开关开启时允许写入，关闭时只读核对、
+  只读导出与已有补结/进度查看可用。指纹版本升级为 2：旧版未提交的批量预览、旧 `late_post`/`late_revise`/
+  `late_reverse` 预览在提交/执行时被拒绝并要求重新预览；升级前应让旧预览过期或通知重新核对；队列中旧版本
+  任务必须在切换前完成或隔离，不得新旧 worker 混跑同一批操作。
+- **第一阶段上线验收**：在 UAT 核对 R01–R06、R11–R12 及真实并发场景：同预览批量补生成/补关联（换序/通知状态
+  变化不改结果）、仅改动项过期并重试、仅主表/表头异常在 KRW/CNY 审核与结算、纠正结算均阻断且无单据/成功审计、
+  上游待审核/退回/未验证阻断下游前向操作而合法退回仍可用、调岗撤权后查询/轮询/重放/重试不泄露并按当前范围
+  重新核对、批量重试逐项关联且拒绝伪造/跨任务/成功项。
+- **第二阶段上线验收**：仅在隔离测试环境显式开启开关，核验 R07–R10、R13–R16：新增订单/其他调整/等额换单
+  不被修订或冲正吸收、同版本并发仅一次成功、同请求并发/超时重发返回同一原始回执且同键异参拒绝、修订
+  100000→80000→全额冲正增量分别为 −20000/−80000、失败注入整事务回滚可重试一次、关闭开关/旧预览/历史
+  冲正可读、已审核/已结清/预览后状态变更禁止偷偷切换处理模式且锁定账单金额明细不变；列表、详情、订单提示
+  与 `/settlements/late/export` 导出使用同一进度口径与范围权限。
+- **只读盘点与回退**：迁移前执行 `php artisan app:business-anomalies`、核对历史主表与明细/调整不一致、旧目标
+  仅填 `target_settlement_id` 的调整、异常上游依赖与未入账冲正个案并列出月份/代理商交授权人员处理；禁止在迁移
+  中自动修账。异常时先关闭 `SETTLEMENT_LATE_WRITE_ENABLED` 并停止相关队列任务，保留已入账调整、版本与请求回执；
+  常规月结异常应暂停受影响写入口、保存对账结果后再按[发布流程](release-management.md)回退兼容镜像，不得清库、
+  执行破坏性 `down()` 或删除历史调整；已发生金额变更须走授权更正/冲正流程。
+
+## 2026-12-28 月结核对批量更新与已结清漏单核查/受控补结（本机分支，未发布）
+
+- 状态：本机分支 `feature/settlement-reconciliation-late-settlement` 实现完成并通过本机自动化与本地浏览器验收；
+  决策见 [ADR-0018](../adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)，详细验证见
+  [项目状态](../project-status.md)顶部。**UAT 与 Production 未操作、未部署、未迁移、未验收**；本机结果不代表目标环境已验证。
+- **数据库**：新增 `2026_12_28_000100_create_settlement_update_operation_tables.php`（`settlement_update_operations/items/previews`）与
+  `2026_12_28_000200_extend_settlement_adjustments_and_create_late_case_tables.php`（`settlement_late_cases/events`、调整 `kind`/个案/修订/预留列、
+  仅按稳定键和快照分类可证明旧调整）。两份迁移在存在更新操作、个案、事件或已分类差额时 `down()` 抛出异常拒绝回滚；
+  升级前必须按本手册备份 PostgreSQL 与私有文件目录，只读盘点后再迁移。禁止直接执行破坏性回滚；恢复须使用受控备份或向前修复。
+- **环境变量与三套环境**：`.env.example`（本机开发）、`.env.testing.example`、`.env.uat.example`、`.env.production.example`
+  均新增 `SETTLEMENT_LATE_WRITE_ENABLED=false`；可选 `SETTLEMENT_PREVIEW_TTL_MINUTES`（默认 30）与
+  `SETTLEMENT_OPERATION_ITEM_TIMEOUT_MINUTES`（默认 15）。三套环境语义一致：开关关闭时只读核对、只读漏单清单、已有记录查看与
+  导出仍可用，第二期提交/复核/补结/冲正写入返回明确禁用错误；开启只应在目标环境经备份、只读比对和业务确认后显式配置，
+  不得假设各环境数据规模、凭据、域名或外部服务相同。第一期批量更新不依赖第二期开关，但要求 Queue 与 Scheduler 运行
+  （`app:reconcile-settlement-updates` 每分钟恢复超时项）。
+- **权限**：新增 `settlements.refresh.batch`、`settlements.runs.supplement`、`settlements.reconciliation.export`、
+  `settlements.late.submit/review/post/reverse`；不自动授予旧普通角色。上线后须由超管在角色权限页按最小范围分配，
+  并配置业务组归属；队列执行时重新解析账号、权限与代理商范围。禁止以页面隐藏替代权限核验。
+- **发布与只读盘点**：按[发布流程](release-management.md)创建 RC、部署 UAT 前，先在目标环境执行备份与只读命令：
+  `php artisan app:business-anomalies`（新增周期重叠、成员错链、跨账单重复订单、待处理个案、未分配补结调整等只读项）及
+  `php artisan app:permission-baseline --summary`；核对无异常或记录人工裁定。UAT 先只读比对月结核对与已结清清单、导出；
+  再小批量验证刷新/补生成/补关联；第二期写入默认保持关闭，待业务确认线下付款证据、目标选择、撤销/冲正与禁止自审规则后
+  再单独开启并小批量验收。不得由定时任务自行确认应付，不得在服务器手工改业务表或从源码临时构建生产版本。
+- **回退**：关闭 `SETTLEMENT_LATE_WRITE_ENABLED=false` 只是停止第二期新写入，不删除或忽略已入账补结记录，读取逻辑仍识别
+  `late_order`/`late_reversal` 防重占用；已有补结记录时禁止破坏性数据库降级，错误款项通过受控撤销/冲正或后续差额处理。
+  应用回退按[发布流程](release-management.md)回退到上一已验收镜像；若回退版本不识别补结调整，须先停写/停队列并在新版本
+  保留识别逻辑或等待修复，不得删除 `settlement_late_cases` 或改回 `unknown` 掩盖记录。
+- **已知限制与未验证项**：UAT/Production 的迁移、开关、异步队列、真实历史数据、并发、权限模板与中韩界面尚未验证；
+  本机浏览器验收使用隔离本地数据与临时同步队列配置（验收后已恢复）不代表目标环境；已审核更正不支持批量回退；
+  已锁定下游负余额结转会阻止源账单操作；历史 `unknown` 调整/疑似重复导入只转人工核实。
+
+
 ## 2026-12-26 第七轮：旧页面重试、目标状态重放与编辑预览一致性修复（本机分支，未发布）
 
 - 状态：第七轮在 `feature/order-lifecycle-date-consistency` 分支完成实现；完整门禁、前端构建、浏览器/视觉验收、提交/CI 与未验证环境项见[项目状态](../project-status.md)顶部第七轮小节；补充说明见 [ADR-0017](../adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md) 第七轮补充。**UAT 与 Production 未操作、未部署、未迁移、未验收**；本机结果不代表目标环境已验证。
@@ -774,8 +843,8 @@ UAT 当前报告的容器为 `gn-system-uat-web`、`gn-system-uat-app`、
 |---|---|---|---|---|
 | 本地开发 | 编码、调试、自动化测试 | `feature/*` 源码与开发 Compose | 本地模拟或脱敏数据 | 可用 |
 | GitHub CI | PR、`develop`、`main` 和标签门禁 | GitHub checkout | 独立 `gn_system_test` | 可用 |
-| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 运行 `v0.9.1-rc.1` 且已验收；发布台账 `current=v0.9.1-rc.1`；`v0.9.2-rc.1` 镜像已导入待部署与验收 |
-| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 运行 `v0.9.1`（2026-12-16 只读核验）；发布台账/备份本轮未核验 |
+| UAT | 业务验收和 RC 验证 | `vX.Y.Z-rc.N` 对应 GHCR 镜像 | 专用、脱敏验收数据 | 2026-12-29 用户确认服务器运行 `v0.10.0`；UAT 分环境台账/镜像 digest/健康接口本轮未单独核验 |
+| Production | 正式业务运行 | `vX.Y.Z` 对应已晋级镜像 | 正式业务数据，升级时保留 | 2026-12-29 用户确认服务器运行 `v0.10.0`；分环境发布台账/备份/健康接口本轮未单独核验 |
 | GHCR | 保存 app/web 不可变镜像 | 标签发布工作流 | 不保存业务数据 | 可用 |
 
 GitHub CI 和 GHCR 是发布基础设施，不是可登录的业务环境。
@@ -934,7 +1003,7 @@ Dashboard 现在显示业务时钟当前自然月的机构销售横向对比条�
 | 证书 | `/srv/gn-system/tls/uat-fullchain.pem` |
 | 私钥 | `/srv/gn-system/tls/uat-privkey.pem` |
 | 备份 | `/srv/gn-system/data/backups` |
-| 当前服务状态 | 2026-12-16 只读核验：六个服务运行 `v0.9.1-rc.1`，仓库 detached 于 `v0.9.1-rc.1`，`.env.uat` `RELEASE_TAG=v0.9.1-rc.1`，发布台账 `current` 为 `v0.9.1-rc.1`；`v0.9.2-rc.1` 镜像已离线导入待部署与验收 |
+| 当前服务状态 | 2026-12-29 用户确认服务器运行 `v0.10.0`；UAT 仓库 detached 标签、`.env.uat` `RELEASE_TAG`、发布台账 `current`、镜像 digest 与健康接口本轮未单独核验。此前 2026-12-16 只读核验为 `v0.9.1-rc.1`（历史记录） |
 
 Windows 客户端的 hosts 记录为：
 
@@ -957,7 +1026,7 @@ Windows 客户端的 hosts 记录为：
 | HTTP/HTTPS 端口 | `80` / `443` |
 | 监听地址 | `192.168.0.141` |
 | 备份 | `/srv/gn-system/production/data/backups` |
-| 当前状态 | 2026-12-16 只读核验：运行 `v0.9.1`，app/web 镜像、仓库 detached `v0.9.1`、`.env.production` `RELEASE_TAG=v0.9.1` 一致；三个健康接口 200；`releases` 台账无权限核验；本轮未操作 Production |
+| 当前状态 | 2026-12-29 用户确认服务器运行 `v0.10.0`；Production 镜像 digest、仓库 detached 标签、`.env.production` `RELEASE_TAG`、发布台账、备份与健康接口本轮未单独核验。此前 2026-12-16 只读核验为 `v0.9.1`（历史记录） |
 
 Production 规范地址使用 IP `192.168.0.141`，因此 TLS 证书必须包含
 `IP:192.168.0.141` SAN。若客户端还要使用 `gncrm.local` 别名，证书还须包含

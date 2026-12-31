@@ -42,6 +42,34 @@ final readonly class AgentConfigurationCoordinator
         )) : [];
         $institutions = $canManageRates || $canManageSpecialRates ? array_values($this->institutions->activeInstitutions()) : [];
         $commissionConfiguration = $canManageRates || $canManageSpecialRates ? $this->commissions->configuration() : ['rules' => [], 'overrides' => []];
+        $institutionNames = [];
+        if ($canManageRates || $canManageSpecialRates) {
+            $activeInstitutionIds = [];
+            foreach ($institutions as $institution) {
+                $activeInstitutionIds[(int) $institution['id']] = true;
+                $institutionNames[(int) $institution['id']] = (string) $institution['name'];
+            }
+            $referencedInstitutionIds = [];
+            foreach ($commissionConfiguration['rules'] as $rule) {
+                if (isset($rule['institution_id']) && is_numeric($rule['institution_id'])) {
+                    $referencedInstitutionIds[] = (int) $rule['institution_id'];
+                }
+            }
+            foreach ($commissionConfiguration['overrides'] as $override) {
+                if (isset($override['institution_id']) && is_numeric($override['institution_id'])) {
+                    $referencedInstitutionIds[] = (int) $override['institution_id'];
+                }
+            }
+            $referencedInstitutionIds = array_values(array_unique($referencedInstitutionIds));
+            if ($referencedInstitutionIds !== []) {
+                foreach ($this->institutions->institutionsByIds($referencedInstitutionIds) as $id => $institution) {
+                    $institutionId = (int) $id;
+                    $institutionNames[$institutionId] = isset($activeInstitutionIds[$institutionId])
+                        ? (string) $institution['name']
+                        : (string) $institution['name'].__('config.agent.inactive_institution_suffix');
+                }
+            }
+        }
 
         return [
             'can_manage_types' => $canManageTypes,
@@ -54,6 +82,7 @@ final readonly class AgentConfigurationCoordinator
             'grades' => $grades,
             'agents' => $agents,
             'institutions' => $institutions,
+            'institution_names' => $institutionNames,
             'rules' => ! $canManageRates ? [] : $this->sortRules(
                 $commissionConfiguration['rules'],
                 $ruleSort,

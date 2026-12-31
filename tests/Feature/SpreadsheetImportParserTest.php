@@ -527,6 +527,158 @@ CSV;
         $this->assertNotContains('imports.errors.field_validation_failed', $keys);
     }
 
+    public function test_gn_14_settlement_status_uses_explicit_mapping_and_rejects_negated_values(): void
+    {
+        Storage::fake('local');
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+        $batch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Uploaded,
+        ]);
+
+        $this->attach(
+            $batch,
+            '代理商档案.csv',
+            "代理商编号,代理商名称,代理类型\n"
+            ."SA-JG,状态代理A,旅行社\n"
+            ."SB-JG,状态代理B,旅行社\n"
+            ."SC-JG,状态代理C,旅行社\n"
+            ."SD-JG,状态代理D,旅行社\n"
+            ."SE-JG,状态代理E,旅行社\n"
+            ."SF-JG,状态代理F,旅行社\n",
+        );
+        $this->attach(
+            $batch,
+            '代理商月结汇总.csv',
+            "代理商编号,代理商名称,代理商等级,月客户总数,消费总额（KRW),推广费总额（KRW),结算日期,结算汇率,推广费总额（RMB 元）,结算状态,备注\n"
+            ."SA-JG,状态代理A,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+            ."SB-JG,状态代理B,黄金代理商,0,0,0,2026/8/5,224,0,已对账,\n"
+            ."SC-JG,状态代理C,黄金代理商,0,0,0,2026/8/5,224,0,,\n"
+            ."SD-JG,状态代理D,黄金代理商,0,0,0,2026/8/5,224,0,未结清,\n"
+            ."SE-JG,状态代理E,黄金代理商,0,0,0,2026/8/5,224,0,未对账,\n"
+            ."SF-JG,状态代理F,黄金代理商,0,0,0,2026/8/5,224,0,已结算,\n",
+        );
+
+        app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+
+        $this->assertSame(
+            SpreadsheetImportParser::PARSER_VERSION,
+            $batch->fresh()->summary['parser_version'] ?? null,
+        );
+
+        $rows = $batch->rows()
+            ->where('profile', ImportProfile::SettlementSummary)
+            ->orderBy('source_row')
+            ->get()
+            ->keyBy(fn ($row): string => (string) ($row->normalized_data['agent_code'] ?? $row->raw_payload_encrypted['values']['代理商编号'] ?? ''));
+
+        $this->assertSame(ImportRowStatus::Valid, $rows['SA-JG']->status);
+        $this->assertSame('paid', $rows['SA-JG']->normalized_data['status']);
+
+        $this->assertSame(ImportRowStatus::Valid, $rows['SB-JG']->status);
+        $this->assertSame('reconciled', $rows['SB-JG']->normalized_data['status']);
+
+        $this->assertSame(ImportRowStatus::Valid, $rows['SC-JG']->status);
+        $this->assertSame('draft', $rows['SC-JG']->normalized_data['status']);
+
+        $this->assertSame(ImportRowStatus::Error, $rows['SD-JG']->status);
+        $this->assertStringContainsString('未结清', implode(' ', $rows['SD-JG']->errors ?? []));
+
+        $this->assertSame(ImportRowStatus::Error, $rows['SE-JG']->status);
+        $this->assertStringContainsString('未对账', implode(' ', $rows['SE-JG']->errors ?? []));
+
+        $this->assertSame(ImportRowStatus::Error, $rows['SF-JG']->status);
+        $this->assertStringContainsString('已结算', implode(' ', $rows['SF-JG']->errors ?? []));
+    }
+
+    public function test_same_batch_duplicate_settlement_summaries_are_rejected_regardless_of_order(): void
+    {
+        $cases = [
+            'paid_then_draft' => [
+                "DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+                ."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,,\n",
+            ],
+            'draft_then_paid' => [
+                "DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,,\n"
+                ."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n",
+            ],
+            'rate_only_diff' => [
+                "DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+                ."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,210,0,已结清,\n",
+            ],
+            'identical_duplicate' => [
+                "DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+                ."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n",
+            ],
+            'code_case_and_name_variant' => [
+                "DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n"
+                ." da-jg ,重复代理旧称,黄金代理商,0,0,0,2026/8/5,224,0,,\n",
+            ],
+        ];
+
+        Storage::fake('local');
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+
+        foreach ($cases as $label => [$summaryRows]) {
+            $batch = ImportBatch::query()->create([
+                'created_by' => $user->id,
+                'status' => ImportBatchStatus::Uploaded,
+            ]);
+            $this->attach(
+                $batch,
+                '代理商档案.csv',
+                "代理商编号,代理商名称,代理类型\nDA-JG,重复代理,旅行社\n",
+            );
+            $this->attach(
+                $batch,
+                '代理商月结汇总.csv',
+                "代理商编号,代理商名称,代理商等级,月客户总数,消费总额（KRW),推广费总额（KRW),结算日期,结算汇率,推广费总额（RMB 元）,结算状态,备注\n"
+                .$summaryRows,
+            );
+
+            app(SpreadsheetImportParser::class)->parse($batch->fresh('files'));
+            $fresh = $batch->fresh();
+            $this->assertSame(ImportBatchStatus::NeedsReview, $fresh->status, "case={$label}");
+            $this->assertSame(2, $fresh->error_rows, "case={$label}");
+            $this->assertContains(
+                'imports.errors.duplicate_settlement_summary',
+                $fresh->issues()->pluck('message_key')->all(),
+                "case={$label}",
+            );
+            foreach ($fresh->rows()->where('profile', ImportProfile::SettlementSummary)->get() as $row) {
+                $this->assertSame(ImportRowStatus::Error, $row->status, "case={$label}");
+                $joined = implode(' ', $row->errors ?? []);
+                $this->assertStringContainsString('代理商月结汇总.csv', $joined, "case={$label}");
+                $this->assertStringContainsString('#2', $joined, "case={$label}");
+                $this->assertStringContainsString('#3', $joined, "case={$label}");
+            }
+        }
+
+        // Cross-file duplicates within the same batch are also rejected.
+        $crossBatch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Uploaded,
+        ]);
+        $this->attach(
+            $crossBatch,
+            '代理商档案.csv',
+            "代理商编号,代理商名称,代理类型\nDA-JG,重复代理,旅行社\n",
+        );
+        $header = "代理商编号,代理商名称,代理商等级,月客户总数,消费总额（KRW),推广费总额（KRW),结算日期,结算汇率,推广费总额（RMB 元）,结算状态,备注\n";
+        $this->attach($crossBatch, '汇总A.csv', $header."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,已结清,\n");
+        $this->attach($crossBatch, '汇总B.csv', $header."DA-JG,重复代理,黄金代理商,0,0,0,2026/8/5,224,0,,\n");
+
+        app(SpreadsheetImportParser::class)->parse($crossBatch->fresh('files'));
+        $crossFresh = $crossBatch->fresh();
+        $this->assertSame(ImportBatchStatus::NeedsReview, $crossFresh->status);
+        $this->assertSame(2, $crossFresh->error_rows);
+        $firstError = implode(' ', $crossFresh->rows()->where('profile', ImportProfile::SettlementSummary)->firstOrFail()->errors ?? []);
+        $this->assertStringContainsString('汇总A.csv', $firstError);
+        $this->assertStringContainsString('汇总B.csv', $firstError);
+    }
+
     private function attach(ImportBatch $batch, string $name, string $contents): void
     {
         $upload = UploadedFile::fake()->createWithContent($name, $contents);

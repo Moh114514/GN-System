@@ -3,6 +3,7 @@
 namespace App\Modules\Report\Presentation\Livewire;
 
 use App\Infrastructure\Time\BusinessClock;
+use App\Modules\Report\Application\Services\ReportPermissionAccess;
 use App\Modules\Report\Application\Services\TeamOverviewService;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
@@ -48,9 +49,13 @@ class TeamOverview extends Component
         $this->loadSnapshot($overview);
     }
 
-    public function render(): View
+    public function render(ReportPermissionAccess $access): View
     {
-        return view('livewire.reports.team-overview')->title(__('team.title'));
+        return view('livewire.reports.team-overview', [
+            'canViewOfflineOrders' => $access->allows('offline.orders.view'),
+            'canViewOfflineCustomers' => $access->allows('offline.customers.view'),
+            'canViewReminders' => $access->allows('reminders.view'),
+        ])->title(__('team.title'));
     }
 
     private function loadSnapshot(TeamOverviewService $overview): void

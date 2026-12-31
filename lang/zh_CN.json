@@ -1,5 +1,7 @@
 {
     "2FA recovery codes": "双因素认证恢复码",
+    "Are you sure you want to delete your account?": "确定要删除您的账户吗？",
+    "Click here to re-send the verification email.": "点击此处重新发送验证邮件。",
     "A new verification link has been sent to your email address.": "新的验证链接已发送到你的邮箱。",
     "A new verification link has been sent to the email address you provided during registration.": "新的验证链接已发送到你的邮箱。",
     "Appearance": "外观",
@@ -15,6 +17,7 @@
     "Dark": "深色",
     "Dashboard": "仪表盘",
     "Delete account": "删除账户",
+    "Delete your account and all of its resources": "删除您的账户及其全部关联数据",
     "Disable 2FA": "关闭双因素认证",
     "Each recovery code can be used once to access your account and will be removed after use. If you need more, click Regenerate codes above.": "每个恢复码只能使用一次。需要新恢复码时，请点击重新生成。",
     "Email": "邮箱",
@@ -40,6 +43,8 @@
     "Manage your two-factor authentication settings": "管理双因素认证设置",
     "Name": "姓名",
     "New password": "新密码",
+    "OTP Code": "验证码",
+    "Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.": "账户删除后，其全部资源与数据将被永久删除。请输入您的密码以确认永久删除账户。",
     "Or, return to": "或者返回",
     "Password": "密码",
     "Password updated.": "密码已更新。",
@@ -57,6 +62,7 @@
     "Regards,": "此致，",
     "Resend verification email": "重新发送验证邮件",
     "Reset password": "重置密码",
+    "Return to login": "返回登录页",
     "Save": "保存",
     "Security": "安全",
     "Security settings": "安全设置",
@@ -74,5 +80,10 @@
     "View recovery codes": "查看恢复码",
     "When you enable two-factor authentication, you will be prompted for a secure pin during login. This pin can be retrieved from a TOTP-supported application on your phone.": "启用后，登录时需要输入手机身份验证器生成的动态验证码。",
     "You will be prompted for a secure, random pin during login, which you can retrieve from the TOTP-supported application on your phone.": "登录时需要输入手机身份验证器生成的动态验证码。",
-    "If you're having trouble clicking the \":actionText\" button, copy and paste the URL below\ninto your web browser:": "如果无法点击“:actionText”按钮，请复制下面的链接并粘贴到浏览器中打开："
+    "Your email address is unverified.": "您的邮箱地址尚未验证。",
+    "If you're having trouble clicking the \":actionText\" button, copy and paste the URL below\ninto your web browser:": "如果无法点击“:actionText”按钮，请复制下面的链接并粘贴到浏览器中打开：",
+    "login using a recovery code": "使用恢复码登录",
+    "login using an authentication code": "使用验证码登录",
+    "or you can": "或者您可以",
+    "or, enter the code manually": "或手动输入设置密钥"
 }

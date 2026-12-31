@@ -10,6 +10,7 @@ use App\Modules\Settlement\Application\Services\MissingOrderCommissionDiagnostic
 use App\Modules\Settlement\Application\Services\SettlementNotificationDispatcher;
 use App\Modules\Settlement\Application\Services\SettlementRunManager;
 use App\Modules\Settlement\Application\Services\SettlementRunReconciler;
+use App\Modules\Settlement\Application\Services\SettlementUpdateOperationService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -130,6 +131,38 @@ Artisan::command('app:business-anomalies', function (BusinessClock $clock, Missi
             ->whereExists(fn ($query) => $query->selectRaw('1')->from('settlement_items as si')
                 ->join('order_commissions as oc', 'oc.id', '=', 'si.order_commission_id')
                 ->whereColumn('oc.order_id', 'o.id')),
+        '月结周期存在重叠账单' => DB::table('settlements as s1')
+            ->join('settlements as s2', 's2.agent_id', '=', 's1.agent_id')
+            ->whereColumn('s2.id', '>', 's1.id')
+            ->whereRaw('s1.period_start <= s2.period_end')
+            ->whereRaw('s1.period_end >= s2.period_start')
+            ->where(function ($query): void {
+                $query->whereColumn('s1.period_start', '!=', 's2.period_start')
+                    ->orWhereColumn('s1.period_end', '!=', 's2.period_end');
+            })
+            ->select('s1.id as id'),
+        '月结成员与账单归属或周期不一致' => DB::table('settlement_run_members as m')
+            ->join('settlements as s', 's.id', '=', 'm.settlement_id')
+            ->join('settlement_runs as r', 'r.id', '=', 'm.settlement_run_id')
+            ->where(function ($query): void {
+                $query->whereColumn('m.agent_id', '!=', 's.agent_id')
+                    ->orWhereColumn('r.period_start', '!=', 's.period_start')
+                    ->orWhereColumn('r.period_end', '!=', 's.period_end');
+            })
+            ->select('m.id as id'),
+        '同一订单跨多个账单重复计入' => DB::table('settlement_items as item')
+            ->join('order_commissions as commission', 'commission.id', '=', 'item.order_commission_id')
+            ->select('commission.order_id as id')
+            ->groupBy('commission.order_id')
+            ->havingRaw('COUNT(DISTINCT item.settlement_id) > 1'),
+        '漏单补结待处理个案' => DB::table('settlement_late_cases')
+            ->whereIn('status', ['pending_review', 'returned', 'awaiting_target'])
+            ->select('id'),
+        '补结已入账但尚未分配到目标账单的调整' => DB::table('settlement_adjustments')
+            ->whereIn('kind', ['late_order', 'late_reversal'])
+            ->whereNull('target_settlement_id')
+            ->whereNull('reserved_target_settlement_id')
+            ->select('id'),
         '已完成订单被已审核/确认 BD 季度占用（回退/作废/删除将被阻断）' => DB::table('orders as o')
             ->where('o.status', 'completed')
             ->where('o.record_status', 'active')
@@ -165,6 +198,11 @@ Artisan::command('app:dispatch-reminder-notifications', function (ReminderNotifi
 Artisan::command('app:dispatch-settlement-notifications', function (SettlementNotificationDispatcher $dispatcher): void {
     $this->info('已派发 '.app(AccessContextResolver::class)->asSystem(SystemOperation::NotificationDispatch, fn () => $dispatcher->dispatchCompleted()).' 条月结完成通知。');
 })->purpose('Dispatch completed settlement notifications');
+
+Artisan::command('app:reconcile-settlement-updates', function (SettlementUpdateOperationService $operations): void {
+    $result = $operations->reconcileAbandoned();
+    $this->info(sprintf('Settlement update items redispatched %d; timed out %d.', $result['redispatched'], $result['timed_out']));
+})->purpose('Redispatch pending or time out interrupted settlement update items');
 
 Artisan::command('app:reconcile-settlement-runs', function (SettlementRunReconciler $reconciler): void {
     $result = app(AccessContextResolver::class)->asSystem(SystemOperation::SettlementReconciliation, fn () => $reconciler->reconcile());
@@ -243,6 +281,11 @@ Schedule::command('app:dispatch-settlement-notifications')
     ->onOneServer();
 
 Schedule::command('app:reconcile-settlement-runs')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->onOneServer();
+
+Schedule::command('app:reconcile-settlement-updates')
     ->everyMinute()
     ->withoutOverlapping()
     ->onOneServer();

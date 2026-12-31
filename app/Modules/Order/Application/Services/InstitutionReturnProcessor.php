@@ -47,6 +47,9 @@ final readonly class InstitutionReturnProcessor
             throw new DomainException(__('orders.errors.institution_unavailable'));
         }
         $customer = $this->customers->customerForOrder($data->customerId);
+        $actor = $this->access->current();
+        $actor->authorizeResource('institutions.returns.upload', $customer['owner_id'], $customer['source_agent_id']);
+        $actor->authorizeResource('institutions.returns.process', $customer['owner_id'], $customer['source_agent_id']);
         $visit = $this->appointments->currentAppointmentForRegistration($data->customerId);
         if ($visit === null || $visit['arrived_at'] === null
             || ! in_array($visit['status'], ['arrived', 'completed'], true)

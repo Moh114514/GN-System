@@ -136,7 +136,10 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
 
             app(OrderAccessScope::class)->authorize($order, $order->status === 'completed' ? 'correct' : 'update', $context);
             $financial = $this->financials->forOrder((int) $order->id, (int) $order->customer_id, (int) $order->amount_krw);
-            $settlement = $financial['settlement'] ?? null;
+            if ($financial['late_locked'] === true) {
+                throw new DomainException(__('settlements.late.errors.order_locked'));
+            }
+            $settlement = $financial['settlement'];
             $paidSettlement = is_array($settlement)
                 && in_array((string) ($settlement['status'] ?? ''), ['settled', 'paid', 'reconciled'], true);
             $paidAgentCorrection = $paidSettlement && (string) $order->source_type === 'agent';
@@ -199,7 +202,7 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
             }
 
             if ($order->status === 'completed' && $paidAgentCorrection && $financialFieldsChanged) {
-                $commission = $financial['commission'] ?? null;
+                $commission = $financial['commission'];
                 if (! is_array($commission) || ! isset($settlement['id'])) {
                     throw new DomainException(__('settlements.errors.paid_order_correction_context_missing'));
                 }
@@ -2379,6 +2382,8 @@ final readonly class DatabaseOrderLifecycleGateway implements OrderLifecycleGate
                 'order_commission' => is_array($facts['order_commission'] ?? null) ? $facts['order_commission'] : null,
                 'settlement_refs' => is_array($facts['settlement_refs'] ?? null) ? $facts['settlement_refs'] : [],
                 'settlement_adjustments' => is_array($facts['settlement_adjustments'] ?? null) ? $facts['settlement_adjustments'] : [],
+                'late_cases' => is_array($facts['late_cases'] ?? null) ? $facts['late_cases'] : [],
+                'late_locked' => (bool) ($facts['late_locked'] ?? false),
                 'bd_locked' => (bool) ($facts['bd_locked'] ?? false),
                 'bd_items' => is_array($facts['bd_items'] ?? null) ? $facts['bd_items'] : [],
                 'bd_adjustments' => is_array($facts['bd_adjustments'] ?? null) ? $facts['bd_adjustments'] : [],

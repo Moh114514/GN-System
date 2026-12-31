@@ -43,14 +43,21 @@ final readonly class SettlementFreshnessChecker
         $missing = array_values(array_diff($orderIds, $commissions->keys()->map(static fn ($id): int => (int) $id)->all()));
         sort($missing);
         $items = DB::table('settlement_items')->where('settlement_id', $settlement->id)->get();
-        $adjustments = SettlementAdjustment::query()->where('target_settlement_id', $settlement->id)->orderBy('id')->get();
-        $pendingAdjustments = SettlementAdjustment::query()
-            ->where('agent_id', $settlement->agent_id)
-            ->whereNull('target_settlement_id')
-            ->whereDate('eligible_period_start', '<=', $settlement->period_start)
+        $adjustments = SettlementAdjustmentEligibility::assignedTo(SettlementAdjustment::query(), (int) $settlement->id)
             ->orderBy('id')
             ->get();
-        $currentAdjustments = $adjustments->concat($pendingAdjustments)->sortBy('id')->values();
+        $pendingAdjustments = SettlementAdjustmentEligibility::claimable(
+            SettlementAdjustment::query(),
+            (int) $settlement->agent_id,
+            CarbonImmutable::parse($settlement->period_start),
+            null,
+        )->orderBy('id')->get();
+        $currentAdjustments = SettlementAdjustmentEligibility::claimable(
+            SettlementAdjustment::query(),
+            (int) $settlement->agent_id,
+            CarbonImmutable::parse($settlement->period_start),
+            (int) $settlement->id,
+        )->orderBy('id')->get();
         $settlementIds = [];
         $settlementSnapshots = [];
         $settlementConsumption = 0;

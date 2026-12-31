@@ -1,7 +1,7 @@
-<div>
+<div class="min-w-0">
     <x-page-back :href="route('configuration.index')" :label="__('config.back_to_configuration')" class="mb-4" />
     <section class="crm-section-header">
-        <div>
+        <div class="min-w-0">
             <p class="text-xs font-medium text-zinc-400">{{ __('config.catalog.eyebrow') }}</p>
             <h2 class="mt-1 text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">{{ __('config.catalog.title') }}</h2>
             <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ __('config.catalog.description') }}</p>
@@ -9,7 +9,7 @@
     </section>
 
     <section class="grid gap-6 xl:grid-cols-[24rem_1fr]">
-        <form wire:submit="saveInstitution" class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+        <form wire:submit="saveInstitution" class="min-w-0 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ $institutionId === null ? __('config.catalog.create_institution') : __('config.catalog.edit_institution') }}</h3>
             <div class="mt-4 space-y-3">
                 <flux:input wire:model="institutionCode" :label="__('config.catalog.institution_code')" />
@@ -23,7 +23,7 @@
                 </div>
             </div>
         </form>
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+        <div class="min-w-0 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ __('config.catalog.institution_list') }}</h3>
             <div class="crm-table-wrap mt-4">
                 <table class="crm-table">
@@ -50,7 +50,7 @@
     </section>
 
     <section class="mt-6 grid gap-6 xl:grid-cols-[24rem_1fr]">
-        <form wire:submit="saveDictionary" class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+        <form wire:submit="saveDictionary" class="min-w-0 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ __('config.catalog.dictionary_form_heading') }}</h3>
             <div class="mt-4 space-y-3">
                 <flux:select wire:model="dictionaryType" :label="__('config.catalog.dictionary_type')">
@@ -62,7 +62,7 @@
                 <flux:button type="submit" variant="primary">{{ __('config.catalog.save_dictionary') }}</flux:button>
             </div>
         </form>
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+        <div class="min-w-0 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
             <h3 class="font-semibold">{{ __('config.catalog.dictionary_list') }}</h3>
             <div class="crm-table-wrap mt-4">
                 <table class="crm-table">
@@ -84,7 +84,7 @@
         </div>
     </section>
 
-    <form wire:submit="saveParameters" class="mt-6 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+    <form wire:submit="saveParameters" class="mt-6 min-w-0 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
         <h3 class="font-semibold">{{ __('config.catalog.parameters_heading') }}</h3>
         <p class="mt-1 text-sm text-zinc-500">{{ __('config.catalog.parameters_description') }}</p>
         <div class="mt-4 grid gap-4 sm:grid-cols-2">

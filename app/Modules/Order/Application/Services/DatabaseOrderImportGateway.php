@@ -252,6 +252,29 @@ final class DatabaseOrderImportGateway implements OrderImportGateway
             }
         }
 
+        $lateConditions = [];
+        if ($orderIds !== []) {
+            $lateConditions[] = ['source_order_id', $orderIds];
+        }
+        if ($commissionIds !== []) {
+            $lateConditions[] = ['order_commission_id', $commissionIds];
+        }
+        if ($lateConditions !== []) {
+            $lateCases = DB::table('settlement_late_cases');
+            $lateCases->where(function ($query) use ($lateConditions): void {
+                foreach ($lateConditions as $index => [$column, $values]) {
+                    if ($index === 0) {
+                        $query->whereIn($column, $values);
+                    } else {
+                        $query->orWhereIn($column, $values);
+                    }
+                }
+            });
+            foreach ($lateCases->orderBy('id')->pluck('id') as $lateCaseId) {
+                $blockers[] = 'settlement_late_cases:'.(int) $lateCaseId;
+            }
+        }
+
         return array_values(array_unique($blockers));
     }
 

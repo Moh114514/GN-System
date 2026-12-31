@@ -43,8 +43,10 @@
         </div>
         <div class="flex flex-wrap gap-1.5">
             <flux:button wire:click="refreshDashboard" size="sm" variant="ghost" icon="arrow-path">{{ __('dashboard.controls.refresh') }}</flux:button>
-            <flux:button wire:click="export('pdf')" size="sm" variant="ghost">PDF</flux:button>
-            <flux:button wire:click="export('html')" size="sm" variant="ghost">HTML</flux:button>
+            @if ($accessContext->allows('dashboard.export'))
+                <flux:button wire:click="export('pdf')" size="sm" variant="ghost">PDF</flux:button>
+                <flux:button wire:click="export('html')" size="sm" variant="ghost">HTML</flux:button>
+            @endif
         </div>
         @if ($rangeError)<p class="crm-dashboard-error">{{ $rangeError }}</p>@endif
         @php
@@ -63,26 +65,36 @@
     @if ($snapshot !== [])
         @php
             $visibility = $snapshot['visibility'] ?? [];
-            $metricDefinitions = [
-                ['revenue', __('dashboard.metrics.revenue'), true, 'banknotes', 'teal', 'M0,22 Q15,8 30,18 T60,12 T90,20 T110,8'],
-            ];
-            if ($visibility['online_revenue'] ?? false) {
-                $metricDefinitions[] = ['online_revenue', __('dashboard.metrics.online_revenue'), true, 'globe-alt', 'green', 'M0,22 Q15,8 30,18 T60,12 T90,20 T110,8'];
+            $snapshotMetrics = $snapshot['metrics'] ?? [];
+            $snapshotCharts = $snapshot['charts'] ?? [];
+            $snapshotPanels = $snapshot['panels'] ?? [];
+            $metricDefinitions = [];
+            if (array_key_exists('revenue', $snapshotMetrics)) {
+                $metricDefinitions[] = ['revenue', __('dashboard.metrics.revenue'), true, 'banknotes', 'teal'];
             }
-            if ($visibility['offline_revenue'] ?? false) {
-                $metricDefinitions[] = ['offline_revenue', __('dashboard.metrics.offline_revenue'), true, 'building-storefront', 'blue', 'M0,22 Q15,8 30,18 T60,12 T90,20 T110,8'];
+            if (($visibility['online_revenue'] ?? false) && array_key_exists('online_revenue', $snapshotMetrics)) {
+                $metricDefinitions[] = ['online_revenue', __('dashboard.metrics.online_revenue'), true, 'globe-alt', 'green'];
             }
-            $metricDefinitions = [...$metricDefinitions,
-                ['completed_orders', __('dashboard.metrics.completed_orders'), false, 'clipboard-document-list', 'blue', 'M0,24 Q15,16 30,20 T60,14 T90,18 T110,10'],
-                ['new_customers', __('dashboard.metrics.new_customers'), false, 'users', 'teal', 'M0,20 Q15,14 30,16 T60,10 T90,14 T110,6'],
-                ['completed_customers', __('dashboard.metrics.customer_count'), false, 'users', 'teal', 'M0,20 Q15,14 30,16 T60,10 T90,14 T110,6'],
-                ['repurchase_rate', __('dashboard.metrics.repurchase_rate'), false, 'arrow-path', 'purple', 'M0,18 Q15,14 30,12 T60,16 T90,10 T110,6'],
-            ];
-            if ($visibility['agent_finance'] ?? false) {
-                $metricDefinitions[] = ['promotion_fee', __('dashboard.metrics.promotion_fee'), true, 'briefcase', 'blue', 'M0,24 Q15,16 30,20 T60,14 T90,18 T110,10'];
+            if (($visibility['offline_revenue'] ?? false) && array_key_exists('offline_revenue', $snapshotMetrics)) {
+                $metricDefinitions[] = ['offline_revenue', __('dashboard.metrics.offline_revenue'), true, 'building-storefront', 'blue'];
             }
-            if ($visibility['direct_commission'] ?? false) {
-                $metricDefinitions[] = ['direct_commission', __('dashboard.metrics.direct_commission'), true, 'banknotes', 'green', 'M0,24 Q15,16 30,20 T60,14 T90,18 T110,10'];
+            if (array_key_exists('completed_orders', $snapshotMetrics)) {
+                $metricDefinitions[] = ['completed_orders', __('dashboard.metrics.completed_orders'), false, 'clipboard-document-list', 'blue'];
+            }
+            if (array_key_exists('new_customers', $snapshotMetrics)) {
+                $metricDefinitions[] = ['new_customers', __('dashboard.metrics.new_customers'), false, 'users', 'teal'];
+            }
+            if (array_key_exists('completed_customers', $snapshotMetrics)) {
+                $metricDefinitions[] = ['completed_customers', __('dashboard.metrics.customer_count'), false, 'users', 'teal'];
+            }
+            if (array_key_exists('repurchase_rate', $snapshotCharts)) {
+                $metricDefinitions[] = ['repurchase_rate', __('dashboard.metrics.repurchase_rate'), false, 'arrow-path', 'purple'];
+            }
+            if (($visibility['agent_finance'] ?? false) && array_key_exists('promotion_fee', $snapshotPanels)) {
+                $metricDefinitions[] = ['promotion_fee', __('dashboard.metrics.promotion_fee'), true, 'briefcase', 'blue'];
+            }
+            if (($visibility['direct_commission'] ?? false) && array_key_exists('direct_commission', $snapshotMetrics)) {
+                $metricDefinitions[] = ['direct_commission', __('dashboard.metrics.direct_commission'), true, 'banknotes', 'green'];
             }
             $ranking = array_slice($snapshot['charts']['agent_sales_ranking'] ?? [], 0, 5);
             $rankingTotal = array_sum(array_column($ranking, 'value'));
@@ -124,11 +136,12 @@
                 : ($accessContext->allows('offline.customers.view')
                     ? 'customers.index'
                     : ($accessContext->allows('direct.customers.view') ? 'direct-customers.index' : null));
+            $canQueryReports = $accessContext->allows('reports.query');
             $metricLinks = [
-                'revenue' => route('reports.search', $reportRange),
+                'revenue' => $canQueryReports ? route('reports.search', $reportRange) : null,
                 'new_customers' => $customerListRoute === null ? null : route($customerListRoute, ['createdFrom' => $rangeFrom, 'createdTo' => $rangeTo]),
                 'promotion_fee' => $accessContext->allows('settlements.view') ? route('settlements.index') : null,
-                'repurchase_rate' => route('reports.search', $reportRange),
+                'repurchase_rate' => $canQueryReports ? route('reports.search', $reportRange) : null,
             ];
         @endphp
 
@@ -136,20 +149,25 @@
             class="crm-dashboard-snapshot"
         >
             <section class="crm-metrics" aria-label="{{ __('dashboard.metrics.core') }}">
-                @foreach ($metricDefinitions as [$key, $label, $money, $icon, $tone, $spark])
+                @foreach ($metricDefinitions as [$key, $label, $money, $icon, $tone])
                     @php
                         $metric = match ($key) {
                             'promotion_fee' => [
-                                'value' => -abs($snapshot['panels']['promotion_fee']),
+                                'value' => -abs($snapshotPanels['promotion_fee']),
                                 'change' => null,
                             ],
-                            'online_revenue', 'offline_revenue' => $snapshot['metrics'][$key],
+                            'online_revenue', 'offline_revenue' => $snapshotMetrics[$key],
                             'repurchase_rate' => [
                                 'value' => data_get($snapshot, 'charts.repurchase_rate.0.value', 0),
                                 'change' => null,
                             ],
-                            default => $snapshot['metrics'][$key],
+                            default => $snapshotMetrics[$key],
                         };
+                        $metricChange = $metric['change'];
+                        $isFlatChange = $metricChange !== null && abs((float) $metricChange) < 0.005;
+                        $deltaClass = $metricChange === null || $isFlatChange
+                            ? ''
+                            : ((float) $metricChange > 0 ? 'is-positive' : 'is-negative');
                         $metricLink = $metricLinks[$key] ?? null;
                         $metricBreakdown = $key === 'completed_customers' ? $customerCountBreakdown : null;
                     @endphp
@@ -169,13 +187,15 @@
                                 {{ number_format($metric['value']) }}
                             @endif
                         </strong>
-                        <span class="crm-delta {{ $metric['change'] === null ? '' : ($metric['change'] >= 0 ? 'is-positive' : 'is-negative') }}">
+                        <span class="crm-delta {{ $deltaClass }}">
                             {{ __('dashboard.metrics.period_change') }}
-                            @if ($metric['change'] === null)
+                            @if ($metricChange === null)
                                 —
+                            @elseif ($isFlatChange)
+                                0.00%
                             @else
-                                <b>{{ $metric['change'] >= 0 ? '↑' : '↓' }}</b>
-                                {{ number_format(abs($metric['change']), 2) }}%
+                                <b>{{ (float) $metricChange > 0 ? '↑' : '↓' }}</b>
+                                {{ number_format(abs((float) $metricChange), 2) }}%
                             @endif
                         </span>
                         @if ($metricBreakdown !== null)
@@ -183,9 +203,6 @@
                                 {{ __('dashboard.metrics.customer_count_breakdown', ['direct' => number_format($metricBreakdown['direct']), 'agent' => number_format($metricBreakdown['agent'])]) }}
                             </span>
                         @endif
-                        <svg class="crm-spark tone-{{ $tone }}" viewBox="0 0 110 32" aria-hidden="true">
-                            <path d="{{ $spark }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-                        </svg>
                     @if ($metricLink)
                         </a>
                     @else
@@ -194,7 +211,7 @@
                 @endforeach
             </section>
 
-            @if ($visibility['customer_channel_share'] ?? false)
+            @if (($visibility['customer_channel_share'] ?? false) && is_array($customerChannelShare))
                 <section class="crm-card crm-customer-share" aria-labelledby="customer-channel-share-title" data-test="customer-source-share">
                     <header class="crm-customer-share-header">
                         <h2 id="customer-channel-share-title">{{ __('dashboard.panels.customer_channel_share') }}</h2>
@@ -246,26 +263,31 @@
             @endif
 
             <section class="crm-dashboard-grid crm-dashboard-grid-top">
+                @if (array_key_exists('monthly_revenue_orders', $snapshotPanels))
                 <article class="crm-card crm-trend-card">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.trend') }}</h2>
                     </header>
-                    <a class="crm-card-link" href="{{ route('reports.search', $reportRange) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
+                    @if ($canQueryReports)
+                        <a class="crm-card-link" href="{{ route('reports.search', $reportRange) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
+                    @endif
                     <div class="crm-chart-legend">
                         <span><i class="tone-teal"></i>{{ __('dashboard.panels.revenue_krw') }}</span>
                         <span><i class="tone-blue is-round"></i>{{ __('dashboard.panels.orders_count') }}</span>
                     </div>
-                    @if ($snapshot['panels']['monthly_revenue_orders'] !== [])
+                    @if ($snapshotPanels['monthly_revenue_orders'] !== [])
                         <div
                             class="crm-chart"
                             wire:key="dashboard-trend-{{ $snapshot['generated_at'] }}"
                             data-dashboard-chart="monthly_revenue_orders"
-                            data-chart-values="{{ json_encode($snapshot['panels']['monthly_revenue_orders'], JSON_UNESCAPED_UNICODE | JSON_HEX_APOS | JSON_HEX_QUOT) }}"
+                            data-series-labels="{{ json_encode([__('dashboard.panels.revenue_krw'), __('dashboard.panels.orders_count')], JSON_UNESCAPED_UNICODE) }}"
+                            data-chart-values="{{ json_encode($snapshotPanels['monthly_revenue_orders'], JSON_UNESCAPED_UNICODE | JSON_HEX_APOS | JSON_HEX_QUOT) }}"
                         ></div>
                     @else
                         <div class="crm-panel-empty"><flux:icon name="chart-bar" />{{ __('dashboard.panels.no_transactions') }}</div>
                     @endif
                 </article>
+                @endif
 
                 @if ($visibility['agent_finance'] ?? false)
                 <article class="crm-card">
@@ -309,7 +331,7 @@
                 <article class="crm-card" data-test="institution-revenue-panel">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.institution_revenue_range') }}</h2>
-                        @if ($institutionMonth !== null)
+                        @if ($institutionMonth !== null && $accessContext->allows('institutions.sales.view'))
                             <a class="crm-card-link" href="{{ route('reports.institution-sales', ['month' => $institutionMonth]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
                         @endif
                     </header>
@@ -318,7 +340,7 @@
                             @php
                                 $share = $institutionRevenueTotal === 0 ? 0 : $institution['value'] / $institutionRevenueTotal * 100;
                                 $width = $institution['value'] / $institutionRevenueMax * 100;
-                                $institutionUrl = $institutionMonth === null
+                                $institutionUrl = ($institutionMonth === null || ! $accessContext->allows('institutions.sales.detail'))
                                     ? null
                                     : route('reports.institution-sales.show', ['institution' => $institution['id'], 'month' => $institutionMonth]);
                             @endphp
@@ -349,14 +371,18 @@
             </section>
 
             <section class="crm-dashboard-grid crm-dashboard-grid-bottom">
-                @if ($visibility['settlement_progress'] ?? false)
+                @if (($visibility['settlement_progress'] ?? false) && is_array($settlement))
                 <article class="crm-card">
                     <header class="crm-card-header">
                         <h2>{{ __('dashboard.panels.settlement') }}</h2>
                         @if ($accessContext->allows('settlements.view'))
-                            <a class="crm-card-link" href="{{ route('settlements.index') }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
+                            <a class="crm-card-link" href="{{ route('settlements.index', ['selectedPeriodEnd' => $settlement['period_end']]) }}" wire:navigate>{{ __('dashboard.panels.view_details') }} <span>›</span></a>
                         @endif
                     </header>
+                    @php
+                        $hasPositivePayable = ((int) ($settlement['positive_expected_amount'] ?? 0)) > 0;
+                        $hasNegativeCarry = ((int) ($settlement['negative_carry_amount'] ?? 0)) < 0;
+                    @endphp
                     <div class="crm-settlement">
                         <div class="crm-progress-ring">
                             <svg viewBox="0 0 130 130" aria-hidden="true">
@@ -369,12 +395,19 @@
                                     style="stroke-dashoffset: {{ number_format(345.6 * (1 - min(100, max(0, $settlement['percentage'])) / 100), 2, '.', '') }}"
                                 />
                             </svg>
-                            <span><strong class="crm-number">{{ number_format($settlement['percentage'], 1) }}%</strong><small>{{ __('dashboard.panels.settled') }}</small></span>
+                            @if (! $hasPositivePayable && $hasNegativeCarry)
+                                <span><strong class="crm-number" data-test="settlement-no-positive-payable">—</strong><small>{{ __('dashboard.panels.no_positive_payable') }}</small></span>
+                            @else
+                                <span><strong class="crm-number">{{ number_format($settlement['percentage'], 1) }}%</strong><small>{{ __('dashboard.panels.positive_payable_progress') }}</small></span>
+                            @endif
                         </div>
                         <dl>
                             <div><dt>{{ __('dashboard.panels.settled_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['settled_amount']) }}</dd></div>
                             <div><dt>{{ __('dashboard.panels.review_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['review_amount']) }}</dd></div>
                             <div><dt>{{ __('dashboard.panels.pending_fee') }}</dt><dd class="crm-number">₩ {{ number_format($settlement['pending_amount']) }}</dd></div>
+                            @if ($hasNegativeCarry)
+                                <div><dt>{{ __('dashboard.panels.negative_carry_fee') }}</dt><dd class="crm-number is-expense">₩ {{ number_format((int) $settlement['negative_carry_amount']) }}</dd></div>
+                            @endif
                             <div><dt>{{ __('dashboard.panels.total_fee') }}</dt><dd class="crm-number is-primary">₩ {{ number_format($settlement['expected_amount']) }}</dd></div>
                         </dl>
                     </div>

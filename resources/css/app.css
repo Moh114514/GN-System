@@ -127,6 +127,10 @@ select:focus[data-flux-control] {
     --crm-shadow-hover: 0 8px 24px rgb(0 0 0 / 22%);
 }
 
+html {
+    scroll-padding-top: 80px;
+}
+
 .crm-body,
 .crm-auth-body {
     min-height: 100vh;
@@ -588,11 +592,19 @@ select:focus[data-flux-control] {
     font-weight: 400;
 }
 
+:lang(ko) .crm-panel-empty,
+:lang(ko) h1,
+:lang(ko) h2 {
+    word-break: keep-all;
+}
+
 .crm-shell {
     display: flex;
     min-width: 0;
+    max-width: 100%;
     flex: 1;
     flex-direction: column;
+    overflow-x: clip;
 }
 
 .crm-topbar {
@@ -877,7 +889,10 @@ select:focus[data-flux-control] {
 }
 
 .crm-content {
+    min-width: 0;
+    max-width: 100%;
     flex: 1;
+    overflow-x: clip;
     padding: 18px 22px 24px;
 }
 
@@ -2103,13 +2118,16 @@ select:focus[data-flux-control] {
     .crm-sidebar {
         position: fixed;
         left: 0;
+        visibility: hidden;
         box-shadow: var(--crm-shadow-hover);
         transform: translateX(-105%);
-        transition: transform .25s ease;
+        transition: transform .25s ease, visibility 0s linear .25s;
     }
 
     .crm-sidebar.is-open {
+        visibility: visible;
         transform: translateX(0);
+        transition: transform .25s ease, visibility 0s;
     }
 
     .crm-scrim {
@@ -2152,15 +2170,23 @@ select:focus[data-flux-control] {
 
 @media (max-width: 767px) {
     .crm-topbar {
-        gap: 9px;
-        padding: 0 14px;
+        max-width: 100vw;
+        gap: 6px;
+        overflow-x: clip;
+        padding: 0 10px;
     }
 
     .crm-topbar h1,
+    .crm-global-search,
+    .crm-date-form,
     .crm-date-range,
     .crm-user-copy,
     .crm-language-label {
         display: none;
+    }
+
+    .crm-language-trigger {
+        padding: 0 8px;
     }
 
     .crm-content {
@@ -2207,6 +2233,8 @@ select:focus[data-flux-control] {
     }
 
     .crm-card {
+        min-width: 0;
+        max-width: 100%;
         padding: 14px;
     }
 
@@ -2283,7 +2311,9 @@ select:focus[data-flux-control] {
     }
 
     .crm-chart {
-        min-width: 490px;
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: auto;
     }
 
     .crm-trend-card {

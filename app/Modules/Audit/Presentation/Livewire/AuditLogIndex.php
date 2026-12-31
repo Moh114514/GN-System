@@ -4,6 +4,7 @@ namespace App\Modules\Audit\Presentation\Livewire;
 
 use App\Modules\Audit\Application\Contracts\AuditLogReader;
 use App\Modules\Audit\Application\Data\AuditLogFilterData;
+use App\Modules\Audit\Application\Services\AuditPermissionAccess;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -50,7 +51,7 @@ class AuditLogIndex extends Component
         $this->resetPage();
     }
 
-    public function render(AuditLogReader $reader): View
+    public function render(AuditLogReader $reader, AuditPermissionAccess $access): View
     {
         $options = $reader->filterOptions();
         $entries = $reader->paginate(new AuditLogFilterData(
@@ -61,7 +62,24 @@ class AuditLogIndex extends Component
             action: $this->action === '' ? null : $this->action,
         ), in_array($this->perPage, [20, 50, 100], true) ? $this->perPage : 20);
 
-        return view('livewire.audit.audit-log-index', compact('entries', 'options'))
+        if ($access->allowsAny(['config.users.view', 'config.business_groups.view'])) {
+            $backHref = route('configuration.users-and-notifications', ['tab' => 'users']);
+            $backLabel = __('audit.index.back');
+        } elseif ($access->allows('config.notification_recipients.manage')) {
+            $backHref = route('configuration.users-and-notifications', ['tab' => 'notifications']);
+            $backLabel = __('audit.index.back_to_notifications');
+        } elseif (auth()->user()?->canManageConfiguration()) {
+            $backHref = route('configuration.index');
+            $backLabel = __('audit.index.back_to_configuration');
+        } elseif ($access->allows('dashboard.view')) {
+            $backHref = route('dashboard');
+            $backLabel = __('audit.index.back_to_dashboard');
+        } else {
+            $backHref = route('access.index');
+            $backLabel = __('audit.index.back_to_access');
+        }
+
+        return view('livewire.audit.audit-log-index', compact('entries', 'options', 'backHref', 'backLabel'))
             ->title(__('audit.index.title'));
     }
 }

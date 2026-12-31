@@ -1,5 +1,7 @@
 {
     "2FA recovery codes": "2단계 인증 복구 코드",
+    "Are you sure you want to delete your account?": "정말로 계정을 삭제하시겠습니까?",
+    "Click here to re-send the verification email.": "인증 이메일을 다시 보내려면 여기를 클릭하세요.",
     "A new verification link has been sent to your email address.": "새 인증 링크를 이메일로 보냈습니다.",
     "A new verification link has been sent to the email address you provided during registration.": "가입 시 입력한 이메일 주소로 새 인증 링크를 보냈습니다.",
     "Appearance": "화면 설정",
@@ -15,6 +17,7 @@
     "Dark": "어둡게",
     "Dashboard": "대시보드",
     "Delete account": "계정 삭제",
+    "Delete your account and all of its resources": "계정 및 모든 관련 리소스를 삭제합니다",
     "Disable 2FA": "2단계 인증 해제",
     "Each recovery code can be used once to access your account and will be removed after use. If you need more, click Regenerate codes above.": "각 복구 코드는 계정에 한 번만 사용할 수 있으며 사용 후 삭제됩니다. 더 필요하면 위의 복구 코드 재생성을 클릭하세요.",
     "Email": "이메일",
@@ -40,6 +43,8 @@
     "Manage your two-factor authentication settings": "2단계 인증 설정 관리",
     "Name": "이름",
     "New password": "새 비밀번호",
+    "OTP Code": "인증 코드",
+    "Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.": "계정이 삭제되면 모든 리소스와 데이터가 영구적으로 삭제됩니다. 계정을 영구적으로 삭제하려면 비밀번호를 입력해 주세요.",
     "Or, return to": "또는 돌아가기",
     "Password": "비밀번호",
     "Password updated.": "비밀번호가 변경되었습니다.",
@@ -57,6 +62,7 @@
     "Regards,": "감사합니다.",
     "Resend verification email": "인증 이메일 다시 보내기",
     "Reset password": "비밀번호 재설정",
+    "Return to login": "로그인 페이지로 돌아가기",
     "Save": "저장",
     "Security": "보안",
     "Security settings": "보안 설정",
@@ -74,5 +80,10 @@
     "View recovery codes": "복구 코드 보기",
     "When you enable two-factor authentication, you will be prompted for a secure pin during login. This pin can be retrieved from a TOTP-supported application on your phone.": "2단계 인증을 활성화하면 로그인할 때 휴대폰의 TOTP 지원 앱에서 확인한 보안 PIN을 입력해야 합니다.",
     "You will be prompted for a secure, random pin during login, which you can retrieve from the TOTP-supported application on your phone.": "로그인할 때 휴대폰의 TOTP 지원 앱에서 확인한 보안 PIN을 입력해야 합니다.",
-    "If you're having trouble clicking the \":actionText\" button, copy and paste the URL below\ninto your web browser:": "\":actionText\" 버튼을 클릭하기 어렵다면 아래 링크를 복사하여 웹 브라우저에 붙여 넣으세요:"
+    "Your email address is unverified.": "이메일 주소가 아직 인증되지 않았습니다.",
+    "If you're having trouble clicking the \":actionText\" button, copy and paste the URL below\ninto your web browser:": "\":actionText\" 버튼을 클릭하기 어렵다면 아래 링크를 복사하여 웹 브라우저에 붙여 넣으세요:",
+    "login using a recovery code": "복구 코드로 로그인",
+    "login using an authentication code": "인증 코드로 로그인",
+    "or you can": "또는",
+    "or, enter the code manually": "또는 설정 키를 직접 입력"
 }

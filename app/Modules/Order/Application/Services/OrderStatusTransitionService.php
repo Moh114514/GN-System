@@ -78,7 +78,7 @@ final readonly class OrderStatusTransitionService
     private const HIDDEN_BLOCKERS = ['forbidden', 'feature_disabled', 'invalid_state'];
 
     /** Blockers caused by the global financial lock instead of the target. */
-    private const LOCK_BLOCKERS = ['order_in_settlement', 'bd_locked'];
+    private const LOCK_BLOCKERS = ['order_in_settlement', 'late_settlement_locked', 'bd_locked'];
 
     public function __construct(
         private OrderLifecycleGateway $lifecycle,

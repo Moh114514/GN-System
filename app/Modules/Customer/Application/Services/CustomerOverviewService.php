@@ -23,16 +23,23 @@ final readonly class CustomerOverviewService
     /** @return array<string, mixed> */
     public function overview(): array
     {
-        app(PermissionChecker::class)->authorize('offline.customers.view');
+        $permissions = app(PermissionChecker::class);
+        $permissions->authorize('offline.customers.view');
         $now = $this->clock->now();
+        $canViewReminders = $permissions->allows('reminders.view');
         $customer = $this->customers->overview($now);
-        $reminder = $this->reminders->overview($now);
+        $reminder = $canViewReminders
+            ? $this->reminders->overview($now)
+            : ['pending_reminders' => null, 'today_tasks' => []];
         $recentCustomers = $customer['recent_customers'];
-        $customerNames = $this->customers->namesByIds(array_column($reminder['today_tasks'], 'customer_id'));
+        $customerNames = $reminder['today_tasks'] === []
+            ? []
+            : $this->customers->namesByIds(array_column($reminder['today_tasks'], 'customer_id'));
         $agentNames = $this->agents->namesByIds(array_column($recentCustomers, 'source_id'));
         $ownerNames = $this->users->namesByIds(array_column($recentCustomers, 'owner_id'));
 
         return [
+            'can_view_reminders' => $canViewReminders,
             'pending_reminders' => $reminder['pending_reminders'],
             'today_tasks' => array_map(fn (array $task): array => [
                 ...$task,

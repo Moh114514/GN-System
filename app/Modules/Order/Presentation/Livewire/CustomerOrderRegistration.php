@@ -52,6 +52,8 @@ class CustomerOrderRegistration extends Component
     /** @var array<string, mixed>|null */
     public ?array $successResult = null;
 
+    public bool $canManageDrafts = false;
+
     public function mount(
         int $customerId,
         CustomerOrderRegistrationWorkspace $workspace,
@@ -60,6 +62,10 @@ class CustomerOrderRegistration extends Component
         $this->customerId = $customerId;
         $this->setDefaultInstitution($workspace->context($customerId));
         $this->submissionKey = (string) Str::uuid();
+        $this->canManageDrafts = $workspace->canManageDrafts($customerId);
+        if (! $this->canManageDrafts) {
+            return;
+        }
         $draft = $drafts->latestOpen($customerId);
         if ($draft !== null) {
             $this->submissionKey = $draft['id'];
@@ -319,10 +325,15 @@ class CustomerOrderRegistration extends Component
             }
         }
 
+        $capabilities = $workspace->capabilities($this->customerId);
+
         return view('livewire.orders.customer-order-registration', [
             'context' => $context,
             'commissionPreview' => $commissionPreview,
             'commissionPreviewError' => $commissionPreviewError,
+            'capabilities' => $capabilities,
+            'canUploadEvidence' => $capabilities['can_upload_evidence'],
+            'canUploadInstitutionReturn' => $capabilities['can_process_return'],
         ]);
     }
 

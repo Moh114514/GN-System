@@ -45,11 +45,11 @@
         </section>
         @endif
 
-        @if ($context->allowsAny(['config.direct_commission_rates.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))
+        @if ($context->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage', 'bd_commissions.view', 'config.agent_types.manage', 'config.agent_policies.manage', 'config.agent_grades.manage', 'config.agent_commission_rates.manage', 'config.agent_special_rates.manage']))
         <section id="configuration-commissions" class="scroll-mt-20" data-test="configuration-section-commissions">
             <h3 class="mb-3 text-lg font-semibold">{{ __('config.center.groups.commissions') }}</h3>
             <div class="grid gap-5 lg:grid-cols-2">
-                @if ($context->allows('config.direct_commission_rates.manage'))<a href="{{ route('configuration.direct-customer') }}" class="group rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm transition hover:border-teal-300 hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-teal-700" wire:navigate>
+                @if ($context->allowsAny(['config.direct_commission_rates.manage', 'config.direct_channels.manage']))<a href="{{ route('configuration.direct-customer') }}" class="group rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm transition hover:border-teal-300 hover:shadow-md dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-teal-700" wire:navigate data-test="configuration-card-direct-customer">
                     <span class="flex size-11 items-center justify-center rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-300"><flux:icon.banknotes aria-hidden="true" /></span>
                     <h4 class="mt-5 text-lg font-semibold">{{ __('config.center.cards.direct_customer.title') }}</h4>
                     <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{{ __('config.center.cards.direct_customer.description') }}</p>

@@ -98,6 +98,7 @@ return [
         'view_all' => '전체 보기',
         'updated_at' => '업데이트',
         'no_tasks' => '오늘 예정된 할 일이 없습니다.',
+        'no_reminder_permission' => '현재 계정에는 적극 알림 조회 권한이 없어 관련 작업 통계를 표시하지 않습니다.',
         'no_customers' => '고객 기록이 없습니다.',
         'columns' => [
             'customer' => '고객',

@@ -5,12 +5,12 @@
 
 ## 当前事实
 
-> 当前阶段（2026-12-26）：第七轮“订单操作异常重试与财务预览一致性修复”在本机 `feature/order-lifecycle-date-consistency`
-> 分支完成：旧页面删除/状态重试直达网关幂等重放并新增状态变化刷新提示；`changeStatus()` 校验历史请求目标状态并优先识别已记录操作；
-> `OrderEdit` 删除收费明细后刷新直客/代理商财务预览；合法重放不再额外失效报表缓存版本。本轮为缺陷修复，无新增 ADR、migration、
-> 环境变量、权限键或依赖；R7-06 手动标准原因文本摘要歧义记录为已知限制暂不修改。详细门禁、提交/CI 与环境状态见
-> [项目状态](project-status.md)顶部；决策补充见 [ADR-0017（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)。
-> 第五轮及更早历史记录保留在项目状态与 ADR-0016/0017，未删除。尚未合入 `develop`/`main`、未创建 RC、未部署或验收 UAT/Production。
+> 当前阶段（2026-12-28）：月结核对批量更新、已结清漏单核查与受控补结在本机 `feature/settlement-reconciliation-late-settlement`
+> 分支实现：第一期提供只读核对、短期预览凭证、持久化批量刷新/补生成/补关联、受控回退与结清漏单只读清单/导出；
+> 第二期个案复核、目标补结、修订/冲正写入由 `SETTLEMENT_LATE_WRITE_ENABLED`（默认 `false`）控制。新增 ADR-0018、2 个 migration
+> 与 7 个权限键；详细门禁、浏览器验收、迁移与目标环境状态见 [项目状态](project-status.md)顶部；长期决策见
+> [ADR-0018（Accepted）](adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)。尚未合入 `develop`/`main`、
+> 未创建 RC、未部署或验收 UAT/Production。第七轮及更早记录保留在项目状态与 ADR-0016/0017，未删除。
 
 | 文档 | 用途 | 权威程度与维护责任 |
 |---|---|---|
@@ -21,7 +21,7 @@
 
 ## 架构决策
 
-当前共 17 份 Accepted ADR（`0001`–`0017`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
+当前共 18 份 Accepted ADR（`0001`–`0018`），索引与阅读顺序见 [ADR 目录与模板](adr/README.md)：
 
 - [ADR 目录与模板](adr/README.md)
 - [ADR-0001：Laravel 13 基础](adr/0001-laravel-13-foundation.md)
@@ -41,6 +41,7 @@
 - [ADR-0015：未结算订单状态自由更正、回退前可恢复性与历史完成事实边界（Accepted）](adr/0015-unsettled-order-status-transition.md)
 - [ADR-0016：订单详情弹窗化交互、原因类型策略与无到院历史订单撤销边界（Accepted）](adr/0016-order-detail-modal-reason-policy-and-no-arrival-reversal.md)
 - [ADR-0017：订单生命周期第六轮兼容性、幂等与直客提示一致性（Accepted）](adr/0017-order-lifecycle-round-six-compatibility-and-consistency.md)
+- [ADR-0018：月结核对批量更新、已结清漏单核查与受控补结（Accepted）](adr/0018-settlement-reconciliation-batch-updates-and-late-settlement.md)
 
 ## 模块实现
 

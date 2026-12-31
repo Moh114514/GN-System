@@ -17,7 +17,9 @@ use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
 final readonly class BdQuarterlyCommissionService implements BdCommissionCorrectionGateway
@@ -43,10 +45,195 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     {
         $this->access->current()->authorize('bd_commissions.preview');
         $period = $this->period($quarterStart);
+        $groupIds = $this->viewerGroupScope();
 
-        return $period?->status === 'confirmed'
-            ? $this->storedCalculation($period)
-            : $this->calculate($quarterStart, $period);
+        if ($period?->status === 'confirmed') {
+            $stored = $this->storedCalculation($period, $groupIds);
+            $carried = $this->carriedAdjustmentsForPeriod($period, $groupIds);
+
+            return [
+                ...$stored,
+                'period_id' => (int) $period->id,
+                'period_status' => 'confirmed',
+                'stored_item_count' => $stored['item_count'],
+                'stored_basis_krw' => $stored['basis_krw'],
+                'stored_commission_krw' => $stored['total_commission_krw'],
+                'has_drift' => false,
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+                'unresolved_deltas' => [],
+                'carried_commission_krw' => $carried['total_krw'],
+                'carried_adjustments' => $carried['rows'],
+            ];
+        }
+
+        $live = $this->calculate($quarterStart, $period);
+        if ($period === null) {
+            return [
+                ...$live,
+                'period_id' => null,
+                'period_status' => null,
+                'stored_item_count' => null,
+                'stored_basis_krw' => null,
+                'stored_commission_krw' => null,
+                'has_drift' => false,
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+                'unresolved_deltas' => [],
+                'carried_commission_krw' => 0,
+                'carried_adjustments' => [],
+            ];
+        }
+
+        $drift = $this->driftSummary($period, $live, $groupIds);
+
+        return [
+            ...$live,
+            'period_id' => (int) $period->id,
+            'period_status' => (string) $period->status,
+            'stored_item_count' => $drift['stored_item_count'],
+            'stored_basis_krw' => $drift['stored_basis_krw'],
+            'stored_commission_krw' => $drift['stored_commission_krw'],
+            'has_drift' => $drift['has_drift'],
+            'commission_delta_krw' => $drift['commission_delta_krw'],
+            'added_order_ids' => $drift['added_order_ids'],
+            'removed_order_ids' => $drift['removed_order_ids'],
+            'changed_order_ids' => $drift['changed_order_ids'],
+            'unresolved_deltas' => $drift['unresolved_deltas'],
+            'carried_commission_krw' => $drift['carried_commission_krw'],
+            'carried_adjustments' => $drift['carried_adjustments'],
+        ];
+    }
+
+    /**
+     * @return array{
+     *   has_drift: bool,
+     *   stored_item_count: int,
+     *   live_item_count: int,
+     *   stored_basis_krw: int,
+     *   live_basis_krw: int,
+     *   stored_commission_krw: int,
+     *   live_commission_krw: int,
+     *   commission_delta_krw: int,
+     *   added_order_ids: list<int>,
+     *   removed_order_ids: list<int>,
+     *   changed_order_ids: list<int>,
+     *   unresolved_deltas: list<array{order_id: int, bd_user_id: int|null, business_group_id: int|null, amount_krw: int}>,
+     *   carried_commission_krw: int,
+     *   carried_adjustments: list<array{id: int, source_order_id: int|null, bd_user_id: int|null, business_group_id: int|null, bd_name: string, amount_krw: int, target_period_id: int, target_quarter_start: string, target_quarter_end: string, reason: string, created_at: string}>
+     * }
+     */
+    public function driftForPeriod(BdQuarterlyCommission $period): array
+    {
+        $freshPeriod = BdQuarterlyCommission::query()->findOrFail($period->id);
+        $groupIds = $this->viewerGroupScope();
+
+        if ($freshPeriod->status === 'confirmed') {
+            $stored = $this->storedCalculation($freshPeriod, $groupIds);
+            $carried = $this->carriedAdjustmentsForPeriod($freshPeriod, $groupIds);
+
+            return [
+                'has_drift' => false,
+                'stored_item_count' => $stored['item_count'],
+                'live_item_count' => $stored['item_count'],
+                'stored_basis_krw' => $stored['basis_krw'],
+                'live_basis_krw' => $stored['basis_krw'],
+                'stored_commission_krw' => $stored['total_commission_krw'],
+                'live_commission_krw' => $stored['total_commission_krw'],
+                'commission_delta_krw' => 0,
+                'added_order_ids' => [],
+                'removed_order_ids' => [],
+                'changed_order_ids' => [],
+                'unresolved_deltas' => [],
+                'carried_commission_krw' => $carried['total_krw'],
+                'carried_adjustments' => $carried['rows'],
+            ];
+        }
+
+        $live = $this->calculate(CarbonImmutable::parse($freshPeriod->quarter_start), $freshPeriod);
+
+        return $this->driftSummary($freshPeriod, $live, $groupIds);
+    }
+
+    /** @return array{target_period_id: int, created_count: int, total_delta_krw: int} */
+    public function carryReviewedDriftToNextQuarter(
+        int $periodId,
+        string $reason,
+        int $actorId,
+        ?string $ipAddress,
+    ): array {
+        abort_unless($this->access->current()->isSuperAdmin(), 403);
+        $this->access->current()->authorize('bd_commissions.adjust');
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new DomainException(__('settlements.bd_commission.errors.adjustment_reason_required'));
+        }
+
+        return DB::transaction(function () use ($periodId, $reason, $actorId, $ipAddress): array {
+            $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
+            if ($period->status !== 'reviewed') {
+                throw new DomainException(__('settlements.bd_commission.errors.carry_drift_status_invalid'));
+            }
+
+            $drift = $this->driftForPeriod($period);
+            $deltas = $drift['unresolved_deltas'];
+            if ($deltas === []) {
+                if ($drift['carried_adjustments'] !== []) {
+                    return [
+                        'target_period_id' => $drift['carried_adjustments'][0]['target_period_id'],
+                        'created_count' => 0,
+                        'total_delta_krw' => 0,
+                    ];
+                }
+
+                throw new DomainException(__('settlements.bd_commission.errors.no_drift_to_carry'));
+            }
+
+            $targetStart = CarbonImmutable::parse($period->quarter_start)->addMonths(3)->startOfQuarter();
+            $target = $this->draftPeriod($targetStart);
+            foreach ($deltas as $entry) {
+                $target->adjustments()->create([
+                    'bd_user_id' => $entry['bd_user_id'],
+                    'business_group_id' => $entry['business_group_id'],
+                    'amount_krw' => $entry['amount_krw'],
+                    'currency' => 'KRW',
+                    'source' => 'reviewed_drift_carry',
+                    'source_order_id' => $entry['order_id'],
+                    'source_quarterly_commission_id' => $period->id,
+                    'reason' => $reason,
+                    'created_by' => $actorId,
+                ]);
+            }
+            $this->refreshTotals($target);
+
+            $totalDelta = array_sum(array_column($deltas, 'amount_krw'));
+            $this->audit->record(
+                description: __('settlements.bd_commission.audit.reviewed_drift_carried'),
+                properties: [
+                    'source_period_id' => (int) $period->id,
+                    'target_period_id' => (int) $target->id,
+                    'reason' => $reason,
+                    'created_count' => count($deltas),
+                    'total_delta_krw' => $totalDelta,
+                    'deltas' => $deltas,
+                ],
+                causerId: $actorId,
+                subject: $target,
+                logName: 'bd-commission',
+                event: 'reviewed_drift_carried',
+                ipAddress: $ipAddress,
+            );
+
+            return [
+                'target_period_id' => (int) $target->id,
+                'created_count' => count($deltas),
+                'total_delta_krw' => $totalDelta,
+            ];
+        });
     }
 
     public function saveRule(
@@ -169,24 +356,42 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     {
         abort_unless($this->access->current()->isSuperAdmin(), 403);
         $this->access->current()->authorize('bd_commissions.approve');
-        $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
-        if ($period->status !== 'generated') {
-            throw new DomainException(__('settlements.bd_commission.errors.review_status_invalid'));
-        }
-        $period->update(['status' => 'reviewed', 'reviewed_by' => $actorId, 'reviewed_at' => now()]);
-        $this->recordLifecycleAudit($period, 'reviewed', $actorId, $ipAddress, __('settlements.bd_commission.audit.reviewed'));
+        DB::transaction(function () use ($periodId, $actorId, $ipAddress): void {
+            $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
+            if ($period->status !== 'generated') {
+                throw new DomainException(__('settlements.bd_commission.errors.review_status_invalid'));
+            }
+            $drift = $this->driftForPeriod($period);
+            if ($drift['has_drift']) {
+                throw new DomainException(__('settlements.bd_commission.errors.stale_snapshot_regenerate_required', [
+                    'stored' => number_format($drift['stored_commission_krw']),
+                    'current' => number_format($drift['live_commission_krw']),
+                ]));
+            }
+            $period->update(['status' => 'reviewed', 'reviewed_by' => $actorId, 'reviewed_at' => now()]);
+            $this->recordLifecycleAudit($period, 'reviewed', $actorId, $ipAddress, __('settlements.bd_commission.audit.reviewed'));
+        });
     }
 
     public function confirm(int $periodId, int $actorId, ?string $ipAddress): void
     {
         abort_unless($this->access->current()->isSuperAdmin(), 403);
         $this->access->current()->authorize('bd_commissions.confirm');
-        $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
-        if ($period->status !== 'reviewed') {
-            throw new DomainException(__('settlements.bd_commission.errors.confirm_status_invalid'));
-        }
-        $period->update(['status' => 'confirmed', 'confirmed_by' => $actorId, 'confirmed_at' => now()]);
-        $this->recordLifecycleAudit($period, 'confirmed', $actorId, $ipAddress, __('settlements.bd_commission.audit.confirmed'));
+        DB::transaction(function () use ($periodId, $actorId, $ipAddress): void {
+            $period = BdQuarterlyCommission::query()->lockForUpdate()->findOrFail($periodId);
+            if ($period->status !== 'reviewed') {
+                throw new DomainException(__('settlements.bd_commission.errors.confirm_status_invalid'));
+            }
+            $drift = $this->driftForPeriod($period);
+            if ($drift['has_drift']) {
+                throw new DomainException(__('settlements.bd_commission.errors.stale_snapshot_confirm_blocked', [
+                    'stored' => number_format($drift['stored_commission_krw']),
+                    'current' => number_format($drift['live_commission_krw']),
+                ]));
+            }
+            $period->update(['status' => 'confirmed', 'confirmed_by' => $actorId, 'confirmed_at' => now()]);
+            $this->recordLifecycleAudit($period, 'confirmed', $actorId, $ipAddress, __('settlements.bd_commission.audit.confirmed'));
+        });
     }
 
     public function addAdjustment(
@@ -245,16 +450,20 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
 
         $periods = BdQuarterlyCommission::query()
             ->when(! $organizationRead, function ($query) use ($groupIds): void {
-                $query->whereHas('items', function ($items) use ($groupIds): void {
-                    $items->where(function ($scope) use ($groupIds): void {
-                        if ($groupIds === []) {
-                            $scope->whereRaw('1 = 0');
+                $query->where(function ($periodScope) use ($groupIds): void {
+                    if ($groupIds === []) {
+                        $periodScope->whereRaw('1 = 0');
 
-                            return;
-                        }
-                        foreach ($groupIds as $groupId) {
-                            $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
-                        }
+                        return;
+                    }
+                    $periodScope->whereHas('items', function ($items) use ($groupIds): void {
+                        $items->where(function ($scope) use ($groupIds): void {
+                            foreach ($groupIds as $groupId) {
+                                $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
+                            }
+                        });
+                    })->orWhereHas('adjustments', function ($adjustments) use ($groupIds): void {
+                        $this->applyGroupAdjustmentScope($adjustments, $groupIds);
                     });
                 });
             })
@@ -275,7 +484,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
      * @return array{
      *     period: BdQuarterlyCommission,
      *     items: list<array{order_id: int, bd_user_id: int|null, bd_name: string, occurred_on: string, business_group_id: int|null, business_group_name: string, agent_name: string, basis_krw: int, rate_bps: int, commission_krw: int}>,
-     *     adjustments: list<array{bd_user_id: int|null, bd_name: string, amount_krw: int, source: string, reason: string}>
+     *     adjustments: list<array{bd_user_id: int|null, business_group_id: int|null, bd_name: string, amount_krw: int, source: string, reason: string}>
      * }
      */
     public function visibleDetail(int $periodId, ?int $bdUserId = null): array
@@ -296,10 +505,8 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             if ($targetBdUserId !== null) {
                 $items = $items->where('bd_user_id', $targetBdUserId)->values();
             }
-            $groupOrderIds = $items->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->unique()->values()->all();
-            $adjustments = $period->adjustments->filter(fn (BdCommissionAdjustment $adjustment): bool => $adjustment->bd_user_id !== null
-                && $adjustment->source_order_id !== null
-                && in_array((int) $adjustment->source_order_id, $groupOrderIds, true))
+            $adjustments = $period->adjustments->filter(fn (BdCommissionAdjustment $adjustment): bool => $adjustment->business_group_id !== null
+                && in_array((int) $adjustment->business_group_id, $groupIds, true))
                 ->when($targetBdUserId !== null, fn (Collection $rows): Collection => $rows->where('bd_user_id', $targetBdUserId))
                 ->values();
             $period->setRelation('items', $items);
@@ -351,6 +558,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             ])->all(),
             'adjustments' => $period->adjustments->map(fn (BdCommissionAdjustment $adjustment): array => [
                 'bd_user_id' => $adjustment->bd_user_id === null ? null : (int) $adjustment->bd_user_id,
+                'business_group_id' => $adjustment->business_group_id === null ? null : (int) $adjustment->business_group_id,
                 'bd_name' => $names->get((int) $adjustment->bd_user_id)['name'] ?? __('settlements.bd_commission.unknown_bd'),
                 'amount_krw' => (int) $adjustment->amount_krw,
                 'source' => (string) $adjustment->source,
@@ -450,9 +658,13 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
             $sameQuarter = $after !== null
                 && $after->occurredOn->startOfQuarter()->isSameDay($sourceStart->startOfQuarter());
 
+            $originalGroupId = $item->business_group_id !== null
+                ? (int) $item->business_group_id
+                : $this->attribution($item->attribution_snapshot)['business_group_id'];
             $this->createCorrectionAdjustment(
                 target: $target,
                 bdUserId: $this->snapshotBdId($item->attribution_snapshot),
+                businessGroupId: $originalGroupId,
                 amountKrw: -((int) $item->commission_krw),
                 sourcePeriod: $sourcePeriod,
                 orderId: (int) $item->order_id,
@@ -463,6 +675,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
                 $this->createCorrectionAdjustment(
                     target: $target,
                     bdUserId: $new['bd_user_id'],
+                    businessGroupId: $new['business_group_id'],
                     amountKrw: $new['commission_krw'],
                     sourcePeriod: $sourcePeriod,
                     orderId: (int) $item->order_id,
@@ -550,23 +763,295 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function storedCalculation(BdQuarterlyCommission $period): array
+    /**
+     * @param  array<string, mixed>  $live
+     * @param  list<int>|null  $groupIds
+     * @return array{
+     *   has_drift: bool,
+     *   stored_item_count: int,
+     *   live_item_count: int,
+     *   stored_basis_krw: int,
+     *   live_basis_krw: int,
+     *   stored_commission_krw: int,
+     *   live_commission_krw: int,
+     *   commission_delta_krw: int,
+     *   added_order_ids: list<int>,
+     *   removed_order_ids: list<int>,
+     *   changed_order_ids: list<int>,
+     *   unresolved_deltas: list<array{order_id: int, bd_user_id: int|null, business_group_id: int|null, amount_krw: int}>,
+     *   carried_commission_krw: int,
+     *   carried_adjustments: list<array{id: int, source_order_id: int|null, bd_user_id: int|null, business_group_id: int|null, bd_name: string, amount_krw: int, target_period_id: int, target_quarter_start: string, target_quarter_end: string, reason: string, created_at: string}>
+     * }
+     */
+    private function driftSummary(BdQuarterlyCommission $period, array $live, ?array $groupIds = null): array
     {
-        $detail = $this->visibleDetail((int) $period->id);
-        $items = $detail['items'];
-        $adjustment = array_sum(array_column($detail['adjustments'], 'amount_krw'));
+        $scopedItems = $this->scopedStoredItems($period, $groupIds);
+        $scopedAdjustments = $this->scopedStoredAdjustments($period, $groupIds);
+
+        $storedByOrder = [];
+        foreach ($scopedItems->sortBy('order_id') as $item) {
+            $storedByOrder[(int) $item->order_id] = [
+                'bd_user_id' => $item->bd_user_id === null ? null : (int) $item->bd_user_id,
+                'business_group_id' => $item->business_group_id === null ? null : (int) $item->business_group_id,
+                'occurred_on' => $item->occurred_on->format('Y-m-d'),
+                'basis_krw' => (int) $item->basis_krw,
+                'rate_bps' => (int) $item->rate_bps,
+                'commission_krw' => (int) $item->commission_krw,
+            ];
+        }
+
+        $liveByOrder = [];
+        foreach ($live['items'] as $item) {
+            $liveByOrder[(int) $item['order_id']] = [
+                'bd_user_id' => $item['bd_user_id'] === null ? null : (int) $item['bd_user_id'],
+                'business_group_id' => $item['business_group_id'] === null ? null : (int) $item['business_group_id'],
+                'occurred_on' => (string) $item['occurred_on'],
+                'basis_krw' => (int) $item['basis_krw'],
+                'rate_bps' => (int) $item['rate_bps'],
+                'commission_krw' => (int) $item['commission_krw'],
+            ];
+        }
+
+        $addedOrderIds = array_values(array_diff(array_keys($liveByOrder), array_keys($storedByOrder)));
+        $removedOrderIds = array_values(array_diff(array_keys($storedByOrder), array_keys($liveByOrder)));
+        $changedOrderIds = [];
+        foreach (array_intersect(array_keys($storedByOrder), array_keys($liveByOrder)) as $orderId) {
+            if ($storedByOrder[$orderId] !== $liveByOrder[$orderId]) {
+                $changedOrderIds[] = (int) $orderId;
+            }
+        }
+        sort($addedOrderIds);
+        sort($removedOrderIds);
+        sort($changedOrderIds);
+
+        $carried = $this->carriedAdjustmentsForPeriod($period, $groupIds);
+        $carriedByOrderAndTuple = [];
+        $tupleMetaByOrder = [];
+        $carriedOrderIds = [];
+        foreach ($carried['rows'] as $row) {
+            if ($row['source_order_id'] === null) {
+                continue;
+            }
+            $orderId = (int) $row['source_order_id'];
+            $bdId = $row['bd_user_id'];
+            $groupId = $row['business_group_id'];
+            $tupleKey = ($bdId === null ? 'none' : (string) $bdId).'|'.($groupId === null ? 'none' : (string) $groupId);
+            $carriedOrderIds[] = $orderId;
+            $carriedByOrderAndTuple[$orderId][$tupleKey] = ($carriedByOrderAndTuple[$orderId][$tupleKey] ?? 0) + (int) $row['amount_krw'];
+            $tupleMetaByOrder[$orderId][$tupleKey] = ['bd_user_id' => $bdId, 'business_group_id' => $groupId];
+        }
+
+        $allOrderIds = array_values(array_unique([
+            ...array_map('intval', array_keys($storedByOrder)),
+            ...array_map('intval', array_keys($liveByOrder)),
+            ...$carriedOrderIds,
+        ]));
+        sort($allOrderIds);
+
+        $unresolvedDeltas = [];
+        foreach ($allOrderIds as $orderId) {
+            $storedMap = [];
+            if (isset($storedByOrder[$orderId])) {
+                $bdId = $storedByOrder[$orderId]['bd_user_id'];
+                $groupId = $storedByOrder[$orderId]['business_group_id'];
+                $tupleKey = ($bdId === null ? 'none' : (string) $bdId).'|'.($groupId === null ? 'none' : (string) $groupId);
+                $storedMap[$tupleKey] = $storedByOrder[$orderId]['commission_krw'];
+                $tupleMetaByOrder[$orderId][$tupleKey] = ['bd_user_id' => $bdId, 'business_group_id' => $groupId];
+            }
+            $liveMap = [];
+            if (isset($liveByOrder[$orderId])) {
+                $bdId = $liveByOrder[$orderId]['bd_user_id'];
+                $groupId = $liveByOrder[$orderId]['business_group_id'];
+                $tupleKey = ($bdId === null ? 'none' : (string) $bdId).'|'.($groupId === null ? 'none' : (string) $groupId);
+                $liveMap[$tupleKey] = $liveByOrder[$orderId]['commission_krw'];
+                $tupleMetaByOrder[$orderId][$tupleKey] = ['bd_user_id' => $bdId, 'business_group_id' => $groupId];
+            }
+            $carriedMap = $carriedByOrderAndTuple[$orderId] ?? [];
+
+            $tupleKeys = array_values(array_unique([...array_keys($storedMap), ...array_keys($liveMap), ...array_keys($carriedMap)]));
+            sort($tupleKeys);
+            foreach ($tupleKeys as $tupleKey) {
+                $delta = ($liveMap[$tupleKey] ?? 0) - (($storedMap[$tupleKey] ?? 0) + ($carriedMap[$tupleKey] ?? 0));
+                if ($delta !== 0) {
+                    $meta = $tupleMetaByOrder[$orderId][$tupleKey];
+                    $unresolvedDeltas[] = [
+                        'order_id' => $orderId,
+                        'bd_user_id' => $meta['bd_user_id'],
+                        'business_group_id' => $meta['business_group_id'],
+                        'amount_krw' => $delta,
+                    ];
+                }
+            }
+        }
+
+        $storedBasis = (int) $scopedItems->sum('basis_krw');
+        $liveBasis = (int) $live['basis_krw'];
+        $storedCommission = (int) $scopedItems->sum('commission_krw') + (int) $scopedAdjustments->sum('amount_krw');
+        $liveCommission = (int) $live['total_commission_krw'];
+        if ((string) $period->status === 'reviewed') {
+            $hasDrift = $unresolvedDeltas !== [];
+            $commissionDelta = array_sum(array_column($unresolvedDeltas, 'amount_krw'));
+        } else {
+            $hasDrift = $addedOrderIds !== []
+                || $removedOrderIds !== []
+                || $changedOrderIds !== []
+                || $storedBasis !== $liveBasis
+                || $storedCommission !== $liveCommission;
+            $commissionDelta = $liveCommission - $storedCommission;
+        }
+
+        return [
+            'has_drift' => $hasDrift,
+            'stored_item_count' => count($storedByOrder),
+            'live_item_count' => count($liveByOrder),
+            'stored_basis_krw' => $storedBasis,
+            'live_basis_krw' => $liveBasis,
+            'stored_commission_krw' => $storedCommission,
+            'live_commission_krw' => $liveCommission,
+            'commission_delta_krw' => $commissionDelta,
+            'added_order_ids' => array_map('intval', $addedOrderIds),
+            'removed_order_ids' => array_map('intval', $removedOrderIds),
+            'changed_order_ids' => $changedOrderIds,
+            'unresolved_deltas' => $unresolvedDeltas,
+            'carried_commission_krw' => $carried['total_krw'],
+            'carried_adjustments' => $carried['rows'],
+        ];
+    }
+
+    /**
+     * @param  list<int>|null  $groupIds
+     * @return array<string, mixed>
+     */
+    private function storedCalculation(BdQuarterlyCommission $period, ?array $groupIds): array
+    {
+        $scopedItems = $this->scopedStoredItems($period, $groupIds);
+        $scopedAdjustments = $this->scopedStoredAdjustments($period, $groupIds);
+        $basis = (int) $scopedItems->sum('basis_krw');
+        $commission = (int) $scopedItems->sum('commission_krw');
+        $adjustment = (int) $scopedAdjustments->sum('amount_krw');
 
         return [
             'period_start' => $period->quarter_start->format('Y-m-d'),
             'period_end' => $period->quarter_end->format('Y-m-d'),
-            'basis_krw' => array_sum(array_column($items, 'basis_krw')),
-            'commission_krw' => array_sum(array_column($items, 'commission_krw')),
+            'basis_krw' => $basis,
+            'commission_krw' => $commission,
             'adjustment_krw' => $adjustment,
-            'total_commission_krw' => array_sum(array_column($items, 'commission_krw')) + $adjustment,
-            'item_count' => count($items),
-            'items' => $items,
+            'total_commission_krw' => $commission + $adjustment,
+            'item_count' => $scopedItems->count(),
+            'items' => $scopedItems->map(fn (BdQuarterlyCommissionItem $item): array => [
+                'order_id' => (int) $item->order_id,
+                'bd_user_id' => $item->bd_user_id === null ? null : (int) $item->bd_user_id,
+                'occurred_on' => $item->occurred_on->format('Y-m-d'),
+                'business_group_id' => $item->business_group_id === null ? null : (int) $item->business_group_id,
+                'basis_krw' => (int) $item->basis_krw,
+                'rate_bps' => (int) $item->rate_bps,
+                'commission_krw' => (int) $item->commission_krw,
+            ])->values()->all(),
             'rule_snapshots' => $period->rule_snapshot ?? [],
+        ];
+    }
+
+    /** @return list<int>|null */
+    private function viewerGroupScope(): ?array
+    {
+        $context = $this->access->current();
+        if ($context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read')) {
+            return null;
+        }
+
+        return $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
+    }
+
+    /**
+     * @param  list<int>|null  $groupIds
+     * @return Collection<int, BdQuarterlyCommissionItem>
+     */
+    private function scopedStoredItems(BdQuarterlyCommission $period, ?array $groupIds): Collection
+    {
+        return $period->items()
+            ->when($groupIds !== null, function ($query) use ($groupIds): void {
+                $query->where(function ($scope) use ($groupIds): void {
+                    if ($groupIds === []) {
+                        $scope->whereRaw('1 = 0');
+
+                        return;
+                    }
+                    foreach ($groupIds as $groupId) {
+                        $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
+                    }
+                });
+            })
+            ->orderBy('order_id')
+            ->get();
+    }
+
+    /**
+     * @param  list<int>|null  $groupIds
+     * @return Collection<int, BdCommissionAdjustment>
+     */
+    private function scopedStoredAdjustments(BdQuarterlyCommission $period, ?array $groupIds): Collection
+    {
+        if ($groupIds === null) {
+            return $period->adjustments()->orderBy('id')->get();
+        }
+
+        return $period->adjustments()
+            ->where(function ($query) use ($groupIds): void {
+                $this->applyGroupAdjustmentScope($query, $groupIds);
+            })
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * @param  Builder<covariant Model>  $query
+     * @param  list<int>  $groupIds
+     */
+    private function applyGroupAdjustmentScope(Builder $query, array $groupIds): void
+    {
+        if ($groupIds === []) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereIn('business_group_id', $groupIds);
+    }
+
+    /**
+     * @param  list<int>|null  $groupIds
+     * @return array{total_krw: int, rows: list<array{id: int, source_order_id: int|null, bd_user_id: int|null, business_group_id: int|null, bd_name: string, amount_krw: int, target_period_id: int, target_quarter_start: string, target_quarter_end: string, reason: string, created_at: string}>}
+     */
+    private function carriedAdjustmentsForPeriod(BdQuarterlyCommission $period, ?array $groupIds): array
+    {
+        $query = BdCommissionAdjustment::query()
+            ->with('quarterlyCommission')
+            ->where('source_quarterly_commission_id', $period->id)
+            ->where('source', 'reviewed_drift_carry')
+            ->orderBy('id');
+
+        if ($groupIds !== null) {
+            $this->applyGroupAdjustmentScope($query, $groupIds);
+        }
+
+        $rows = $query->get();
+        $names = collect($this->users->eligibleUsers())->keyBy('id');
+
+        return [
+            'total_krw' => (int) $rows->sum('amount_krw'),
+            'rows' => $rows->map(fn (BdCommissionAdjustment $adjustment): array => [
+                'id' => (int) $adjustment->id,
+                'source_order_id' => $adjustment->source_order_id === null ? null : (int) $adjustment->source_order_id,
+                'bd_user_id' => $adjustment->bd_user_id === null ? null : (int) $adjustment->bd_user_id,
+                'business_group_id' => $adjustment->business_group_id === null ? null : (int) $adjustment->business_group_id,
+                'bd_name' => $names->get((int) $adjustment->bd_user_id)['name'] ?? __('settlements.bd_commission.unknown_bd'),
+                'amount_krw' => (int) $adjustment->amount_krw,
+                'target_period_id' => (int) $adjustment->quarterly_commission_id,
+                'target_quarter_start' => $adjustment->quarterlyCommission?->quarter_start?->format('Y-m-d') ?? '',
+                'target_quarter_end' => $adjustment->quarterlyCommission?->quarter_end?->format('Y-m-d') ?? '',
+                'reason' => (string) $adjustment->reason,
+                'created_at' => $adjustment->created_at?->toDateTimeString() ?? '',
+            ])->values()->all(),
         ];
     }
 
@@ -672,6 +1157,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
     private function createCorrectionAdjustment(
         BdQuarterlyCommission $target,
         ?int $bdUserId,
+        ?int $businessGroupId,
         int $amountKrw,
         BdQuarterlyCommission $sourcePeriod,
         int $orderId,
@@ -689,6 +1175,7 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         }
         $target->adjustments()->create([
             'bd_user_id' => $bdUserId,
+            'business_group_id' => $businessGroupId,
             'amount_krw' => $amountKrw,
             'currency' => 'KRW',
             'source' => 'order_correction',
@@ -715,47 +1202,24 @@ final readonly class BdQuarterlyCommissionService implements BdCommissionCorrect
         if ($period === null) {
             return 0;
         }
-        $context = $this->access->current();
-        if ($context->isSuperAdmin() || $context->hasScope('bd_commissions.view', 'organization_read')) {
-            return (int) $period->adjustments()->sum('amount_krw');
-        }
-        $groupIds = $context->hasScope('bd_commissions.view', 'group') ? $context->businessGroupIds : [];
-        if ($groupIds === []) {
-            return 0;
-        }
-        $orderIds = $period->items()->where(function ($scope) use ($groupIds): void {
-            foreach ($groupIds as $groupId) {
-                $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
-            }
-        })->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->all();
 
-        return (int) $period->adjustments()->whereIn('source_order_id', $orderIds)->sum('amount_krw');
+        return (int) $this->scopedStoredAdjustments($period, $this->viewerGroupScope())->sum('amount_krw');
     }
 
     /** @param list<int> $groupIds */
     private function scopePeriodGroupTotals(BdQuarterlyCommission $period, array $groupIds): void
     {
-        $items = $period->items()->where(function ($scope) use ($groupIds): void {
-            if ($groupIds === []) {
-                $scope->whereRaw('1 = 0');
-
-                return;
-            }
-            foreach ($groupIds as $groupId) {
-                $scope->orWhereJsonContains('attribution_snapshot->business_group->business_group_id', $groupId);
-            }
-        });
-        $itemRows = (clone $items)->get();
-        $orderIds = $itemRows->pluck('order_id')->map(static fn (mixed $id): int => (int) $id)->unique()->values()->all();
-        $adjustments = $period->adjustments()->whereIn('source_order_id', $orderIds);
+        $itemRows = $this->scopedStoredItems($period, $groupIds);
+        $adjustmentRows = $this->scopedStoredAdjustments($period, $groupIds);
         $period->setRelation('items', $itemRows);
-        $period->setRelation('adjustments', $adjustments->get());
+        $period->setRelation('adjustments', $adjustmentRows);
+        $adjustmentTotal = (int) $adjustmentRows->sum('amount_krw');
         $period->forceFill([
             'items_count' => $itemRows->count(),
-            'adjustments_count' => (clone $adjustments)->count(),
+            'adjustments_count' => $adjustmentRows->count(),
             'total_basis_krw' => (int) $itemRows->sum('basis_krw'),
-            'total_adjustment_krw' => (int) (clone $adjustments)->sum('amount_krw'),
-            'total_commission_krw' => (int) $itemRows->sum('commission_krw') + (int) (clone $adjustments)->sum('amount_krw'),
+            'total_adjustment_krw' => $adjustmentTotal,
+            'total_commission_krw' => (int) $itemRows->sum('commission_krw') + $adjustmentTotal,
         ]);
     }
 

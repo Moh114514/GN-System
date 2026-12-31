@@ -83,7 +83,7 @@ final readonly class OrderManagementWorkspace
     }
 
     /**
-     * @param  array{search?: string, status?: string, institution_id?: int|null, agent_id?: int|null, date_field?: string, date_from?: string, date_to?: string, source_type?: string, owner_id?: int|null}  $filters
+     * @param  array{search?: string, status?: string, institution_id?: int|null, agent_id?: int|null, business_group_id?: int|null, date_field?: string, date_from?: string, date_to?: string, source_type?: string, owner_id?: int|null}  $filters
      * @return LengthAwarePaginator<int, array{
      *     id: int,
      *     customer_id: int,
@@ -128,6 +128,9 @@ final readonly class OrderManagementWorkspace
         }
         if (($filters['agent_id'] ?? null) !== null) {
             $query->where('agent_id', $filters['agent_id']);
+        }
+        if (($filters['business_group_id'] ?? null) !== null) {
+            $query->whereJsonContains('business_attribution_snapshot->business_group->business_group_id', (int) $filters['business_group_id']);
         }
         $dateField = (string) ($filters['date_field'] ?? 'created_at');
         if (! in_array($dateField, ['created_at', 'occurred_on'], true)) {
@@ -472,6 +475,8 @@ final readonly class OrderManagementWorkspace
             items: $items,
             reason: $data->reason,
             expectedUpdatedAt: $data->expectedUpdatedAt,
+            requestId: $data->requestId,
+            reasonCode: $data->reasonCode,
         ), $actorId, $ipAddress);
     }
 

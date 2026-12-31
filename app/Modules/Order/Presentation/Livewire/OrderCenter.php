@@ -22,6 +22,8 @@ class OrderCenter extends Component
 
     public string $agentFilter = '';
 
+    public string $businessGroupFilter = '';
+
     public string $dateField = 'created_at';
 
     public string $dateFrom = '';
@@ -43,6 +45,7 @@ class OrderCenter extends Component
         'statusFilter' => ['except' => ''],
         'institutionFilter' => ['except' => ''],
         'agentFilter' => ['except' => ''],
+        'businessGroupFilter' => ['except' => ''],
         'dateField' => ['except' => 'created_at'],
         'dateFrom' => ['except' => ''],
         'dateTo' => ['except' => ''],
@@ -56,16 +59,24 @@ class OrderCenter extends Component
         $this->options = $workspace->options();
     }
 
+    public function updatedAgentFilter(): void
+    {
+        if ($this->agentFilter !== '') {
+            $this->businessGroupFilter = '';
+        }
+        $this->resetPage();
+    }
+
     public function updated(string $property): void
     {
-        if (in_array($property, ['search', 'statusFilter', 'institutionFilter', 'agentFilter', 'dateField', 'dateFrom', 'dateTo', 'sourceTypeFilter', 'ownerIdFilter', 'perPage'], true)) {
+        if (in_array($property, ['search', 'statusFilter', 'institutionFilter', 'agentFilter', 'businessGroupFilter', 'dateField', 'dateFrom', 'dateTo', 'sourceTypeFilter', 'ownerIdFilter', 'perPage'], true)) {
             $this->resetPage();
         }
     }
 
     public function clearFilters(): void
     {
-        $this->reset('search', 'statusFilter', 'institutionFilter', 'agentFilter', 'dateFrom', 'dateTo', 'sourceTypeFilter', 'ownerIdFilter');
+        $this->reset('search', 'statusFilter', 'institutionFilter', 'agentFilter', 'businessGroupFilter', 'dateFrom', 'dateTo', 'sourceTypeFilter', 'ownerIdFilter');
         $this->dateField = 'created_at';
         $this->perPage = 20;
         $this->resetPage();
@@ -79,6 +90,7 @@ class OrderCenter extends Component
             'dateTo' => ['nullable', 'date_format:Y-m-d'],
             'sourceTypeFilter' => ['nullable', 'in:agent,direct'],
             'ownerIdFilter' => ['nullable', 'integer', 'min:1'],
+            'businessGroupFilter' => ['nullable', 'integer', 'min:1'],
         ]);
 
         if ($this->dateFrom !== '' && $this->dateTo !== '' && $this->dateTo < $this->dateFrom) {
@@ -90,6 +102,7 @@ class OrderCenter extends Component
             'status' => $this->statusFilter,
             'institution_id' => $this->institutionFilter === '' ? null : (int) $this->institutionFilter,
             'agent_id' => $this->agentFilter === '' ? null : (int) $this->agentFilter,
+            'business_group_id' => $this->businessGroupFilter === '' ? null : (int) $this->businessGroupFilter,
             'date_field' => $this->dateField,
             'date_from' => $this->dateFrom,
             'date_to' => $this->dateTo,

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Settlement\Application\Services;
 
+use App\Infrastructure\Concurrency\SettlementPeriodLock;
 use App\Infrastructure\Reporting\ReportDataVersion;
 use App\Infrastructure\Time\BusinessClock;
 use App\Models\User;
@@ -9,12 +10,14 @@ use App\Modules\Audit\Application\Contracts\AuditRecorder;
 use App\Modules\Auth\Application\Contracts\AccessContextResolver;
 use App\Modules\Settlement\Infrastructure\Models\Settlement;
 use App\Modules\Settlement\Infrastructure\Models\SettlementAdjustment;
+use App\Modules\Settlement\Infrastructure\Models\SettlementDocument;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRun;
 use App\Modules\Settlement\Infrastructure\Models\SettlementRunMember;
 use Brick\Math\BigDecimal;
 use Brick\Math\Exception\MathException;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
+use Closure;
 use DomainException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -35,6 +38,8 @@ final readonly class SettlementWorkflow
         private SettlementRunSummaryUpdater $summary,
         private SettlementFreshnessChecker $freshness,
         private BusinessClock $clock,
+        private SettlementRefreshService $refreshService,
+        private SettlementHeaderConsistency $headers,
     ) {}
 
     public function reject(int $settlementId, string $reason, int $actorId, ?string $ipAddress): void
@@ -70,11 +75,9 @@ final readonly class SettlementWorkflow
             throw new DomainException(__('settlements.errors.invalid_currency'));
         }
         $rate = $currency === 'CNY' ? $this->normaliseRate($exchangeRate) : null;
-        $period = $this->periodForSettlement($settlementId);
-        DB::transaction(function () use ($settlementId, $rate, $actorId, $ipAddress, $currency, $period): void {
+        $this->runFinalizationTransaction($settlementId, function () use ($settlementId, $rate, $actorId, $ipAddress, $currency): void {
             // Serialize with order writes and re-read the settlement state under
-            // the agent + consumption-month mutex before checking freshness.
-            $this->calculation->lockPeriod($period['agent_id'], $period['start'], $period['end']);
+            // the agent + consumption-month mutex before checking facts.
             $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
             if (! in_array($settlement->status, ['pending_review', 'rejected'], true)) {
                 throw new DomainException(__('settlements.errors.invalid_approval_status'));
@@ -90,7 +93,7 @@ final readonly class SettlementWorkflow
                     app(AccessContextResolver::class)->forUserId($actorId)->authorize('config.settlement_exchange_rates.manage');
                 }
             }
-            $this->assertFresh($settlement);
+            $this->assertReadyForFinalization($settlement);
             if ($currency === 'KRW') {
                 $settlement->update([
                     'settlement_currency' => 'KRW',
@@ -146,14 +149,12 @@ final readonly class SettlementWorkflow
     public function settle(int $settlementId, int $actorId, ?string $ipAddress): void
     {
         app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.payment.record', $actorId);
-        $period = $this->periodForSettlement($settlementId);
-        DB::transaction(function () use ($settlementId, $actorId, $ipAddress, $period): void {
-            $this->calculation->lockPeriod($period['agent_id'], $period['start'], $period['end']);
+        $this->runFinalizationTransaction($settlementId, function () use ($settlementId, $actorId, $ipAddress): void {
             $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
             if ($settlement->status !== 'approved') {
                 throw new DomainException(__('settlements.errors.only_approved_settle'));
             }
-            $this->assertFresh($settlement);
+            $this->assertReadyForFinalization($settlement);
             $settlement->update([
                 'status' => 'settled',
                 'settled_on' => $this->clock->now()->toDateString(),
@@ -177,9 +178,7 @@ final readonly class SettlementWorkflow
             throw new DomainException(__('settlements.errors.invalid_correction_status'));
         }
 
-        $period = $this->periodForSettlement($settlementId);
-        DB::transaction(function () use ($settlementId, $targetStatus, $reason, $actorId, $ipAddress, $period): void {
-            $this->calculation->lockPeriod($period['agent_id'], $period['start'], $period['end']);
+        $perform = function () use ($settlementId, $targetStatus, $reason, $actorId, $ipAddress): void {
             $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
             if ($settlement->status !== 'approved') {
                 throw new DomainException(__('settlements.errors.correction_not_allowed'));
@@ -187,29 +186,88 @@ final readonly class SettlementWorkflow
             if ($settlement->status === $targetStatus) {
                 throw new DomainException(__('settlements.errors.same_correction_status'));
             }
-            if (in_array($targetStatus, ['approved', 'settled'], true)) {
-                $this->assertFresh($settlement);
+            if ($targetStatus === 'settled') {
+                $this->assertReadyForFinalization($settlement);
             }
 
             $before = $this->statusSnapshot($settlement);
+            $before = [
+                ...$before,
+                'total_consumption_krw' => (int) $settlement->total_consumption_krw,
+                'total_commission_krw' => (int) $settlement->total_commission_krw,
+                'item_count' => (int) $settlement->item_count,
+                'generation_status' => (string) $settlement->generation_status,
+                'settlement_run_id' => $settlement->settlement_run_id,
+                'snapshot' => $settlement->snapshot,
+            ];
             $itemsRemoved = 0;
             $documentsRemoved = 0;
+            $documentsBefore = [];
+            $reservedAdjustments = [];
+            $affectedRunId = '';
             if ($targetStatus === 'pending_review') {
-                $itemsRemoved = DB::table('settlement_items')->where('settlement_id', $settlement->id)->delete();
-                SettlementAdjustment::query()
-                    ->where('target_settlement_id', $settlement->id)
-                    ->update(['target_settlement_id' => null]);
-                $documentsRemoved = $this->documents->discard((int) $settlement->id);
-                SettlementRunMember::query()
+                $member = SettlementRunMember::query()
                     ->where('settlement_id', $settlement->id)
+                    ->where('settlement_run_id', $settlement->settlement_run_id)
                     ->where('outcome', 'generated')
-                    ->update([
-                        'settlement_id' => null,
-                        'outcome' => 'pending',
-                        'error_message_key' => null,
-                        'error_parameters' => null,
-                        'processed_at' => null,
-                    ]);
+                    ->lockForUpdate()
+                    ->first();
+                $otherMembers = SettlementRunMember::query()
+                    ->where('settlement_id', $settlement->id)
+                    ->when($member !== null, fn ($query) => $query->where('id', '!=', $member->id))
+                    ->exists();
+                $run = $settlement->settlement_run_id === null
+                    ? null
+                    : SettlementRun::query()->lockForUpdate()->find($settlement->settlement_run_id);
+                if ($member === null || $otherMembers || $run === null
+                    || $run->period_start->toDateString() !== $settlement->period_start->toDateString()
+                    || $run->period_end->toDateString() !== $settlement->period_end->toDateString()) {
+                    throw new DomainException(__('settlements.errors.correction_not_regenerable'));
+                }
+                $downstreamCarry = SettlementAdjustment::query()
+                    ->where('adjustment_key', 'carry:settlement:'.$settlement->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($downstreamCarry !== null && $downstreamCarry->target_settlement_id !== null) {
+                    $downstream = Settlement::query()->lockForUpdate()->find($downstreamCarry->target_settlement_id);
+                    if ($downstream !== null && ! in_array($downstream->status, ['pending_review', 'rejected'], true)) {
+                        throw new DomainException(__('settlements.errors.downstream_carry_locked', ['id' => $downstream->id]));
+                    }
+                }
+                $reservedAdjustments = SettlementAdjustmentEligibility::assignedTo(SettlementAdjustment::query(), (int) $settlement->id)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                    ->map(static fn (SettlementAdjustment $adjustment): array => [
+                        'id' => (int) $adjustment->id,
+                        'key' => (string) $adjustment->adjustment_key,
+                        'kind' => (string) $adjustment->kind,
+                        'target_settlement_id' => $adjustment->target_settlement_id === null ? null : (int) $adjustment->target_settlement_id,
+                        'reserved_target_settlement_id' => $adjustment->reserved_target_settlement_id === null ? null : (int) $adjustment->reserved_target_settlement_id,
+                    ])->all();
+                $documentsBefore = [];
+                foreach (SettlementDocument::query()->where('settlement_id', $settlement->id)->orderBy('format')->get() as $document) {
+                    $documentsBefore[] = [
+                        'id' => (int) $document->id,
+                        'format' => (string) $document->format,
+                        'path' => (string) $document->path,
+                        'sha256' => (string) $document->sha256,
+                        'generated_at' => CarbonImmutable::parse((string) $document->generated_at)->toIso8601String(),
+                    ];
+                }
+                $itemsRemoved = DB::table('settlement_items')->where('settlement_id', $settlement->id)->delete();
+                // Keep target/reserved reservation intact during rollback so
+                // another period cannot claim these adjustments.
+                $this->documents->discard((int) $settlement->id);
+                $documentsRemoved = count($documentsBefore);
+                $affectedRunId = $member->settlement_run_id;
+                $member->update([
+                    'settlement_id' => null,
+                    'outcome' => 'pending',
+                    'error_message_key' => null,
+                    'error_parameters' => null,
+                    'processed_at' => null,
+                ]);
             }
             $attributes = match ($targetStatus) {
                 'settled' => [
@@ -235,6 +293,12 @@ final readonly class SettlementWorkflow
                 ],
             };
             $settlement->update($attributes);
+            if ($targetStatus === 'pending_review' && $affectedRunId !== '') {
+                $run = SettlementRun::query()->lockForUpdate()->find($affectedRunId);
+                if ($run !== null) {
+                    $this->summary->recalculate($run, allowNotification: false);
+                }
+            }
             $settlement->refresh();
             $this->audit->record(
                 description: __('settlements.audit.status_corrected'),
@@ -245,6 +309,8 @@ final readonly class SettlementWorkflow
                     'reason' => $reason,
                     'items_removed' => $itemsRemoved,
                     'documents_removed' => $documentsRemoved,
+                    'documents_before' => $documentsBefore,
+                    'reserved_adjustments' => $reservedAdjustments,
                 ],
                 causerId: $actorId,
                 subject: $settlement,
@@ -253,7 +319,16 @@ final readonly class SettlementWorkflow
                 ipAddress: $ipAddress,
                 messageKey: 'settlements.audit.status_corrected',
             );
-        });
+        };
+        if ($targetStatus === 'settled') {
+            $this->runFinalizationTransaction($settlementId, $perform);
+        } else {
+            $period = $this->periodForSettlement($settlementId);
+            DB::transaction(function () use ($perform, $period): void {
+                $this->calculation->lockPeriod($period['agent_id'], $period['start'], $period['end']);
+                $perform();
+            });
+        }
         ReportDataVersion::bumpAfterCommit();
     }
 
@@ -272,144 +347,7 @@ final readonly class SettlementWorkflow
     public function refreshSettlement(int $settlementId, string $reason, int $actorId, ?string $ipAddress): void
     {
         app(SettlementReadScope::class)->authorizeOperation($settlementId, 'settlements.refresh', $actorId);
-        $reason = trim($reason);
-        if ($reason === '') {
-            throw new DomainException(__('settlements.refresh.errors.reason_required'));
-        }
-        if (mb_strlen($reason) > 2000) {
-            throw new DomainException(__('settlements.refresh.errors.reason_too_long'));
-        }
-
-        $period = $this->periodForSettlement($settlementId);
-        DB::transaction(function () use ($settlementId, $reason, $actorId, $ipAddress, $period): void {
-            // Lock the agent + consumption-month mutex before the settlement row
-            // and adjustment locks so refresh cannot interleave with order writes
-            // or another settlement operation for the same period.
-            $this->calculation->lockPeriod($period['agent_id'], $period['start'], $period['end']);
-            $settlement = Settlement::query()->lockForUpdate()->findOrFail($settlementId);
-            $historicalImportDraft = $settlement->status === 'draft'
-                && $settlement->generation_status === 'not_applicable'
-                && $settlement->settlement_run_id === null
-                && $settlement->import_batch_id !== null
-                && data_get($settlement->snapshot, 'source') === 'historical_import';
-            if (! in_array($settlement->status, ['pending_review', 'rejected'], true) && ! $historicalImportDraft) {
-                throw new DomainException(__('settlements.refresh.errors.status_unavailable'));
-            }
-            if (! $historicalImportDraft && ($settlement->generation_status !== 'generated' || $settlement->settlement_run_id === null)) {
-                throw new DomainException(__('settlements.refresh.errors.generation_required'));
-            }
-            $before = [
-                'item_count' => (int) $settlement->item_count,
-                'total_consumption' => (int) $settlement->total_consumption_krw,
-                'total_commission' => (int) $settlement->total_commission_krw,
-            ];
-            $oldOrderIds = DB::table('settlement_items')
-                ->where('settlement_id', $settlement->id)
-                ->get(['rule_snapshot'])
-                ->map(static function (object $item): int {
-                    $snapshot = is_string($item->rule_snapshot) ? json_decode($item->rule_snapshot, true) : $item->rule_snapshot;
-
-                    return (int) data_get($snapshot, 'order.id');
-                })
-                ->filter(static fn (int $id): bool => $id > 0)
-                ->unique()
-                ->sort()
-                ->values()
-                ->all();
-
-            $periodStart = CarbonImmutable::parse($settlement->period_start);
-            $periodEnd = CarbonImmutable::parse($settlement->period_end);
-            $calculation = $this->calculation->calculate((int) $settlement->agent_id, $periodStart, $periodEnd, lockAdjustments: true);
-            $orders = $calculation['orders'];
-            $commissions = $calculation['commissions'];
-            $adjustments = $calculation['adjustments'];
-            $totalConsumption = $calculation['total_consumption_krw'];
-            $totalCommission = $calculation['total_commission_krw'];
-            $now = now();
-            $snapshot = is_array($settlement->snapshot) ? $settlement->snapshot : [];
-            if ($historicalImportDraft) {
-                $snapshot['last_refreshed_at'] = $now->toIso8601String();
-            } else {
-                $snapshot['generated_at'] = $now->toIso8601String();
-            }
-            $snapshot['adjustments'] = $adjustments->map(static fn (SettlementAdjustment $adjustment): array => [
-                'id' => (int) $adjustment->id,
-                'key' => (string) $adjustment->adjustment_key,
-                'consumption_delta_krw' => (int) $adjustment->consumption_delta_krw,
-                'commission_delta_krw' => (int) $adjustment->commission_delta_krw,
-                'reason' => (string) $adjustment->reason,
-            ])->all();
-            $settlement->update([
-                'total_consumption_krw' => $totalConsumption,
-                'total_commission_krw' => $totalCommission,
-                'payout_amount_cny_fen' => 0,
-                'item_count' => count($orders) + $adjustments->count(),
-                'generated_at' => $historicalImportDraft ? $settlement->generated_at : $now,
-                'snapshot' => $snapshot,
-            ]);
-            $snapshot['adjustment_count'] = $adjustments->count();
-            $settlement->update(['snapshot' => $snapshot]);
-            if ($adjustments->isNotEmpty()) {
-                SettlementAdjustment::query()
-                    ->whereKey($adjustments->modelKeys())
-                    ->update(['target_settlement_id' => $settlement->id]);
-            }
-            DB::table('settlement_items')->where('settlement_id', $settlement->id)->delete();
-            foreach ($orders as $order) {
-                $commission = $commissions[$order->orderId];
-                DB::table('settlement_items')->insert([
-                    'settlement_id' => $settlement->id,
-                    'order_commission_id' => $commission->id,
-                    'consumption_krw' => $order->amountKrw,
-                    'commission_krw' => $commission->amount_krw,
-                    'rule_snapshot' => json_encode([
-                        ...$commission->rule_snapshot,
-                        'order' => [
-                            'id' => $order->orderId,
-                            'customer_id' => $order->customerId,
-                            'project_name' => $order->projectName,
-                            'occurred_on' => $order->completedOn->toDateString(),
-                            'completed_on' => $order->completedOn->toDateString(),
-                        ],
-                    ], JSON_THROW_ON_ERROR),
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]);
-            }
-            $this->updateCarryForward($settlement, $totalCommission, $periodEnd);
-
-            $newOrderIds = array_values(array_map(static fn ($order): int => $order->orderId, $orders));
-            sort($newOrderIds);
-            if ($settlement->settlement_run_id !== null) {
-                $this->summary->update(SettlementRun::query()->lockForUpdate()->findOrFail($settlement->settlement_run_id));
-            }
-            $settlement->refresh();
-            $this->audit->record(
-                description: __('settlements.refresh.audit'),
-                properties: [
-                    'settlement_id' => $settlement->id,
-                    'settlement_run_id' => $settlement->settlement_run_id,
-                    'import_batch_id' => $settlement->import_batch_id,
-                    'reason' => $reason,
-                    'before' => $before,
-                    'after' => [
-                        'item_count' => (int) $settlement->item_count,
-                        'total_consumption' => (int) $settlement->total_consumption_krw,
-                        'total_commission' => (int) $settlement->total_commission_krw,
-                    ],
-                    'added_order_ids' => array_values(array_diff($newOrderIds, $oldOrderIds)),
-                    'removed_order_ids' => array_values(array_diff($oldOrderIds, $newOrderIds)),
-                    'refreshed_at' => $now->toIso8601String(),
-                ],
-                causerId: $actorId,
-                subject: $settlement,
-                logName: 'settlement',
-                event: 'refreshed',
-                ipAddress: $ipAddress,
-                messageKey: 'settlements.refresh.audit',
-            );
-        }, 3);
-        ReportDataVersion::bumpAfterCommit();
+        $this->refreshService->refresh($settlementId, $reason, $actorId, $ipAddress);
     }
 
     public function recoverUnverifiedAsHistorical(int $settlementId, string $basis, int $actorId, ?string $ipAddress): void
@@ -511,6 +449,87 @@ final readonly class SettlementWorkflow
     }
 
     /**
+     * Run a finalization write under the unified period-lock order covering
+     * the target settlement and every linked upstream settlement. The lock
+     * scope is recomputed after locking; if a new upstream dependency appeared
+     * before any row lock was taken, the empty transaction commits and retries
+     * with the expanded scope instead of locking out of order.
+     *
+     * @param  Closure(): void  $callback
+     */
+    private function runFinalizationTransaction(int $settlementId, Closure $callback): void
+    {
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $scopes = $this->finalizationLockScopes($settlementId);
+            $retry = false;
+            DB::transaction(function () use ($settlementId, $scopes, $callback, &$retry): void {
+                SettlementPeriodLock::lockScopes($scopes);
+                $authoritative = $this->finalizationLockScopes($settlementId);
+                if (array_diff($authoritative, $scopes) !== []) {
+                    $retry = true;
+
+                    return;
+                }
+                $callback();
+            }, 3);
+            if (! $retry) {
+                return;
+            }
+        }
+        throw new DomainException(__('settlements.errors.finalization_state_changed'));
+    }
+
+    /** @return list<string> */
+    private function finalizationLockScopes(int $settlementId): array
+    {
+        $settlement = Settlement::query()->findOrFail($settlementId);
+        $scopes = $this->calculation->lockScopesForPeriod(
+            (int) $settlement->agent_id,
+            CarbonImmutable::parse($settlement->period_start),
+            CarbonImmutable::parse($settlement->period_end),
+        );
+        $sourceIds = SettlementAdjustmentEligibility::assignedTo(SettlementAdjustment::query(), $settlementId)
+            ->whereNotNull('original_settlement_id')
+            ->pluck('original_settlement_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->unique()
+            ->filter(static fn (int $id): bool => $id > 0 && $id !== $settlementId)
+            ->values()
+            ->all();
+        if ($sourceIds !== []) {
+            foreach (Settlement::query()->whereIn('id', $sourceIds)->get() as $source) {
+                foreach ($this->calculation->lockScopesForPeriod(
+                    (int) $source->agent_id,
+                    CarbonImmutable::parse($source->period_start),
+                    CarbonImmutable::parse($source->period_end),
+                ) as $scope) {
+                    $scopes[] = $scope;
+                }
+            }
+        }
+        $scopes = array_values(array_unique($scopes));
+        sort($scopes, SORT_STRING);
+
+        return $scopes;
+    }
+
+    private function assertReadyForFinalization(Settlement $settlement): void
+    {
+        if ($settlement->generation_status !== 'generated') {
+            throw new DomainException(__('settlements.errors.generation_required'));
+        }
+        $header = $this->headers->check($settlement);
+        if (! $header['matches']) {
+            throw new DomainException(__(
+                'settlements.reconciliation.issues.header_items_mismatch',
+                $header['issue_parameters'],
+            ));
+        }
+        $this->assertFresh($settlement);
+        $this->assertUpstreamDependencies($settlement);
+    }
+
+    /**
      * Non-locking pre-read used to choose the advisory lock scope before any
      * row lock is taken. Authoritative checks always re-read the settlement
      * with lockForUpdate() inside the transaction.
@@ -568,6 +587,43 @@ final readonly class SettlementWorkflow
         }
     }
 
+    private function assertUpstreamDependencies(Settlement $settlement): void
+    {
+        $sourceIds = SettlementAdjustmentEligibility::assignedTo(SettlementAdjustment::query(), (int) $settlement->id)
+            ->whereNotNull('original_settlement_id')
+            ->orderBy('id')
+            ->pluck('original_settlement_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->filter(static fn (int $id): bool => $id > 0 && $id !== (int) $settlement->id)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+        if ($sourceIds === []) {
+            return;
+        }
+        $sources = Settlement::query()
+            ->whereIn('id', $sourceIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy(static fn (Settlement $source): int => (int) $source->id);
+        foreach ($sourceIds as $sourceId) {
+            $source = $sources->get($sourceId);
+            if (! $source instanceof Settlement) {
+                continue;
+            }
+            if (in_array($source->status, ['pending_review', 'rejected'], true)
+                || in_array($source->generation_status, ['pending', 'unverified'], true)
+                || ! in_array($source->status, ['approved', 'settled', 'paid', 'reconciled'], true)) {
+                throw new DomainException(__('settlements.errors.upstream_settlement_pending', [
+                    'id' => $source->id,
+                    'settlement_id' => $source->id,
+                ]));
+            }
+        }
+    }
+
     private function assertSuperAdmin(int $actorId): void
     {
         $actor = User::query()->find($actorId);
@@ -610,49 +666,5 @@ final readonly class SettlementWorkflow
             'settled_by' => $settlement->settled_by === null ? null : (int) $settlement->settled_by,
             'confirmed_at' => $settlement->confirmed_at?->toIso8601String(),
         ];
-    }
-
-    private function updateCarryForward(Settlement $settlement, int $netCommission, CarbonImmutable $periodEnd): void
-    {
-        $key = 'carry:settlement:'.$settlement->id;
-        $carry = SettlementAdjustment::query()->where('adjustment_key', $key)->lockForUpdate()->first();
-        $nextPeriodStart = $periodEnd->addDay()->startOfMonth()->toDateString();
-        if ($carry !== null) {
-            $target = $carry->target_settlement_id === null
-                ? null
-                : Settlement::query()->lockForUpdate()->find($carry->target_settlement_id);
-            $expectedCarry = min(0, $netCommission);
-            if ($target !== null && ! in_array($target->status, ['pending_review', 'rejected'], true)
-                && (int) $carry->commission_delta_krw !== $expectedCarry) {
-                throw new DomainException(__('settlements.errors.carry_forward_target_locked'));
-            }
-            if ((int) $carry->commission_delta_krw !== $expectedCarry
-                || $carry->eligible_period_start->toDateString() !== $nextPeriodStart) {
-                $carry->update([
-                    'commission_delta_krw' => $expectedCarry,
-                    'eligible_period_start' => $nextPeriodStart,
-                    'snapshot' => [...(array) $carry->snapshot, 'balance_krw' => $expectedCarry],
-                ]);
-            }
-
-            return;
-        }
-        if ($netCommission >= 0) {
-            return;
-        }
-
-        SettlementAdjustment::query()->create([
-            'agent_id' => $settlement->agent_id,
-            'original_settlement_id' => $settlement->id,
-            'adjustment_key' => $key,
-            'eligible_period_start' => $nextPeriodStart,
-            'commission_delta_krw' => $netCommission,
-            'reason' => __('settlements.adjustments.negative_balance_carry'),
-            'snapshot' => [
-                'source' => 'negative_balance_carry',
-                'source_settlement_id' => (int) $settlement->id,
-                'balance_krw' => $netCommission,
-            ],
-        ]);
     }
 }
