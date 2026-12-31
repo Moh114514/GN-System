@@ -126,6 +126,7 @@ return [
         'monthly_summary_without_valid_details' => '대리점 :agent_code의 월별 정산을 확인할 수 없습니다. :period 월 상세 내역이 모두 유효하지 않습니다.',
         'monthly_summary_without_matching_details' => '대리점 :agent_code의 :period 월별 정산을 확인할 수 없습니다. 해당 소비 월의 유효한 상세 내역이 없습니다.',
         'monthly_summary_mismatch' => '대리점 :agent_code의 :period 월별 정산과 상세 내역이 일치하지 않습니다. 입력: :filled, 계산: :calculated, 차액: :difference, 상세 행: :rows.',
+        'duplicate_settlement_summary' => '동일 배치에 에이전시 :agent_code 의 :period 월말 정산 요약이 중복되어 있습니다. 상태, 환율 및 금액을 확인하고 중복을 제거한 뒤 다시 업로드하세요: :locations.',
         'commission_amount_mismatch' => '프로모션 수수료 금액이 일치하지 않습니다. 예상 금액: :expected KRW.',
         'actual_consumption_required' => '유효한 실제 소비 날짜를 입력하세요. 예약 날짜는 소비 날짜로 사용할 수 없습니다.',
         'historical_commission_required' => '원본 프로모션 요율과 금액을 입력하세요. 요율이나 금액이 0인 경우에도 명시해야 합니다.',

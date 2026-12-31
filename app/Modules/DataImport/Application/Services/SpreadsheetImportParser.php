@@ -638,7 +638,8 @@ final readonly class SpreadsheetImportParser
             }
         }
 
-        foreach ($batch->rows()->where('profile', ImportProfile::SettlementSummary)->get() as $row) {
+        $summaryGroups = [];
+        foreach ($batch->rows()->with('file')->where('profile', ImportProfile::SettlementSummary)->orderBy('id')->get() as $row) {
             if ($row->status === ImportRowStatus::Error) {
                 continue;
             }
@@ -739,7 +740,62 @@ final readonly class SpreadsheetImportParser
                 'resolution' => $resolution,
                 'status' => $errors === [] ? ImportRowStatus::Valid : ImportRowStatus::Error,
             ]);
+
+            $periodStart = $this->cleanText($data['period_start'] ?? null);
+            $periodEnd = $this->cleanText($data['period_end'] ?? null);
+            if ($period !== null && $periodStart !== '' && $periodEnd !== '') {
+                $resolvedAgentId = $resolved->id ?? $this->agents->resolveAgentId($code);
+                $canonicalAgentKey = $resolvedAgentId !== null ? 'id:'.$resolvedAgentId : 'code:'.$code;
+                $summaryGroups["{$canonicalAgentKey}|{$periodStart}|{$periodEnd}"][] = [
+                    'row' => $row,
+                    'code' => $code,
+                    'period' => $period,
+                ];
+            }
         }
+
+        foreach ($summaryGroups as $entries) {
+            if (count($entries) < 2) {
+                continue;
+            }
+            $locations = array_map(
+                fn (array $entry): string => $this->formatImportRowLocation($entry['row']),
+                $entries,
+            );
+            $rowIds = array_map(
+                static fn (array $entry): int => (int) $entry['row']->id,
+                $entries,
+            );
+            $locationText = implode('、', $locations);
+            foreach ($entries as $entry) {
+                /** @var ImportRow $dupRow */
+                $dupRow = $entry['row'];
+                $dupErrors = $dupRow->errors ?? [];
+                $dupErrors[] = __('imports.errors.duplicate_settlement_summary', [
+                    'agent_code' => $entry['code'],
+                    'period' => $entry['period'],
+                    'locations' => $locationText,
+                ]);
+                $dupResolution = $dupRow->resolution ?? [];
+                $dupResolution['duplicate_settlement_summary'] = [
+                    'locations' => $locations,
+                    'row_ids' => $rowIds,
+                ];
+                $dupRow->update([
+                    'errors' => array_values(array_unique($dupErrors)),
+                    'resolution' => $dupResolution,
+                    'status' => ImportRowStatus::Error,
+                ]);
+            }
+        }
+    }
+
+    private function formatImportRowLocation(ImportRow $row): string
+    {
+        $fileName = $row->file->original_name ?? 'unknown';
+        $sheetName = $row->sheet_name ?: __('imports.historical.tables.default_sheet');
+
+        return "{$fileName} / {$sheetName} #{$row->source_row}";
     }
 
     /** @param array<string, string|null> $agentMap */

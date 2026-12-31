@@ -486,6 +486,325 @@ class DataImportCommitTest extends TestCase
         );
     }
 
+    public function test_same_batch_duplicate_settlement_summary_beyond_dry_run_limit_is_blocked(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+        $agentType = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $agent = Agent::query()->create([
+            'agent_type_code_id' => $agentType->id,
+            'code' => 'DUP-JG',
+            'name' => '超限重复代理',
+            'cooperation_status' => 'active',
+        ]);
+
+        $batch = ImportBatch::query()->create([
+            'created_by' => $user->id,
+            'status' => ImportBatchStatus::Validated,
+            'total_rows' => 101,
+            'valid_rows' => 101,
+            'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
+        ]);
+        $file = ImportFile::query()->create([
+            'import_batch_id' => $batch->id,
+            'original_name' => 'over-100-dup.csv',
+            'extension' => 'csv',
+            'mime_type' => 'text/csv',
+            'size_bytes' => 10,
+            'sha256' => str_repeat('d', 64),
+            'encrypted_path' => 'imports/over-100-dup.enc',
+            'status' => 'parsed',
+        ]);
+
+        $baseMonth = CarbonImmutable::parse('2020-01-01');
+        for ($i = 0; $i < 100; $i++) {
+            $monthStart = $baseMonth->addMonths($i);
+            ImportRow::query()->create([
+                'import_batch_id' => $batch->id,
+                'import_file_id' => $file->id,
+                'sheet_name' => '月结汇总',
+                'source_row' => $i + 2,
+                'profile' => ImportProfile::SettlementSummary,
+                'status' => ImportRowStatus::Valid,
+                'normalized_data' => [
+                    'agent_code' => $agent->code,
+                    'settlement_period' => $monthStart->format('Y-m'),
+                    'period_start' => $monthStart->toDateString(),
+                    'period_end' => $monthStart->endOfMonth()->toDateString(),
+                    'settled_on' => $monthStart->endOfMonth()->addDays(5)->toDateString(),
+                    'exchange_rate_krw_per_cny' => '224',
+                    'consumption_krw' => 0,
+                    'commission_krw' => 0,
+                    'payout_cny_fen' => 0,
+                    'status' => 'paid',
+                ],
+            ]);
+        }
+
+        // Row 101 collides with Row 1 (2020-01) with conflicting draft status.
+        ImportRow::query()->create([
+            'import_batch_id' => $batch->id,
+            'import_file_id' => $file->id,
+            'sheet_name' => '月结汇总',
+            'source_row' => 102,
+            'profile' => ImportProfile::SettlementSummary,
+            'status' => ImportRowStatus::Valid,
+            'normalized_data' => [
+                'agent_code' => $agent->code,
+                'settlement_period' => '2020-01',
+                'period_start' => '2020-01-01',
+                'period_end' => '2020-01-31',
+                'settled_on' => '2020-02-05',
+                'exchange_rate_krw_per_cny' => '224',
+                'consumption_krw' => 0,
+                'commission_krw' => 0,
+                'payout_cny_fen' => 0,
+                'status' => 'draft',
+            ],
+        ]);
+
+        try {
+            app(ImportBatchCommitter::class)->dryRun($batch, 100);
+            $this->fail('Duplicate summary at row 101 must fail dryRun even with limit=100.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('#2', $exception->getMessage());
+            $this->assertStringContainsString('#102', $exception->getMessage());
+        }
+
+        // Even if summary claims dry_run passed, commit() also rejects the duplicate.
+        $batch->update([
+            'status' => ImportBatchStatus::Validated,
+            'summary' => [
+                'parser_version' => SpreadsheetImportParser::PARSER_VERSION,
+                'dry_run_completed_at' => now()->toIso8601String(),
+                'stages' => ['dry_run' => ['status' => 'passed', 'passed_rows' => 100]],
+            ],
+        ]);
+
+        try {
+            app(ImportBatchCommitter::class)->commit($batch->fresh());
+            $this->fail('Duplicate summary at row 101 must fail commit.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('#2', $exception->getMessage());
+            $this->assertStringContainsString('#102', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('settlements', 0);
+    }
+
+    public function test_gn_15_cross_batch_import_blocks_empty_draft_and_reserved_or_late_case_references(): void
+    {
+        $this->seed(PhaseTwoReferenceDataSeeder::class);
+        $user = User::factory()->superAdmin()->withTwoFactor()->create();
+        $agentType = AgentTypeCode::query()->where('code', 'JG')->firstOrFail();
+        $gateway = app(SettlementImportGateway::class);
+        $committer = app(ImportBatchCommitter::class);
+
+        $cases = [
+            'empty_draft',
+            'reserved_target_only',
+            'late_case_reference',
+            'settlement_items_reference',
+        ];
+
+        foreach ($cases as $index => $case) {
+            $agentCode = 'CB'.$index.'-JG';
+            $agent = Agent::query()->create([
+                'agent_type_code_id' => $agentType->id,
+                'code' => $agentCode,
+                'name' => '跨批草稿'.$case,
+                'cooperation_status' => 'active',
+            ]);
+
+            $originBatch = ImportBatch::query()->create([
+                'created_by' => $user->id,
+                'status' => ImportBatchStatus::Completed,
+                'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
+            ]);
+            $existingId = $gateway->upsertSettlement(new SettlementImportData(
+                agentId: $agent->id,
+                periodStart: CarbonImmutable::parse('2026-06-01'),
+                periodEnd: CarbonImmutable::parse('2026-06-30'),
+                settledOn: CarbonImmutable::parse('2026-07-05'),
+                exchangeRateKrwPerCny: '220',
+                totalConsumptionKrw: 0,
+                totalCommissionKrw: 0,
+                payoutAmountCnyFen: 0,
+                status: 'draft',
+                importBatchId: $originBatch->id,
+            ));
+
+            if ($case === 'reserved_target_only') {
+                DB::table('settlement_adjustments')->insert([
+                    'agent_id' => $agent->id,
+                    'reserved_target_settlement_id' => $existingId,
+                    'adjustment_key' => 'reserved-only-'.$index,
+                    'kind' => 'late_order',
+                    'eligible_period_start' => '2026-06-01',
+                    'consumption_delta_krw' => 10000,
+                    'commission_delta_krw' => 1000,
+                    'reason' => '预留目标测试',
+                    'created_by' => $user->id,
+                    'snapshot' => '{}',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } elseif ($case === 'late_case_reference') {
+                $customerId = DB::table('customers')->insertGetId([
+                    'code' => $agentCode.'-0001',
+                    'name' => '漏单测试客户'.$index,
+                    'source_type' => 'agent',
+                    'source_agent_id' => $agent->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $institutionId = (int) DB::table('institutions')->value('id');
+                $orderId = DB::table('orders')->insertGetId([
+                    'customer_id' => $customerId,
+                    'institution_id' => $institutionId,
+                    'agent_id' => $agent->id,
+                    'project_name' => '漏单项目',
+                    'amount_krw' => 10000,
+                    'occurred_on' => '2026-06-15',
+                    'completed_on' => '2026-06-15',
+                    'completed_at' => '2026-06-15 00:00:00',
+                    'completion_precision' => 'date',
+                    'status' => 'completed',
+                    'record_status' => 'active',
+                    'owner_id' => $user->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                DB::table('settlement_late_cases')->insert([
+                    'source_order_id' => $orderId,
+                    'agent_id' => $agent->id,
+                    'source_period_start' => '2026-06-01',
+                    'source_period_end' => '2026-06-30',
+                    'source_settlement_id' => $existingId,
+                    'source_fingerprint' => str_repeat((string) $index, 64),
+                    'source_facts' => '{}',
+                    'source_consumption_krw' => 10000,
+                    'source_commission_krw' => 1000,
+                    'confirmed_consumption_krw' => 10000,
+                    'confirmed_commission_krw' => 1000,
+                    'status' => 'pending_review',
+                    'revision' => 1,
+                    'submitted_by' => $user->id,
+                    'submitted_at' => now(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } elseif ($case === 'settlement_items_reference') {
+                $customerId = DB::table('customers')->insertGetId([
+                    'code' => $agentCode.'-0001',
+                    'name' => '明细测试客户'.$index,
+                    'source_type' => 'agent',
+                    'source_agent_id' => $agent->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $institutionId = (int) DB::table('institutions')->value('id');
+                $orderId = DB::table('orders')->insertGetId([
+                    'customer_id' => $customerId,
+                    'institution_id' => $institutionId,
+                    'agent_id' => $agent->id,
+                    'project_name' => '明细项目',
+                    'amount_krw' => 10000,
+                    'occurred_on' => '2026-06-15',
+                    'completed_on' => '2026-06-15',
+                    'completed_at' => '2026-06-15 00:00:00',
+                    'completion_precision' => 'date',
+                    'status' => 'completed',
+                    'record_status' => 'active',
+                    'owner_id' => $user->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $commissionId = DB::table('order_commissions')->insertGetId([
+                    'order_id' => $orderId,
+                    'agent_id' => $agent->id,
+                    'rate_bps' => 1000,
+                    'amount_krw' => 1000,
+                    'rule_snapshot' => '{}',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                DB::table('settlement_items')->insert([
+                    'settlement_id' => $existingId,
+                    'order_commission_id' => $commissionId,
+                    'consumption_krw' => 10000,
+                    'commission_krw' => 1000,
+                    'rule_snapshot' => '{}',
+                    'import_batch_id' => $originBatch->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            $newBatch = ImportBatch::query()->create([
+                'created_by' => $user->id,
+                'status' => ImportBatchStatus::Validated,
+                'total_rows' => 1,
+                'valid_rows' => 1,
+                'summary' => ['parser_version' => SpreadsheetImportParser::PARSER_VERSION],
+            ]);
+            $newFile = ImportFile::query()->create([
+                'import_batch_id' => $newBatch->id,
+                'original_name' => "cross-batch-{$case}.csv",
+                'extension' => 'csv',
+                'mime_type' => 'text/csv',
+                'size_bytes' => 10,
+                'sha256' => str_repeat((string) ($index + 5), 64),
+                'encrypted_path' => "imports/cross-batch-{$case}.enc",
+                'status' => 'parsed',
+            ]);
+            ImportRow::query()->create([
+                'import_batch_id' => $newBatch->id,
+                'import_file_id' => $newFile->id,
+                'source_row' => 2,
+                'profile' => ImportProfile::SettlementSummary,
+                'status' => ImportRowStatus::Valid,
+                'normalized_data' => [
+                    'agent_code' => $agentCode,
+                    'period_start' => '2026-06-01',
+                    'period_end' => '2026-06-30',
+                    'settled_on' => '2026-07-05',
+                    'exchange_rate_krw_per_cny' => '220',
+                    'consumption_krw' => 0,
+                    'commission_krw' => 0,
+                    'payout_cny_fen' => 0,
+                    'status' => 'paid',
+                ],
+            ]);
+
+            try {
+                $committer->dryRun($newBatch);
+                $this->fail("dryRun must block cross-batch overwrite for {$case}.");
+            } catch (DomainException $exception) {
+                $this->assertStringContainsString('禁止覆盖', $exception->getMessage(), "case={$case}");
+            }
+
+            $newBatch->update([
+                'status' => ImportBatchStatus::Validated,
+                'summary' => [
+                    'parser_version' => SpreadsheetImportParser::PARSER_VERSION,
+                    'dry_run_completed_at' => now()->toIso8601String(),
+                    'stages' => ['dry_run' => ['status' => 'passed', 'passed_rows' => 1]],
+                ],
+            ]);
+            try {
+                $committer->commit($newBatch->fresh());
+                $this->fail("commit must block cross-batch overwrite for {$case}.");
+            } catch (DomainException $exception) {
+                $this->assertStringContainsString('禁止覆盖', $exception->getMessage(), "case={$case}");
+            }
+
+            $after = Settlement::query()->findOrFail($existingId);
+            $this->assertSame('draft', $after->status, "case={$case}");
+            $this->assertSame($originBatch->id, $after->import_batch_id, "case={$case}");
+        }
+    }
+
     /** @return array{User, ImportBatch, ImportFile} */
     private function batch(): array
     {

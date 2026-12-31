@@ -82,15 +82,12 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
 
         $existingBatchId = $existing?->import_batch_id === null ? null : (string) $existing->import_batch_id;
         if ($existing !== null && $existingBatchId !== $data->importBatchId) {
-            $isProtected = (string) $existing->status !== 'draft'
+            $hasDependencies = $this->hasSettlementDependencies($existing);
+            $isProtected = $data->importBatchId !== null
+                || (string) $existing->status !== 'draft'
                 || (string) $existing->generation_status !== 'not_applicable'
                 || $existing->settlement_run_id !== null
-                || DB::table('settlement_items')->where('settlement_id', $existing->id)->exists()
-                || DB::table('settlement_run_members')->where('settlement_id', $existing->id)->exists()
-                || DB::table('settlement_adjustments')
-                    ->where('source_settlement_id', $existing->id)
-                    ->orWhere('target_settlement_id', $existing->id)
-                    ->exists();
+                || $hasDependencies;
 
             if ($isProtected) {
                 throw new DomainException(__('settlements.errors.historical_import_conflict', [
@@ -218,6 +215,25 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
         return $this->blockers($batchId, $completedAt);
     }
 
+    private function hasSettlementDependencies(Settlement $existing): bool
+    {
+        return DB::table('settlement_items')->where('settlement_id', $existing->id)->exists()
+            || DB::table('settlement_run_members')->where('settlement_id', $existing->id)->exists()
+            || DB::table('settlement_adjustments')
+                ->where(function ($query) use ($existing): void {
+                    $query->where('original_settlement_id', $existing->id)
+                        ->orWhere('target_settlement_id', $existing->id)
+                        ->orWhere('reserved_target_settlement_id', $existing->id);
+                })
+                ->exists()
+            || DB::table('settlement_late_cases')
+                ->where(function ($query) use ($existing): void {
+                    $query->where('source_settlement_id', $existing->id)
+                        ->orWhere('target_settlement_id', $existing->id);
+                })
+                ->exists();
+    }
+
     /**
      * Block rollback while imported settlements are reviewed/settled/paid/
      * reconciled or still referenced by monthly runs, items, adjustments or
@@ -318,6 +334,7 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
         if ($settlementIds !== []) {
             $conditions[] = ['original_settlement_id', $settlementIds];
             $conditions[] = ['target_settlement_id', $settlementIds];
+            $conditions[] = ['reserved_target_settlement_id', $settlementIds];
         }
         if ($commissionIds !== []) {
             $conditions[] = ['order_commission_id', $commissionIds];
@@ -345,6 +362,7 @@ final class DatabaseSettlementImportGateway implements SettlementImportGateway
         if ($settlementIds !== []) {
             $lateConditions[] = ['source_order_id', $orderIds];
             $lateConditions[] = ['source_settlement_id', $settlementIds];
+            $lateConditions[] = ['target_settlement_id', $settlementIds];
         }
         if ($commissionIds !== []) {
             $lateConditions[] = ['order_commission_id', $commissionIds];

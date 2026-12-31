@@ -51,6 +51,7 @@ final readonly class ImportBatchCommitter
                 throw new RuntimeException('只有已验证批次可以执行事务预演。');
             }
             $this->assertCurrentParserVersion($batch);
+            $this->assertNoDuplicateSettlementSummaries($batch);
 
             DB::transaction(function () use ($batch, $limit): void {
                 $includedIds = $batch->rows()
@@ -101,6 +102,7 @@ final readonly class ImportBatchCommitter
                 throw new RuntimeException('只有零错误、零待处理项的已验证批次可以正式导入。');
             }
             $this->assertCurrentParserVersion($batch);
+            $this->assertNoDuplicateSettlementSummaries($batch);
 
             $this->assertDryRunPassed($batch);
             $batch->update(['status' => ImportBatchStatus::Committing]);
@@ -158,6 +160,56 @@ final readonly class ImportBatchCommitter
         if ($batch->requiresReparseForCurrentParser()) {
             throw new RuntimeException(__('imports.errors.parser_version_outdated'));
         }
+    }
+
+    private function assertNoDuplicateSettlementSummaries(ImportBatch $batch): void
+    {
+        $groups = [];
+        $rows = $batch->rows()
+            ->with('file')
+            ->where('profile', ImportProfile::SettlementSummary)
+            ->where('status', ImportRowStatus::Valid)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($rows as $row) {
+            $data = $row->normalized_data ?? [];
+            $agentCode = $this->nullableString($data['agent_code'] ?? null);
+            $periodStart = $this->carbon($data['period_start'] ?? null);
+            $periodEnd = $this->carbon($data['period_end'] ?? null);
+            if ($agentCode === null || $periodStart === null || $periodEnd === null) {
+                continue;
+            }
+            $agentId = $this->agents->resolveAgentId($agentCode);
+            $canonicalAgentKey = $agentId !== null ? 'id:'.$agentId : 'code:'.$agentCode;
+            $periodLabel = (string) ($data['settlement_period'] ?? $periodStart->format('Y-m'));
+            $key = "{$canonicalAgentKey}|{$periodStart->toDateString()}|{$periodEnd->toDateString()}";
+            $groups[$key][] = [
+                'agent_code' => $agentCode,
+                'period' => $periodLabel,
+                'location' => $this->formatRowLocation($row),
+            ];
+        }
+
+        foreach ($groups as $entries) {
+            if (count($entries) < 2) {
+                continue;
+            }
+
+            throw new RuntimeException(__('imports.errors.duplicate_settlement_summary', [
+                'agent_code' => $entries[0]['agent_code'],
+                'period' => $entries[0]['period'],
+                'locations' => implode('、', array_column($entries, 'location')),
+            ]));
+        }
+    }
+
+    private function formatRowLocation(ImportRow $row): string
+    {
+        $fileName = $row->file->original_name ?? 'unknown';
+        $sheetName = $row->sheet_name ?: __('imports.historical.tables.default_sheet');
+
+        return "{$fileName} / {$sheetName} #{$row->source_row}";
     }
 
     private function assertDryRunPassed(ImportBatch $batch): void
@@ -335,6 +387,7 @@ final readonly class ImportBatchCommitter
 
     private function commitSettlements(ImportBatch $batch): void
     {
+        $seenSettlementKeys = [];
         foreach ($this->rows($batch, ImportProfile::SettlementSummary) as $row) {
             $data = $row->normalized_data ?? [];
             $agentId = $this->agents->resolveAgentId($this->requiredString($data, 'agent_code'));
@@ -347,6 +400,19 @@ final readonly class ImportBatchCommitter
             if ($periodStart === null || $periodEnd === null) {
                 throw new RuntimeException('月结汇总缺少可推导结算周期的结算日期。');
             }
+
+            $settlementKey = "{$agentId}|{$periodStart->toDateString()}|{$periodEnd->toDateString()}";
+            if (isset($seenSettlementKeys[$settlementKey])) {
+                $row->loadMissing('file');
+                $firstLocation = $seenSettlementKeys[$settlementKey];
+                throw new RuntimeException(__('imports.errors.duplicate_settlement_summary', [
+                    'agent_code' => (string) $data['agent_code'],
+                    'period' => (string) ($data['settlement_period'] ?? $periodStart->format('Y-m')),
+                    'locations' => implode('、', [$firstLocation, $this->formatRowLocation($row)]),
+                ]));
+            }
+            $row->loadMissing('file');
+            $seenSettlementKeys[$settlementKey] = $this->formatRowLocation($row);
 
             $rawValues = is_array($row->raw_payload_encrypted) ? ($row->raw_payload_encrypted['values'] ?? null) : null;
             if (is_array($rawValues) && array_key_exists('结算状态', $rawValues)) {

@@ -6,7 +6,7 @@
             <p class="mt-1 text-sm text-zinc-600">{{ __('settlements.bd_commission.description') }}</p>
         </div>
         <div class="flex flex-wrap items-end gap-2">
-            <flux:input type="date" wire:model="quarterStart" label="{{ __('settlements.bd_commission.quarter') }}" />
+            <flux:input type="date" wire:model.live="quarterStart" label="{{ __('settlements.bd_commission.quarter') }}" />
             @if ($canPreview)
                 <flux:button wire:click="preview" variant="ghost">{{ __('settlements.bd_commission.preview') }}</flux:button>
             @endif
@@ -112,25 +112,70 @@
             <div class="mt-4 overflow-x-auto"><table class="min-w-full text-left text-sm"><thead><tr class="border-b text-zinc-500"><th class="p-2">{{ __('settlements.bd_commission.order') }}</th><th class="p-2">{{ __('settlements.bd_commission.bd') }}</th><th class="p-2">{{ __('settlements.bd_commission.occurred_on') }}</th><th class="p-2">{{ __('settlements.bd_commission.basis') }}</th><th class="p-2">{{ __('settlements.bd_commission.rate') }}</th><th class="p-2">{{ __('settlements.bd_commission.commission') }}</th></tr></thead><tbody>
                 @forelse ($visibleItems as $item)<tr class="border-b"><td class="p-2">#{{ $item['order_id'] }}</td><td class="p-2">{{ $item['bd_name'] }}</td><td class="p-2">{{ $item['occurred_on'] }}</td><td class="p-2">₩ {{ number_format($item['basis_krw']) }}</td><td class="p-2">{{ number_format($item['rate_bps'] / 100, 2) }}%</td><td class="p-2">₩ {{ number_format($item['commission_krw']) }}</td></tr>@empty<tr><td colspan="6" class="p-4 text-center text-zinc-500">{{ __('settlements.bd_commission.empty_items') }}</td></tr>@endforelse
             </tbody></table></div>
-            @if ($canManageQuarter && in_array($detail['period']->status, ['draft', 'generated'], true))
+            @if ($detail['adjustments'] !== [])
+                <div class="mt-4 overflow-x-auto" data-test="bd-commission-adjustments-list">
+                    <h3 class="mb-2 text-sm font-semibold text-zinc-700 dark:text-zinc-200">{{ __('settlements.bd_commission.adjustments_list_title') }}</h3>
+                    <table class="min-w-full text-left text-sm">
+                        <thead><tr class="border-b text-zinc-500"><th class="p-2">{{ __('settlements.bd_commission.bd') }}</th><th class="p-2">{{ __('settlements.bd_commission.status') }}</th><th class="p-2">{{ __('settlements.bd_commission.adjustment_amount') }}</th><th class="p-2">{{ __('settlements.bd_commission.reason') }}</th></tr></thead>
+                        <tbody>
+                            @foreach ($detail['adjustments'] as $adj)
+                                <tr class="border-b"><td class="p-2">{{ $adj['bd_name'] }}</td><td class="p-2">{{ __('settlements.bd_commission.adjustment_sources.'.$adj['source']) }}</td><td class="p-2">₩ {{ number_format($adj['amount_krw']) }}</td><td class="p-2">{{ $adj['reason'] }}</td></tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+            @if ($canManageQuarter && in_array($signoffPeriod->status, ['draft', 'generated'], true))
                 <div class="mt-5 grid gap-3 md:grid-cols-4"><flux:select wire:model="adjustmentBdUserId" label="{{ __('settlements.bd_commission.bd') }}"><option value="">{{ __('settlements.bd_commission.allocation') }}</option>@foreach ($users as $user)<option value="{{ $user['id'] }}">{{ $user['name'] }}</option>@endforeach</flux:select><flux:input type="number" wire:model="adjustmentAmountKrw" label="{{ __('settlements.bd_commission.adjustment_amount') }}" /><flux:input wire:model="adjustmentReason" label="{{ __('settlements.bd_commission.reason') }}" /><div class="flex items-end"><flux:button wire:click="addAdjustment" variant="primary" class="w-auto">{{ __('settlements.bd_commission.add_adjustment') }}</flux:button></div></div>
             @endif
-            @if ($canManageQuarter)
+            @if ($canManageQuarter && $signoffPeriod !== null)
                 @php
                     $hasDetailDrift = ! empty($detailDrift['has_drift']) || $detailDriftError !== null;
+                    $carriedRows = $detailDrift['carried_adjustments'] ?? [];
+                    $unresolvedDeltas = $detailDrift['unresolved_deltas'] ?? [];
                 @endphp
+                @if ($carriedRows !== [])
+                    <div class="mt-4 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-sm text-teal-900 dark:border-teal-800 dark:bg-teal-950/30 dark:text-teal-100" data-test="bd-commission-carried-drift">
+                        <h3 class="font-semibold">{{ __('settlements.bd_commission.carried_drift_title') }}</h3>
+                        <div class="mt-2 overflow-x-auto">
+                            <table class="min-w-full text-left text-xs">
+                                <thead><tr class="border-b border-teal-200 dark:border-teal-800"><th class="p-2">{{ __('settlements.bd_commission.order') }}</th><th class="p-2">{{ __('settlements.bd_commission.bd') }}</th><th class="p-2">{{ __('settlements.bd_commission.adjustment_amount') }}</th><th class="p-2">{{ __('settlements.bd_commission.carried_drift_target') }}</th><th class="p-2">{{ __('settlements.bd_commission.reason') }}</th></tr></thead>
+                                <tbody>
+                                    @foreach ($carriedRows as $row)
+                                        <tr class="border-b border-teal-100 dark:border-teal-900"><td class="p-2">#{{ $row['source_order_id'] }}</td><td class="p-2">{{ $row['bd_name'] }}</td><td class="p-2">₩ {{ number_format((int) $row['amount_krw']) }}</td><td class="p-2">{{ $row['target_quarter_start'] }} — {{ $row['target_quarter_end'] }}</td><td class="p-2">{{ $row['reason'] }}</td></tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                @endif
                 @if ($detailDriftError !== null)
                     <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="bd-commission-detail-drift">{{ $detailDriftError }}</div>
                 @elseif (! empty($detailDrift['has_drift']))
                     <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100" data-test="bd-commission-detail-drift">
-                        {{ __($detail['period']->status === 'reviewed' ? 'settlements.bd_commission.drift_reviewed_notice' : 'settlements.bd_commission.drift_preview_notice', [
+                        {{ __($signoffPeriod->status === 'reviewed' ? 'settlements.bd_commission.drift_reviewed_notice' : 'settlements.bd_commission.drift_preview_notice', [
                             'stored' => number_format((int) $detailDrift['stored_commission_krw']),
                             'current' => number_format((int) $detailDrift['live_commission_krw']),
                             'delta' => number_format((int) $detailDrift['commission_delta_krw']),
                         ]) }}
                     </div>
+                    @if ($signoffPeriod->status === 'reviewed' && $unresolvedDeltas !== [])
+                        <div class="mt-3 rounded-xl border border-amber-200 bg-white p-4 dark:border-amber-800 dark:bg-zinc-900" data-test="bd-commission-carry-drift-panel">
+                            <p class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{{ __('settlements.bd_commission.carry_drift_title') }}</p>
+                            <div class="mt-3 grid gap-3 md:grid-cols-4 md:items-end">
+                                <div class="md:col-span-3"><flux:input wire:model="driftCarryReason" label="{{ __('settlements.bd_commission.carry_drift_reason') }}" /></div>
+                                <div><flux:button wire:click="carryReviewedDrift" variant="primary" data-test="bd-commission-carry-drift-button">{{ __('settlements.bd_commission.carry_drift_button') }}</flux:button></div>
+                            </div>
+                        </div>
+                    @endif
                 @endif
-                <div class="mt-4 flex flex-wrap justify-end gap-2">@if ($detail['period']->status === 'generated')<flux:button wire:click="submitReview" :disabled="$hasDetailDrift">{{ __('settlements.bd_commission.review') }}</flux:button>@endif @if ($detail['period']->status === 'reviewed')<flux:button wire:click="confirm" variant="primary" :disabled="$hasDetailDrift">{{ __('settlements.bd_commission.confirm') }}</flux:button>@endif</div>
+                <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs text-zinc-500" data-test="bd-commission-signoff-target">{{ __('settlements.bd_commission.signoff_target', ['start' => $signoffPeriod->quarter_start->format('Y-m-d'), 'end' => $signoffPeriod->quarter_end->format('Y-m-d'), 'total' => number_format((int) $signoffPeriod->total_commission_krw)]) }}</span>
+                    <div class="flex flex-wrap justify-end gap-2">
+                        @if ($signoffPeriod->status === 'generated')<flux:button wire:click="submitReview" :disabled="$hasDetailDrift" data-test="bd-commission-review-button">{{ __('settlements.bd_commission.review') }}</flux:button>@endif
+                        @if ($signoffPeriod->status === 'reviewed')<flux:button wire:click="confirm" variant="primary" :disabled="$hasDetailDrift" data-test="bd-commission-confirm-button">{{ __('settlements.bd_commission.confirm') }}</flux:button>@endif
+                    </div>
+                </div>
             @endif
         </section>
     @endif

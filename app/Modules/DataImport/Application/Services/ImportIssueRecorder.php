@@ -79,6 +79,8 @@ final class ImportIssueRecorder
             '/^代理商 (?<agent_code>.+) 的月结汇总无法校验。原因：该代理商 (?<period>.+) 月的月明细全部无效。$/u' => 'monthly_summary_without_valid_details',
             '/^代理商 (?<agent_code>.+) 的 (?<period>.+) 月结汇总无法校验。原因：没有找到对应消费月份的有效月明细。$/u' => 'monthly_summary_without_matching_details',
             '/^代理商 (?<agent_code>.+) 的 (?<period>.+) 月结汇总与月明细不一致。月结汇总填写：(?<filled>.+)；月明细计算结果：(?<calculated>.+)；差额：(?<difference>.+)；参与计算的明细行：(?<rows>.+)。$/u' => 'monthly_summary_mismatch',
+            '/^同一批次中代理商 (?<agent_code>.+) 的 (?<period>.+) 月结汇总存在重复记录，请去重并核对状态、汇率及金额后重新上传：(?<locations>.+)。$/u' => 'duplicate_settlement_summary',
+            '/^동일 배치에 에이전시 (?<agent_code>.+) 의 (?<period>.+) 월말 정산 요약이 중복되어 있습니다\. 상태, 환율 및 금액을 확인하고 중복을 제거한 뒤 다시 업로드하세요: (?<locations>.+)\.$/u' => 'duplicate_settlement_summary',
             '/^推广费金额不匹配，应为 (?<expected>.+) KRW。$/u' => 'commission_amount_mismatch',
             '/^请填写有效的实际消费日期；预约日期不能作为消费日期。$/u' => 'actual_consumption_required',
             '/^请填写原始推广费比例和金额；零费率或零金额也需明确填写。$/u' => 'historical_commission_required',
